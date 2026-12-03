@@ -14,7 +14,8 @@ var state = {
   theme: localStorage.getItem("coders_theme") || "light",
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
-  wiz: null, compose: null, composeOpen: false, composeFocus: false, profileData: null
+  wiz: null, compose: null, composeOpen: false, composeFocus: false, profileData: null,
+  feedTimer: null
 };
 function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
 function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
@@ -962,10 +963,140 @@ function writeCommentsCache(postId, comments) {
   try { localStorage.setItem(commentsCacheKey(postId), JSON.stringify({ ts: Date.now(), comments: comments })); }
   catch (e) { try { localStorage.removeItem(commentsCacheKey(postId)); } catch (e2) {} }
 }
+function isEdited(cm) { return cm.updated_at && new Date(cm.updated_at).getTime() > new Date(cm.created_at).getTime(); }
 function commentsListHtml(comments) {
-  return comments.length ? comments.map(function (cm) {
-    return '<div class="comment">' + avatarHtml(cm.author) + '<div><span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) + '</span><div>' + linkify(cm.content) + "</div></div></div>";
-  }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+  /* Threaded: oldest first, replies nested under their parent (max 3
+     levels deep on screen — deeper replies still attach to the same
+     parent chain server-side). */
+  var sorted = comments.slice().sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at); });
+  var byId = {}; sorted.forEach(function (c) { byId[c.id] = c; });
+  var roots = [], kids = {};
+  sorted.forEach(function (c) {
+    if (c.parent_id && byId[c.parent_id]) { (kids[c.parent_id] = kids[c.parent_id] || []).push(c); }
+    else roots.push(c);
+  });
+  function node(cm, depth) {
+    var totalR = 0; if (cm.reactions) Object.keys(cm.reactions).forEach(function (k) { totalR += cm.reactions[k] || 0; });
+    var mine = state.user && state.user.id === cm.user_id;
+    var parent = cm.parent_id ? byId[cm.parent_id] : null;
+    var h = '<div class="comment" data-comment="' + cm.id + '">' + avatarHtml(cm.author) + '<div class="comment-body">' +
+      '<span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) +
+      (isEdited(cm) ? " • " + esc(t("edited")) : "") + "</span>" +
+      (parent ? '<div class="muted small">' + esc(t("replyTo")) + ' @' + esc(parent.author ? parent.author.handle : "") + "</div>" : "") +
+      '<div class="comment-text">' + linkify(cm.content) + "</div>" +
+      '<div class="comment-actions">' +
+      '<span class="react-wrap"><button class="act' + (cm.myReaction ? " on" : "") + '" data-creact-btn="' + cm.id + '" data-my-reaction="' + escAttr(cm.myReaction || "") + '">' + reactIconHtml(cm.myReaction) + "<span>" + (totalR || "") + '</span></button>' +
+      '<span class="react-picker hidden" data-cpicker="' + cm.id + '">' + REACTIONS.map(function (r) {
+        return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-creact="' + cm.id + ":" + r.kind + '">';
+      }).join("") + "</span></span>" +
+      (state.user ? '<button class="act" data-creply="' + cm.id + '" data-reply-handle="' + escAttr(cm.author ? cm.author.handle : "") + '">' + esc(t("reply")) + "</button>" : "") +
+      (mine ? '<button class="act" data-cedit="' + cm.id + '">' + esc(t("edit")) + "</button>" : "") +
+      "</div>" +
+      '<div class="comment-edit-slot" data-cedit-slot="' + cm.id + '"></div>' +
+      "</div></div>";
+    var children = kids[cm.id] || [];
+    if (children.length && depth < 3) {
+      h += '<div class="comment-replies">' + children.map(function (ch) { return node(ch, depth + 1); }).join("") + "</div>";
+    }
+    return h;
+  }
+  return roots.length ? roots.map(function (c) { return node(c, 0); }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+}
+function refreshCommentsList(box, postId) {
+  var list = box.querySelector(".comments-list"); if (!list) return;
+  api("/api/posts/" + postId + "/comments").then(function (c) {
+    var comments = c.comments || [];
+    writeCommentsCache(postId, comments);
+    list.innerHTML = commentsListHtml(comments);
+    bindComments(box, postId);
+  }).catch(function (e) { toast(e.message); });
+}
+function openCommentEditor(box, postId, commentId) {
+  var slot = box.querySelector('[data-cedit-slot="' + commentId + '"]');
+  var nodeEl = box.querySelector('[data-comment="' + commentId + '"]');
+  if (!slot || !nodeEl) return;
+  var textEl = nodeEl.querySelector(".comment-text");
+  var current = textEl ? textEl.textContent : "";
+  slot.innerHTML = '<div class="comment-edit"><input type="text" maxlength="500" value="' + escAttr(current) + '"><button class="btn-accent" data-cedit-save>' + esc(t("save")) + '</button><button class="btn-ghost" data-cedit-cancel>' + esc(t("cancel")) + "</button></div>";
+  var inp = slot.querySelector("input");
+  inp.focus(); try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {}
+  slot.querySelector("[data-cedit-cancel]").onclick = function () { slot.innerHTML = ""; };
+  slot.querySelector("[data-cedit-save]").onclick = function () {
+    var val = inp.value.trim(); if (!val) return;
+    api("/api/comments/" + commentId, { method: "PATCH", body: { content: val } })
+      .then(function () { refreshCommentsList(box, postId); })
+      .catch(function (e) { toast(e.message); });
+  };
+}
+function bindComments(box, postId) {
+  /* Reaction buttons: same optimistic behaviour as post reactions. */
+  $$("[data-creact-btn]", box).forEach(function (b) {
+    var cid = b.getAttribute("data-creact-btn");
+    var picker = box.querySelector('[data-cpicker="' + cid + '"]');
+    var timer = null;
+    function openPicker() { if (picker) picker.classList.remove("hidden"); }
+    function closePicker() { if (picker) picker.classList.add("hidden"); }
+    b.addEventListener("mouseenter", function () { timer = setTimeout(openPicker, 450); });
+    b.addEventListener("mouseleave", function () { clearTimeout(timer); });
+    b.addEventListener("touchstart", function () { timer = setTimeout(openPicker, 450); }, { passive: true });
+    b.addEventListener("touchend", function () { clearTimeout(timer); });
+    b.onclick = function () {
+      if (picker && !picker.classList.contains("hidden")) { closePicker(); return; }
+      var cur = b.getAttribute("data-my-reaction") || null;
+      var span = b.querySelector("span");
+      var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
+      var next = nextReaction(cur, "like", total);
+      setReactButton(b, next.kind, next.total);
+      var seq = (b._reactSeq = (b._reactSeq || 0) + 1);
+      api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
+        if (b._reactSeq !== seq || !document.contains(b)) return;
+        setReactButton(b, cur, total); toast(e.message);
+      });
+    };
+    if (picker) picker.addEventListener("mouseleave", closePicker);
+  });
+  $$("[data-creact]", box).forEach(function (img) {
+    img.onclick = function (ev) {
+      ev.stopPropagation();
+      var parts = img.getAttribute("data-creact").split(":");
+      var cid = parts[0], kind = parts[1];
+      var pickerEl = img.closest(".react-picker");
+      if (pickerEl) pickerEl.classList.add("hidden");
+      var wrap = img.closest(".react-wrap");
+      var btn = wrap ? wrap.querySelector("[data-creact-btn]") : null;
+      if (!btn) { api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: kind } }).catch(function (e) { toast(e.message); }); return; }
+      var cur = btn.getAttribute("data-my-reaction") || null;
+      var span = btn.querySelector("span");
+      var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
+      var next = nextReaction(cur, kind, total);
+      setReactButton(btn, next.kind, next.total);
+      var seq = (btn._reactSeq = (btn._reactSeq || 0) + 1);
+      api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
+        if (btn._reactSeq !== seq || !document.contains(btn)) return;
+        setReactButton(btn, cur, total); toast(e.message);
+      });
+    };
+  });
+  /* Reply: tag the comment's author (@handle) and post as a child. */
+  $$("[data-creply]", box).forEach(function (b) {
+    b.onclick = function () {
+      var cid = Number(b.getAttribute("data-creply"));
+      var handle = b.getAttribute("data-reply-handle") || "";
+      var form = box.querySelector("[data-cform]");
+      if (!form) return;
+      box._replyTo = cid;
+      var chip = box.querySelector("[data-reply-chip]");
+      if (chip) { chip.querySelector("span").textContent = t("replyTo") + " @" + handle; chip.classList.remove("hidden"); }
+      var inp = form.querySelector("input");
+      if (inp) {
+        if (handle && inp.value.indexOf("@" + handle) !== 0) inp.value = "@" + handle + " " + inp.value;
+        inp.focus();
+      }
+    };
+  });
+  $$("[data-cedit]", box).forEach(function (b) {
+    b.onclick = function () { openCommentEditor(box, postId, Number(b.getAttribute("data-cedit"))); };
+  });
 }
 async function toggleComments(postId) {
   var box = document.querySelector('[data-comments-box="' + postId + '"]');
@@ -980,21 +1111,24 @@ async function toggleComments(postId) {
   var canReply = cbtn ? cbtn.getAttribute("data-can-reply") === "1" : false;
   box.classList.remove("hidden");
   var formHtml = canReply
-    ? '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>"
+    ? '<div class="reply-chip hidden" data-reply-chip><span></span><button type="button" data-reply-cancel>✕</button></div>' +
+      '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>"
     : '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>";
   box.innerHTML = '<div class="comments-list"><div class="muted small">' + esc(t("loading")) + "</div></div>" + formHtml;
+  var chipCancel = box.querySelector("[data-reply-cancel]");
+  if (chipCancel) chipCancel.onclick = function () { box._replyTo = null; var chip = box.querySelector("[data-reply-chip]"); if (chip) chip.classList.add("hidden"); };
   /* Cache first: a reopened box shows the last loaded list at once;
      the background fetch below refreshes it. */
   var cachedComments = readCommentsCache(postId);
   if (cachedComments) {
     var cachedList = box.querySelector(".comments-list");
-    if (cachedList) cachedList.innerHTML = commentsListHtml(cachedComments);
+    if (cachedList) { cachedList.innerHTML = commentsListHtml(cachedComments); bindComments(box, postId); }
   }
   var form = box.querySelector("[data-cform]");
   if (form) form.addEventListener("submit", function (ev) {
     ev.preventDefault();
     var inp = form.querySelector("input"); var val = inp.value.trim(); if (!val) return;
-    api("/api/posts/" + postId + "/comments", { method: "POST", body: { content: val } })
+    api("/api/posts/" + postId + "/comments", { method: "POST", body: { content: val, parent_id: box._replyTo || null } })
       .then(function () {
         /* The cached list is stale now (it lacks the new comment) —
            drop it so the re-opened box shows the fresh list. */
@@ -1018,6 +1152,7 @@ async function toggleComments(postId) {
     var comments = c.comments || [];
     writeCommentsCache(postId, comments);
     list.innerHTML = commentsListHtml(comments);
+    bindComments(box, postId);
   } catch (e) {
     var list2 = box.querySelector(".comments-list");
     if (list2) list2.innerHTML = '<div class="muted small">' + esc(e.message) + "</div>";
@@ -1091,13 +1226,70 @@ async function renderHome() {
     feedNow.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
     bindPostCards(feedNow);
     window.scrollTo(0, y);
+    startFeedPoll(tab);
   } catch (e) {
     if (!cached || !cached.length) {
       feed.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="location.reload()">' + esc(t("retry")) + "</button></div>";
     }
     /* With a cache on screen a failed refresh stays silent — the user
        keeps reading the cached feed and the next open retries. */
+    startFeedPoll(tab);
   }
+}
+/* Live feed: every 10s the home feed quietly checks for new posts.
+   At the top of the feed they slide in automatically; scrolled down,
+   a "new posts" pill appears instead (tapping it inserts them and
+   jumps to the top) — no scroll jump while reading. Skipped while a
+   comments box or the composer is open, or the tab is hidden. */
+var FEED_POLL_MS = 10000;
+function startFeedPoll(tab) {
+  stopFeedPoll();
+  state.feedTimer = setInterval(function () { pollFeed(tab); }, FEED_POLL_MS);
+}
+function stopFeedPoll() {
+  if (state.feedTimer) { clearInterval(state.feedTimer); state.feedTimer = null; }
+}
+async function pollFeed(tab) {
+  if (state.view !== "home" || state.feedTab !== tab) return stopFeedPoll();
+  if (document.hidden || state.composeOpen) return;
+  if (document.querySelector('[data-comments-box]:not(.hidden)')) return;
+  var feedEl = $("#feed"); if (!feedEl) return;
+  try {
+    var d = await api("/api/feed?tab=" + tab + "&limit=50");
+    var posts = d.posts || [];
+    writeFeedCache(tab, posts);
+    if (state.view !== "home" || state.feedTab !== tab) return;
+    var feedNow = $("#feed"); if (!feedNow) return;
+    var seen = {};
+    $$("[data-post]", feedNow).forEach(function (el) { seen[el.getAttribute("data-post")] = true; });
+    var fresh = posts.filter(function (p) { return !seen[p.id]; });
+    if (!fresh.length) return;
+    if (window.scrollY < 120) {
+      var tmp = document.createElement("div");
+      tmp.innerHTML = fresh.map(postCardHtml).join("");
+      while (tmp.firstChild) feedNow.insertBefore(tmp.firstChild, feedNow.firstChild);
+      bindPostCards(feedNow);
+    } else {
+      var pill = $("#new-posts-pill");
+      if (!pill) {
+        pill = document.createElement("button");
+        pill.id = "new-posts-pill";
+        pill.className = "new-posts-pill";
+        pill.onclick = function () {
+          var f = $("#feed"); if (!f || !pill._posts) return;
+          var t2 = document.createElement("div");
+          t2.innerHTML = pill._posts.map(postCardHtml).join("");
+          while (t2.firstChild) f.insertBefore(t2.firstChild, f.firstChild);
+          bindPostCards(f);
+          pill.remove();
+          window.scrollTo(0, 0);
+        };
+        feedNow.parentElement.insertBefore(pill, feedNow);
+      }
+      pill._posts = fresh;
+      pill.textContent = "↑ " + t("newPosts") + " (" + fresh.length + ")";
+    }
+  } catch (e) { /* silent — the next poll retries */ }
 }
 
 /* ---------- compose (X-style floating modal) ---------- */
@@ -1486,6 +1678,7 @@ async function renderSearch(q) {
 /* ---------- render dispatcher ---------- */
 function render() {
   applyPrefs();
+  if (state.view !== "home") stopFeedPoll();
   var oldModal = document.getElementById("compose-modal-root"); if (oldModal) oldModal.remove();
   if (!state.user) { state.composeOpen = false; renderSignin(); return; }
   if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }

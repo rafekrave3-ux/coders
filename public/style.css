@@ -151,6 +151,17 @@ img{max-width:100%}
 .comments{margin-top:10px;border-top:1px solid var(--border);padding-top:10px}
 .comment{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)}
 .comment:last-child{border-bottom:0}
+.comment-body{flex:1;min-width:0}
+.comment-text{margin-top:2px}
+.comment-actions{display:flex;gap:14px;align-items:center;margin-top:6px}
+.comment-actions .act{padding:2px 4px}
+.comment-actions .react-img{width:19px;height:19px;vertical-align:-4px}
+.comment-replies{margin-inline-start:34px;border-inline-start:2px solid var(--border);padding-inline-start:12px;margin-top:4px}
+.comment-edit{display:flex;gap:8px;margin-top:8px}
+.comment-edit input{flex:1}
+.reply-chip{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:6px 12px;font-size:13px;font-weight:700;margin-top:10px}
+.reply-chip button{background:none;border:0;color:var(--accent);font-weight:700;cursor:pointer;padding:2px 6px}
+.new-posts-pill{position:sticky;top:64px;z-index:15;display:block;margin:10px auto 0;background:var(--accent);color:#fff;border:0;border-radius:999px;padding:10px 20px;font-weight:700;font-size:14px;cursor:pointer;box-shadow:var(--shadow)}
 .comment-form{display:flex;gap:10px;margin-top:10px}
 .comment-form input{flex:1;border-radius:999px}
 .reply-note{color:var(--muted);font-size:13px;padding:10px;background:var(--surface2);border-radius:10px;margin-top:10px}

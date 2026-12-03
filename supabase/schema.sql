@@ -106,10 +106,20 @@ create table if not exists comments (
   id bigint generated always as identity primary key,
   post_id bigint not null references posts(id) on delete cascade,
   user_id bigint not null references users(id) on delete cascade,
+  parent_id bigint references comments(id) on delete cascade,
   content text not null,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  updated_at timestamptz
 );
 create index if not exists comments_post_id_idx on comments (post_id);
+create index if not exists comments_parent_id_idx on comments (parent_id);
+create table if not exists comment_reactions (
+  comment_id bigint not null references comments(id) on delete cascade,
+  user_id bigint not null references users(id) on delete cascade,
+  kind text not null,
+  created_at timestamptz not null default now(),
+  primary key (comment_id, user_id)
+);
 
 create table if not exists bookmarks (
   user_id bigint not null references users(id) on delete cascade,

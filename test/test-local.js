@@ -245,6 +245,31 @@ async function main() {
     const c1 = await api('POST', `/api/posts/${postId}/comments`, laylaToken, { content: 'Great post!' });
     check('comment on open post works', c1.status === 201 && c1.json?.comment?.content === 'Great post!');
 
+    // --- comment reactions / replies / edit ---
+    const cid = c1.json.comment.id;
+    const cReact = await api('POST', `/api/comments/${cid}/react`, adminToken, { kind: 'love' });
+    check('comment reaction recorded', cReact.status === 200 && cReact.json?.reactions?.love === 1 && cReact.json?.myReaction === 'love');
+    const cReactOff = await api('POST', `/api/comments/${cid}/react`, adminToken, { kind: null });
+    check('comment reaction removed with kind null (same plain-set semantics as posts)', cReactOff.status === 200 && cReactOff.json?.reactions?.love === 0 && cReactOff.json?.myReaction === null);
+    const cReactBad = await api('POST', `/api/comments/${cid}/react`, adminToken, { kind: 'nope' });
+    check('comment reaction rejects bad kind (400)', cReactBad.status === 400);
+    const cReactMissing = await api('POST', '/api/comments/999999/react', adminToken, { kind: 'like' });
+    check('comment reaction on missing comment (404)', cReactMissing.status === 404);
+    const cReply = await api('POST', `/api/posts/${postId}/comments`, adminToken, { content: 'Thanks for the kind words!', parent_id: cid });
+    check('reply to a comment works', cReply.status === 201 && cReply.json?.comment?.parent_id === cid, JSON.stringify(cReply.json));
+    const cReplyBad = await api('POST', `/api/posts/${postId}/comments`, adminToken, { content: 'x', parent_id: 999999 });
+    check('reply to missing parent comment (404)', cReplyBad.status === 404);
+    const cEdit = await api('PATCH', `/api/comments/${cid}`, laylaToken, { content: 'Great post! (edited)' });
+    check('author can edit own comment (updated_at set)', cEdit.status === 200 && cEdit.json?.comment?.content === 'Great post! (edited)' && !!cEdit.json?.comment?.updated_at, JSON.stringify(cEdit.json));
+    const cEditOther = await api('PATCH', `/api/comments/${cid}`, adminToken, { content: 'hacked' });
+    check('others cannot edit the comment (403)', cEditOther.status === 403);
+    const cEditEmpty = await api('PATCH', `/api/comments/${cid}`, laylaToken, { content: '   ' });
+    check('edit rejects empty content (400)', cEditEmpty.status === 400);
+    const cList = await api('GET', `/api/posts/${postId}/comments`, adminToken);
+    const listed = (cList.json?.comments || []).find((c) => c.id === cid);
+    check('comment list carries reactions + myReaction + edited flag', cList.status === 200 && listed?.reactions && listed?.myReaction === null && !!listed?.updated_at, JSON.stringify(listed));
+    check('comment list is oldest-first with the reply after its parent', (cList.json?.comments || []).findIndex((c) => c.id === cid) < (cList.json?.comments || []).findIndex((c) => c.id === cReply.json?.comment?.id));
+
     // --- react / bookmark / follow ---
     const react = await api('POST', `/api/posts/${postId}/react`, laylaToken, { kind: 'love' });
     check('reaction recorded', react.status === 200 && react.json?.reactions?.love === 1 && react.json?.myReaction === 'love');
@@ -349,6 +374,8 @@ async function main() {
     const appJs = await api('GET', '/app.js', null);
     check('main site JS has no admin API calls', appJs.status === 200 && !appJs.text.includes('/api/admin'));
     check('main site JS has no admin view', appJs.status === 200 && !appJs.text.includes('renderAdmin') && !appJs.text.includes('is_admin'));
+    check('client: comments have reactions + edit + reply', appJs.text.includes('data-creact-btn') && appJs.text.includes('data-cedit') && appJs.text.includes('data-creply') && appJs.text.includes('/api/comments/') && appJs.text.includes('method: "PATCH"'));
+    check('client: feed polls every 10s with a new-posts pill', appJs.text.includes('FEED_POLL_MS = 10000') && appJs.text.includes('new-posts-pill') && appJs.text.includes('setInterval'));
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
 

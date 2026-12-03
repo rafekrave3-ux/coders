@@ -520,7 +520,15 @@ app.get('/api/posts/:id/comments', optionalAuth, requireOnboardedOrGuest, async 
   const comments = await db.listComments(post.id);
   const authors = await db.getUsersByIds([...new Set(comments.map((c) => c.user_id))]);
   const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
-  res.json({ comments: comments.map((c) => ({ ...c, author: map.get(c.user_id) || null })) });
+  const ids = comments.map((c) => c.id);
+  const counts = await db.countCommentReactionsBulk(ids);
+  const mine = req.user ? await db.getCommentReactionsBulk(ids, req.user.id) : {};
+  res.json({ comments: comments.map((c) => ({
+    ...c,
+    author: map.get(c.user_id) || null,
+    reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, (counts[c.id] || {})[k] || 0])),
+    myReaction: mine[c.id] ?? null,
+  })) });
 });
 
 app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, res) => {
@@ -528,15 +536,50 @@ app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, r
     const post = await db.getPostById(req.params.id);
     if (!post) return bad(res, 404, 'post not found');
     if (post.created_at > new Date().toISOString()) return bad(res, 404, 'post not found');
-    const { content } = req.body || {};
+    const { content, parent_id } = req.body || {};
     if (!content || !String(content).trim()) return bad(res, 400, 'comment is required');
     if (String(content).length > 500) return bad(res, 400, 'comment is limited to 500 characters');
+    let parentId = null;
+    if (parent_id != null && parent_id !== '') {
+      const parent = await db.getCommentById(parent_id);
+      if (!parent) return bad(res, 404, 'parent comment not found');
+      if (parent.post_id !== post.id) return bad(res, 400, 'parent comment belongs to another post');
+      parentId = parent.id;
+    }
     if (!(await canReplyToPost(post, req.user))) {
       return bad(res, 403, 'the author limited who can reply to this post');
     }
-    const comment = await db.addComment(post.id, req.user.id, String(content).trim());
-    res.status(201).json({ comment: { ...comment, author: publicUser(req.user) } });
+    const comment = await db.addComment(post.id, req.user.id, String(content).trim(), parentId);
+    res.status(201).json({ comment: { ...comment, author: publicUser(req.user), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, 0])), myReaction: null } });
   } catch (e) { console.error(e); bad(res, 500, 'could not add comment'); }
+});
+
+// Edit your own comment — the edited badge comes from updated_at.
+app.patch('/api/comments/:id', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const comment = await db.getCommentById(req.params.id);
+    if (!comment) return bad(res, 404, 'comment not found');
+    if (comment.user_id !== req.user.id) return bad(res, 403, 'you can only edit your own comment');
+    const { content } = req.body || {};
+    if (!content || !String(content).trim()) return bad(res, 400, 'comment is required');
+    if (String(content).length > 500) return bad(res, 400, 'comment is limited to 500 characters');
+    const updated = await db.updateComment(comment.id, req.user.id, String(content).trim());
+    if (!updated) return bad(res, 404, 'comment not found');
+    const counts = (await db.countCommentReactionsBulk([comment.id]))[comment.id] || {};
+    const mine = await db.getCommentReactionsBulk([comment.id], req.user.id);
+    res.json({ comment: { ...updated, author: publicUser(req.user), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: mine[comment.id] ?? null } });
+  } catch (e) { console.error(e); bad(res, 500, 'could not edit comment'); }
+});
+
+// Reactions on a comment — same kinds and semantics as post reactions.
+app.post('/api/comments/:id/react', requireAuth, requireOnboarded, async (req, res) => {
+  const comment = await db.getCommentById(req.params.id);
+  if (!comment) return bad(res, 404, 'comment not found');
+  const { kind } = req.body || {};
+  if (kind !== null && !REACTION_KINDS.includes(kind)) return bad(res, 400, 'invalid reaction');
+  await db.setCommentReaction(comment.id, req.user.id, kind ?? null);
+  const counts = (await db.countCommentReactionsBulk([comment.id]))[comment.id] || {};
+  res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
 });
 
 // ---- reactions / polls / reposts / bookmarks ----
