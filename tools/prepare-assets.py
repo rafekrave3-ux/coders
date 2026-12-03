@@ -76,12 +76,14 @@ for i, name in enumerate(names):
 like = Image.open(os.path.join(SRC, 'media-generation-coders-robot-like-0-203f61b0-265a-4676-830c-188c92f255ca.webp'))
 save(like, 'reaction-like.webp', 160)
 
-# --- mascot Koby: background fully removed with rembg (u2netp) from the
-# 1600px original — the old remove_dark_bg flood fill left the teal glow
-# clouds behind the robot. The clean cutout (koby-nobg.png) is the source
-# now; do NOT run it through save() — remove_dark_bg discards the alpha
-# channel and the glow would come back opaque.
-mascot = Image.open(os.path.join(SRC, 'koby-nobg.png')).convert('RGBA')
+# --- mascot: the NEW robot Rafiq made (2026-12-03) — background fully
+# removed with rembg (u2netp). The old Koby cutout (koby-nobg.png) is
+# superseded. Do NOT run it through save() — remove_dark_bg discards the
+# alpha channel and any glow would come back opaque.
+mascot = Image.open(os.path.join(SRC, 'koby-new.png')).convert('RGBA')
 mascot.resize((320, 320), Image.LANCZOS).save(os.path.join(DST, 'mascot.webp'), 'WEBP', quality=85)
 print(f"mascot.webp: {os.path.getsize(os.path.join(DST, 'mascot.webp'))} bytes")
+# --- same robot, tiny, as a custom emoji for the composer picker (:koby:)
+mascot.resize((64, 64), Image.LANCZOS).save(os.path.join(DST, 'koby-emoji.webp'), 'WEBP', quality=85)
+print(f"koby-emoji.webp: {os.path.getsize(os.path.join(DST, 'koby-emoji.webp'))} bytes")
 print('done')

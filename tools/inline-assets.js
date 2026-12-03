@@ -15,6 +15,7 @@ const outFile = path.join(root, 'public', 'assets.js');
 
 const files = {
   mascot: 'mascot.webp',
+  kobyEmoji: 'koby-emoji.webp',
   reactionLike: 'reaction-like.webp',
   reactionLove: 'reaction-heart.webp',
   reactionSad: 'reaction-sad.webp',

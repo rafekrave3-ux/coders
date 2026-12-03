@@ -386,6 +386,9 @@ async function main() {
     check('client: verified badge renders next to verified names', appJs.text.includes('function verifiedBadge(u)') && appJs.text.includes('v-badge') && (appJs.text.match(/verifiedBadge\(/g) || []).length >= 8);
     const css = await api('GET', '/style.css', null);
     check('mobile FAB sits above the bottom nav (safe-area aware, higher z-index)', css.status === 200 && css.text.includes('bottom:calc(76px + env(safe-area-inset-bottom))') && css.text.includes('z-index:60'));
+    check('client: Koby custom emoji in the picker + :koby: renders inline', appJs.text.includes('id: "koby"') && appJs.text.includes('data-emoji=":koby: "') && appJs.text.includes('inline-emoji') && appJs.text.includes('A.kobyEmoji'));
+    const assetsJs = await api('GET', '/assets.js', null);
+    check('client assets carry the Koby emoji image', assetsJs.status === 200 && assetsJs.text.includes('kobyEmoji: "data:image/webp;base64,'));
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
 

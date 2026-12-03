@@ -79,6 +79,9 @@ function linkify(text) {
   e = e.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
   e = e.replace(/#([\p{L}\p{N}_]+)/gu, '<a href="#/search?q=%23$1">#$1</a>');
   e = e.replace(/@([a-z0-9_]{3,24})/g, '<a href="#/profile/$1">@$1</a>');
+  /* Custom Koby emoji: ":koby: " typed (or inserted from the picker)
+     renders as a small inline robot image, in posts and comments alike. */
+  if (e.indexOf(":koby:") !== -1) e = e.split(":koby:").join('<img class="inline-emoji" src="' + escAttr(A.kobyEmoji || "") + '" alt="Koby">');
   return e;
 }
 function compressImage(file) {
@@ -168,8 +171,13 @@ function reactionMeta(kind) { for (var i = 0; i < REACTIONS.length; i++) if (REA
    Curated Unicode emoji only — they travel as plain text inside the post,
    so no server change is needed. Each item: [character, "english keywords",
    "arabic word"] for search. 148 emoji across 8 categories, including a
-   dedicated code & design category for developers and designers. */
+   dedicated code & design category for developers and designers — plus the
+   Koby robot as a custom image emoji (first tab): tapping it inserts the
+   text ":koby: " and linkify() renders it as a small inline robot image. */
 var EMOJI_CATS = [
+  { id: "koby", icon: "🤖", label: "emojiCatKoby", items: [
+    ["koby", "koby robot coders mascot", "كوبي"],
+  ] },
   { id: "smileys", icon: "😀", label: "emojiCatSmileys", items: [
     ["😀", "grinning face happy smile", "سعيد"], ["😁", "beaming face grin teeth happy", "مبسوط"],
     ["😂", "face tears joy laugh", "ضحك"], ["🤣", "rolling floor laughing", "ضحك"],
@@ -282,6 +290,9 @@ function emojiGridHtml(c) {
   var items = emojiFiltered(c);
   if (!items.length) return '<div class="muted small">' + esc(t("noResults")) + "</div>";
   return items.map(function (it) {
+    /* The Koby item is the custom image emoji, not a Unicode character:
+       the button shows the robot and inserts ":koby: " as plain text. */
+    if (it[0] === "koby") return '<button type="button" class="emoji-btn" data-emoji=":koby: " title="' + escAttr(it[1]) + '"><img class="emoji-koby" src="' + escAttr(A.kobyEmoji || "") + '" alt="Koby"></button>';
     return '<button type="button" class="emoji-btn" data-emoji="' + escAttr(it[0]) + '" title="' + escAttr(it[1]) + '">' + it[0] + "</button>";
   }).join("");
 }
@@ -1306,7 +1317,7 @@ async function pollFeed(tab) {
 
 /* ---------- compose (X-style floating modal) ---------- */
 function freshCompose() {
-  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "smileys", emojiQuery: "" };
+  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "" };
 }
 /* The composer is a centered floating modal over the current view (like X
    on the web) — it never navigates away from the feed. state.composeOpen
