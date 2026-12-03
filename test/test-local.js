@@ -9,14 +9,50 @@
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createState } from '../lib/google.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
 const PORT = 3457;
 const BASE = `http://127.0.0.1:${PORT}`;
+// Google OAuth routes derive the redirect URI from the Host header, so
+// they are exercised over localhost (an allowlisted origin) instead.
+const LOCAL_BASE = `http://localhost:${PORT}`;
 const DATA_DIR = '/tmp/coders-test-data';
+
+// --- stub Google (token + tokeninfo endpoints) ---------------------------
+// The app's Google endpoints are overridable via env, so the full OAuth
+// callback runs end to end against this stub instead of real Google.
+// stubProfile is mutated per scenario (aud / email_verified / email).
+const stubProfile = {
+  aud: 'test-client-id', iss: 'https://accounts.google.com',
+  email_verified: 'true', email: 'guser@gmail.com', name: 'Google User',
+};
+function startStubGoogle() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url.startsWith('/token') && req.method === 'POST') {
+        let body = '';
+        req.on('data', (d) => { body += d; });
+        req.on('end', () => {
+          if (body.includes('code=bad-code')) { res.statusCode = 400; res.end(JSON.stringify({ error: 'invalid_grant' })); return; }
+          res.end(JSON.stringify({ access_token: 'stub-access', id_token: 'stub-id-token', token_type: 'Bearer', expires_in: 3600 }));
+        });
+        return;
+      }
+      if (req.url.startsWith('/tokeninfo')) {
+        res.end(JSON.stringify({ ...stubProfile, exp: Math.floor(Date.now() / 1000) + 3600 }));
+        return;
+      }
+      res.statusCode = 404; res.end(JSON.stringify({ error: 'not found' }));
+    });
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+  });
+}
 
 let passed = 0;
 let failed = 0;
@@ -37,6 +73,14 @@ async function api(method, p, token, body) {
   return { status: res.status, json, text };
 }
 
+function fragToken(loc) {
+  const m = (loc || '').match(/google=([^&]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function locState(loc) {
+  try { return new URL(loc).searchParams.get('state'); } catch { return null; }
+}
+
 async function waitHealth() {
   for (let i = 0; i < 40; i++) {
     try {
@@ -48,16 +92,32 @@ async function waitHealth() {
   return false;
 }
 
+async function apiRaw(method, p, token, body) {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return res;
+}
+
 async function main() {
   await fs.rm(DATA_DIR, { recursive: true, force: true });
+  await fs.rm('/tmp/coders-test-data-nogoogle', { recursive: true, force: true });
+  const stub = await startStubGoogle();
+  const servers = [];
   const server = spawn('node', ['server.js'], {
     cwd: ROOT,
     env: {
       ...process.env, PORT: String(PORT), DATA_DIR,
       SESSION_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@gmail.com',
+      GOOGLE_CLIENT_ID: 'test-client-id', GOOGLE_CLIENT_SECRET: 'test-client-secret',
+      GOOGLE_TOKEN_URL: `http://127.0.0.1:${stub.port}/token`,
+      GOOGLE_TOKENINFO_URL: `http://127.0.0.1:${stub.port}/tokeninfo`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  servers.push(server);
   let serverLog = '';
   server.stdout.on('data', (d) => { serverLog += d; });
   server.stderr.on('data', (d) => { serverLog += d; });
@@ -273,8 +333,128 @@ async function main() {
     check('wrong password is rejected', s1b.status === 401);
     const s1c = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
     check('correct password signs in', s1c.status === 200 && !!s1c.json?.token);
+    // logout lockout: an email account that set a password during
+    // onboarding cannot sign back in without it.
+    const s1d = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com' });
+    check('missing password is rejected for password accounts (401)', s1d.status === 401, JSON.stringify(s1d.json));
+
+    // --- admin password reset (no email sender; admin sets it) ---
+    const resetNo = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, laylaToken, { password: 'newpass123' });
+    check('non-admin cannot reset passwords (403)', resetNo.status === 403);
+    const resetShort = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, adminToken, { password: 'short' });
+    check('reset password under 8 chars is rejected', resetShort.status === 400);
+    const resetSelf = await api('POST', `/api/admin/users/${s1.json.user.id}/reset-password`, adminToken, { password: 'newpass123' });
+    check('admin cannot reset own password here (400)', resetSelf.status === 400);
+    const resetOk = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, adminToken, { password: 'layla-new-pass' });
+    check('admin resets a user password', resetOk.status === 200 && resetOk.json?.user?.id === s2.json.user.id, JSON.stringify(resetOk.json));
+    const s2new = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', password: 'layla-new-pass' });
+    check('user signs in with the reset password', s2new.status === 200 && !!s2new.json?.token, JSON.stringify(s2new.json));
+    const resetGone = await api('GET', `/api/admin/users/${s2.json.user.id}/reset-password`, adminToken);
+    check('reset-password is POST-only (404 on GET)', resetGone.status === 404);
+
+    // --- mascot / favicon + site name (OG + JSON-LD) ---
+    const mascot = await fetch(`${BASE}/mascot.png`);
+    const mascotBuf = Buffer.from(await mascot.arrayBuffer());
+    check('GET /mascot.png returns a real PNG', mascot.status === 200
+      && (mascot.headers.get('content-type') || '').includes('image/png')
+      && mascotBuf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
+      && (mascot.headers.get('cache-control') || '').includes('max-age=31536000'),
+    `${mascot.status} ${mascot.headers.get('content-type')}`);
+    const fav = await fetch(`${BASE}/favicon.ico`);
+    const favBuf = Buffer.from(await fav.arrayBuffer());
+    check('GET /favicon.ico returns the same PNG', fav.status === 200
+      && (fav.headers.get('content-type') || '').includes('image/png')
+      && favBuf.equals(mascotBuf));
+    const home = await api('GET', '/');
+    check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
+    check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
+    check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/favicon.ico'));
+
+    // --- Google OAuth (real authorization code flow, stub Google) ---
+    const noGoogle = spawn('node', ['server.js'], {
+      cwd: ROOT,
+      env: { ...process.env, PORT: '3458', DATA_DIR: '/tmp/coders-test-data-nogoogle', SESSION_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@gmail.com' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    servers.push(noGoogle);
+    let noGoogleUp = false;
+    for (let i = 0; i < 40; i++) {
+      try { const r = await fetch('http://127.0.0.1:3458/api/health'); if (r.ok) { noGoogleUp = true; break; } } catch { /* not up */ }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    check('second server (no Google env) starts', noGoogleUp);
+    const g503 = await fetch('http://127.0.0.1:3458/api/auth/google', { redirect: 'manual' });
+    check('GET /api/auth/google 503s without Google env vars', g503.status === 503, `got ${g503.status}`);
+    const g503cb = await fetch('http://127.0.0.1:3458/api/auth/google/callback?code=x&state=y', { redirect: 'manual' });
+    check('callback 503s without Google env vars', g503cb.status === 503);
+
+    const gStart = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
+    const loc = gStart.headers.get('location') || '';
+    check('GET /api/auth/google 302s to accounts.google.com', gStart.status === 302 && loc.startsWith('https://accounts.google.com/o/oauth2/v2/auth'), `${gStart.status} ${loc}`);
+    const locUrl = new URL(loc);
+    check('auth URL carries client_id, redirect_uri, scope, state', locUrl.searchParams.get('client_id') === 'test-client-id'
+      && locUrl.searchParams.get('redirect_uri') === `${LOCAL_BASE}/api/auth/google/callback`
+      && locUrl.searchParams.get('scope') === 'openid email profile'
+      && locUrl.searchParams.get('response_type') === 'code'
+      && !!locUrl.searchParams.get('state'));
+    const freshState = locUrl.searchParams.get('state');
+
+    const cbNone = await fetch(`${LOCAL_BASE}/api/auth/google/callback`, { redirect: 'manual' });
+    check('callback rejects missing state+code (400)', cbNone.status === 400);
+    const cbBadState = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=x&state=garbage`, { redirect: 'manual' });
+    check('callback rejects invalid state (400)', cbBadState.status === 400);
+    const expiredState = createState('test-secret', Date.now() - 20 * 60 * 1000);
+    const cbExp = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=x&state=${expiredState}`, { redirect: 'manual' });
+    check('callback rejects expired state (400)', cbExp.status === 400);
+    const cbNoCode = await fetch(`${LOCAL_BASE}/api/auth/google/callback?state=${freshState}`, { redirect: 'manual' });
+    check('callback rejects missing code (400)', cbNoCode.status === 400);
+    const cbBadCode = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=bad-code&state=${freshState}`, { redirect: 'manual' });
+    check('callback rejects a failed token exchange (400)', cbBadCode.status === 400);
+
+    // full mocked flow: stub tokeninfo says guser@gmail.com / Google User
+    Object.assign(stubProfile, { aud: 'test-client-id', iss: 'https://accounts.google.com', email_verified: 'true', email: 'guser@gmail.com', name: 'Google User' });
+    const cb1 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-1&state=${freshState}`, { redirect: 'manual' });
+    const frag1 = (cb1.headers.get('location') || '');
+    check('callback redirects with a token fragment', cb1.status === 302 && /^\/\#google=[^&]+&onboarded=0$/.test(frag1), `${cb1.status} ${frag1}`);
+    const gToken = fragToken(frag1);
+    const gSess = await api('GET', '/api/session', gToken);
+    check('Google callback created a google user (un-onboarded)', gSess.status === 200 && gSess.json?.user?.email === 'guser@gmail.com' && gSess.json?.user?.auth_provider === 'google' && gSess.json?.user?.onboarded === false, JSON.stringify(gSess.json));
+    const gUserId = gSess.json?.user?.id;
+    const gStart2 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
+    const state2 = locState(gStart2.headers.get('location'));
+    const cb2 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-2&state=${state2}`, { redirect: 'manual' });
+    const gToken2 = fragToken(cb2.headers.get('location'));
+    const gSess2 = await api('GET', '/api/session', gToken2);
+    check('second Google login signs into the SAME account (no duplicate)', gSess2.json?.user?.id === gUserId, JSON.stringify(gSess2.json));
+
+    // tokeninfo rejections
+    const gStart3 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
+    const state3 = locState(gStart3.headers.get('location'));
+    stubProfile.aud = 'some-other-client';
+    const cbAud = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=x&state=${state3}`, { redirect: 'manual' });
+    check('callback rejects id_token for another client (400)', cbAud.status === 400);
+    stubProfile.aud = 'test-client-id'; stubProfile.email_verified = 'false';
+    const cbUnver = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=x&state=${state3}`, { redirect: 'manual' });
+    check('callback rejects unverified Google email (400)', cbUnver.status === 400);
+    stubProfile.email_verified = 'true'; stubProfile.email = 'someone@yahoo.com';
+    const cbNonGmail = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=x&state=${state3}`, { redirect: 'manual' });
+    check('callback rejects non-Gmail Google email (400)', cbNonGmail.status === 400);
+    stubProfile.email = 'guser@gmail.com';
+
+    // existing email+password account signs in via Google unchanged
+    stubProfile.email = 'admin@gmail.com'; stubProfile.name = 'Admin';
+    const gStart4 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
+    const state4 = locState(gStart4.headers.get('location'));
+    const cb3 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-3&state=${state4}`, { redirect: 'manual' });
+    const gToken3 = fragToken(cb3.headers.get('location'));
+    const gSess3 = await api('GET', '/api/session', gToken3);
+    check('Google login into an email account keeps it (same id, still email provider)', gSess3.json?.user?.id === s1.json.user.id && gSess3.json?.user?.auth_provider === 'email', JSON.stringify(gSess3.json));
+    const s1d2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    check('email password still works after Google login', s1d2.status === 200 && !!s1d2.json?.token);
+    stubProfile.email = 'guser@gmail.com'; stubProfile.name = 'Google User';
   } finally {
-    server.kill();
+    for (const s of servers) s.kill();
+    stub.srv.close();
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

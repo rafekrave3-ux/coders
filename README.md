@@ -63,8 +63,9 @@ npm install
 cp .env.example .env   # الافتراضي: قاعدة بيانات محلية JSON في ./data
 npm run assets         # (اختياري) إعادة توليد public/assets.js من assets-src/
 npm start              # http://localhost:3000
-npm test               # 44 اختبار API: تسجيل ← معالج ← منشور ← تعليق ←
-                       # حفظ ← جدولة ← تحقق ← مدير
+npm test               # 98 اختبار API: تسجيل ← معالج ← منشور ← تعليق ←
+                       # حفظ ← جدولة ← تحقق ← مدير ← Google OAuth ←
+                       # إعادة تعيين كلمة سر ← صورة/فافيكون
 ```
 
 أول تشغيل يزرع بيانات تجريبية (حساب `@coders` الرسمي + 5 مطورين + 8
@@ -98,9 +99,29 @@ npm test               # 44 اختبار API: تسجيل ← معالج ← من
      - سجل **A** للجذر `@` بالقيمة التي يعطيها Vercel (عادة `76.76.21.21`).
      - سجل **CNAME** باسم `www` يشير إلى `cname.vercel-dns.com`.
    - انتظر انتشار DNS (دقائق إلى ساعات)، وسيصدر Vercel شهادة SSL تلقائياً.
-5. **بعد الإطلاق:** فعّل Google OAuth الحقيقي (Google Cloud Console →
-   OAuth client → ضع الـ Client ID/Secret في متغيرات Vercel واربط زر
-   «المتابعة باستخدام Google» به) — مخطط له، غير منفذ في هذه النسخة.
+5. **Google OAuth الحقيقي (زر «المتابعة باستخدام Google»):**
+   الكود منفذ بالكامل (`lib/google.js` + مسارا
+   `/api/auth/google` و `/api/auth/google/callback`)؛ يبقى إنشاء
+   الـ OAuth client وإضافة المفاتيح:
+   - في Google Cloud Console (بحساب `rafekrave3@gmail.com`): أنشئ مشروعاً
+     → APIs & Services → OAuth consent screen: نوع المستخدم External،
+     اسم التطبيق **كودرز**، البريد `rafekrave3@gmail.com` → Credentials →
+     Create Credentials → OAuth client ID → نوع التطبيق **Web application**،
+     الاسم **Coders Web**.
+   - **Authorized redirect URIs** (انسخها كما هي، الثلاثة):
+     - `https://codersapp.site/api/auth/google/callback`
+     - `https://www.codersapp.site/api/auth/google/callback`
+     - `https://coders-rho.vercel.app/api/auth/google/callback`
+     (وللتطوير المحلي: `http://localhost:3000/api/auth/google/callback`.)
+   - انسخ **Client ID** و **Client Secret** إلى متغيرات Vercel:
+     `GOOGLE_CLIENT_ID` و `GOOGLE_CLIENT_SECRET` (Production) ثم أعد النشر.
+     بدون هذين المتغيرين يرد مسار Google بـ 503 ويعمل الدخول بالإيميل
+     كالمعتاد. تفاصيل التدفق والتحقق في `docs/API.md` (قسم Google OAuth 2.0).
+6. **اسم الموقع جنب الدومين:** `public/index.html` فيه Open Graph
+   و Twitter card و JSON-LD (`WebSite`) والفافيكون؛ ومسارا
+   `/mascot.png` و `/favicon.ico` يخدمان صورة كوبي PNG (المصدر
+   `assets-src/mascot.webp`، محولة ومضمّنة كنص base64 في
+   `lib/mascot-png.js`).
 
 ## متغيرات البيئة
 
@@ -113,6 +134,7 @@ npm test               # 44 اختبار API: تسجيل ← معالج ← من
 | `SUPABASE_SERVICE_ROLE_KEY` | — | اختياري؛ غير مطلوب لأن RLS معطّل والـ API يفرض الصلاحيات |
 | `SESSION_SECRET` | سر تطوير غير آمن | سر توقيع توكنات الدخول — **لازم يتثبّت في الإنتاج** |
 | `ADMIN_EMAIL` | `rafekrave3@gmail.com` | إيميل مالك المنصة — أي حساب بهذا الإيميل يصبح مديراً |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | بيانات OAuth client من Google Cloud Console (مطلوبة لدخول Google الحقيقي؛ بدونها يرد المسار بـ 503) |
 
 ## ملفات المشروع
 
@@ -123,13 +145,15 @@ npm test               # 44 اختبار API: تسجيل ← معالج ← من
 | `server.js` | تشغيل محلي (`npm start`) |
 | `lib/db.js` | طبقة قاعدة البيانات (محلي JSON / Supabase) بنفس الواجهة |
 | `lib/auth.js` | تشفير Scrypt + توكنات HMAC |
+| `lib/google.js` | دخول Google OAuth 2.0 الحقيقي (authorization code + تحقق id_token) |
+| `lib/mascot-png.js` | صورة كوبي PNG مضمّنة كنص base64 (لمساري `/mascot.png` و `/favicon.ico`) |
 | `lib/seed.js` | بيانات الزرع الأولى (حسابات + منشورات تجريبية) |
 | `supabase/schema.sql` | الـ 17 جدولاً لـ Supabase |
 | `public/` | الواجهة: `index.html` + `app.js` + `style.css` + `i18n.js` + `assets.js` + الصفحات الثابتة |
 | `assets-src/` | الصور المصدر (الروبوت كوبي + 5 تفاعلات) — تُضمَّن بـ `npm run assets` |
 | `tools/` | `prepare-assets.py` (قص/تصغير الصور) + `inline-assets.js` (base64) |
 | `docs/API.md` | عقد الـ API الكامل (للمطورين) |
-| `test/test-local.js` | اختبارات API (44 اختباراً) |
+| `test/test-local.js` | اختبارات API (98 اختباراً) |
 
 ## حدود معروفة
 

@@ -175,6 +175,16 @@ async function signOut() {
 }
 async function boot() {
   applyPrefs();
+  // Google OAuth return: the callback redirects to /#google=<token> — the
+  // token rides in the fragment, so it never hits the server or its logs.
+  // Pick it up, store it like a normal sign-in, strip it from the URL,
+  // then continue with the usual /api/session check (which decides
+  // wizard vs. home from the authoritative onboarded flag).
+  var gm = (location.hash || "").match(/google=([^&]+)/);
+  if (gm) {
+    try { state.token = decodeURIComponent(gm[1]); localStorage.setItem("coders_token", state.token); } catch (e) {}
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
+  }
   if (state.token) {
     try {
       var s = await api("/api/session"); state.user = s.user;
@@ -201,6 +211,8 @@ function renderSignin() {
     '<label>' + esc(t("name")) + '</label><input id="si-name" type="text" placeholder="' + escAttr(t("namePh")) + '" autocomplete="name">' +
     '<label>' + esc(t("email")) + '</label><input id="si-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
     '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
+    '<label>' + esc(t("password")) + '</label><input id="si-pass" type="password" placeholder="' + escAttr(t("passwordPh")) + '" autocomplete="current-password">' +
+    '<div class="small muted" style="margin-top:6px">' + esc(t("passwordHint")) + '</div>' +
     '<div id="si-err" class="err-msg" style="margin-top:10px"></div>' +
     '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("signinBtn")) + '</button>' +
     '</form>' +
@@ -216,17 +228,25 @@ function renderSignin() {
     if (name.length < 2) { errEl.textContent = t("nameMin"); return; }
     if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
     errEl.textContent = "";
-    api("/api/auth/signin", { method: "POST", body: { name: name, email: email, provider: provider } })
+    // Password: sent only when typed. Email-registered accounts set a
+    // password during onboarding, so signing in without it is a 401;
+    // Google-registered accounts have no password and sign in empty.
+    var pwEl = $("#si-pass");
+    var body = { name: name, email: email, provider: provider };
+    if (pwEl && pwEl.value) body.password = pwEl.value;
+    api("/api/auth/signin", { method: "POST", body: body })
       .then(function (d) {
         state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
         loadServerPrefs();
         if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
         else go("home");
       })
-      .catch(function (e) { errEl.textContent = e.message || t("errorGeneric"); });
+      .catch(function (e) { errEl.textContent = e.status === 401 ? t("wrongPassword") : (e.message || t("errorGeneric")); });
   }
   $("#signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); doSignin("email"); });
-  $("#si-google").onclick = function () { doSignin("google"); };
+  // Real Google OAuth: the server redirects to accounts.google.com and
+  // back with a session token in the URL fragment (handled in boot()).
+  $("#si-google").onclick = function () { location.href = "/api/auth/google"; };
 }
 
 /* ---------- onboarding wizard ---------- */

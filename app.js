@@ -15,6 +15,11 @@ import { fileURLToPath } from 'node:url';
 import { createDb, publicUser, privateUser } from './lib/db.js';
 import { hashPassword, checkPassword, issueToken, verifyToken, getSecret } from './lib/auth.js';
 import { seedIfEmpty } from './lib/seed.js';
+import {
+  getGoogleConfig, getRedirectUri, createState, verifyState,
+  buildAuthUrl, exchangeCodeForTokens, verifyIdToken,
+} from './lib/google.js';
+import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -206,6 +211,27 @@ async function enrichPosts(posts, viewerId) {
 app.get('/api/health', (req, res) => res.json({ ok: true, db: db.kind, now: new Date().toISOString() }));
 
 // ---- auth ----
+async function createNewUser({ name, email, authProvider }) {
+  // New account: handle derived from the email prefix, made unique.
+  const base = email.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 20) || 'user';
+  let handle = base.length >= 3 ? base : `${base}01`;
+  let n = 1;
+  while (await db.getUserByHandle(handle)) { n += 1; handle = `${base}${n}`.slice(0, 24); }
+  const stats = await db.stats().catch(() => ({ users: 0 }));
+  // First human account becomes admin (artifact rule) — seeds don't
+  // count: an admin already exists once @coders or any human is admin.
+  const all = await db.listUsers({ limit: 1000 });
+  const anyAdmin = all.users.some((u) => u.is_admin);
+  const isFirstHuman = stats.users === 0 || !anyAdmin;
+  return db.createUser({
+    name: String(name).trim(), handle, email,
+    auth_provider: authProvider, password_hash: null,
+    bio: '', location: '', website: '', avatar: null, cover: null,
+    verified: false, is_admin: email === ADMIN_EMAIL || isFirstHuman,
+    suspended: false, onboarded: false, discoverable_by_email: true,
+  });
+}
+
 app.post('/api/auth/signin', async (req, res) => {
   try {
     const { name, email, provider = 'email', password } = req.body || {};
@@ -224,24 +250,7 @@ app.post('/api/auth/signin', async (req, res) => {
       if (String(name).trim() !== user.name) user = await db.updateUser(user.id, { name: String(name).trim() });
       if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true });
     } else {
-      // New account: handle derived from the email prefix, made unique.
-      const base = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 20) || 'user';
-      let handle = base.length >= 3 ? base : `${base}01`;
-      let n = 1;
-      while (await db.getUserByHandle(handle)) { n += 1; handle = `${base}${n}`.slice(0, 24); }
-      const stats = await db.stats().catch(() => ({ users: 0 }));
-      // First human account becomes admin (artifact rule) — seeds don't
-      // count: an admin already exists once @coders or any human is admin.
-      const all = await db.listUsers({ limit: 1000 });
-      const anyAdmin = all.users.some((u) => u.is_admin);
-      const isFirstHuman = stats.users === 0 || !anyAdmin;
-      user = await db.createUser({
-        name: String(name).trim(), handle, email: cleanEmail,
-        auth_provider: cleanProvider, password_hash: null,
-        bio: '', location: '', website: '', avatar: null, cover: null,
-        verified: false, is_admin: cleanEmail === ADMIN_EMAIL || isFirstHuman,
-        suspended: false, onboarded: false, discoverable_by_email: true,
-      });
+      user = await createNewUser({ name: String(name).trim(), email: cleanEmail, authProvider: cleanProvider });
     }
     const token = issueToken(user.id, SECRET);
     res.json({ token, user: privateUser(user), onboarded: !!user.onboarded });
@@ -250,6 +259,62 @@ app.post('/api/auth/signin', async (req, res) => {
 
 app.post('/api/auth/signout', (req, res) => res.json({ ok: true }));
 // (Tokens are stateless — the client drops its copy. Kept for API parity.)
+
+// ---- Google OAuth 2.0 (real authorization code flow) ----
+// GET /api/auth/google starts the flow (302 to accounts.google.com);
+// GET /api/auth/google/callback finishes it (code -> id_token -> session).
+// The redirect URI is derived from the request Host and must be one of the
+// URIs registered in Google Cloud Console (see docs/API.md). When Google
+// OAuth is not configured (no GOOGLE_CLIENT_ID/SECRET), the start route
+// answers 503 and the app otherwise works exactly as before.
+app.get('/api/auth/google', (req, res) => {
+  const cfg = getGoogleConfig();
+  if (!cfg.configured) return bad(res, 503, 'google sign-in is not configured');
+  const redirectUri = getRedirectUri(req);
+  if (!redirectUri) return bad(res, 400, 'unsupported host for google sign-in');
+  const state = createState(SECRET);
+  return res.redirect(buildAuthUrl({ clientId: cfg.clientId, redirectUri, state }));
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  try {
+    const cfg = getGoogleConfig();
+    if (!cfg.configured) return bad(res, 503, 'google sign-in is not configured');
+    const redirectUri = getRedirectUri(req);
+    if (!redirectUri) return bad(res, 400, 'unsupported host for google sign-in');
+    const { code, state } = req.query || {};
+    if (!verifyState(state, SECRET)) return bad(res, 400, 'invalid or expired state');
+    if (!code || typeof code !== 'string') return bad(res, 400, 'missing authorization code');
+    let tokens;
+    try {
+      tokens = await exchangeCodeForTokens({
+        code, clientId: cfg.clientId, clientSecret: cfg.clientSecret, redirectUri,
+      });
+    } catch (e) { console.error('[google] token exchange failed:', e.message); return bad(res, 400, 'google sign-in failed'); }
+    let profile;
+    try {
+      profile = await verifyIdToken({ idToken: tokens.id_token, clientId: cfg.clientId });
+    } catch (e) { console.error('[google] id_token verification failed:', e.message); return bad(res, 400, 'google sign-in failed'); }
+    // Google verified this email, so signing in as its owner is safe.
+    let user = await db.getUserByEmail(profile.email);
+    if (user) {
+      if (user.suspended) return bad(res, 403, 'this account is suspended');
+      if (profile.email === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true });
+      // NOTE: auth_provider and password_hash are deliberately NOT touched —
+      // an email-registered account keeps its password and can still sign in
+      // with it; a Google-registered account stays password-less.
+    } else {
+      const displayName = profile.name || profile.email.split('@')[0];
+      user = await createNewUser({ name: displayName, email: profile.email, authProvider: 'google' });
+    }
+    const token = issueToken(user.id, SECRET);
+    // Token goes in the URL fragment (#...), never in the query string, so
+    // it is never sent to the server or written to access logs. The client
+    // reads it on boot, stores it, clears the hash and fetches /api/session.
+    const frag = `#google=${encodeURIComponent(token)}&onboarded=${user.onboarded ? '1' : '0'}`;
+    return res.redirect(`/${frag}`);
+  } catch (e) { console.error(e); bad(res, 500, 'google sign-in failed'); }
+});
 
 app.get('/api/session', requireAuth, (req, res) => {
   res.json({ user: privateUser(req.user) });
@@ -723,6 +788,23 @@ app.post('/api/admin/users/:id/admin', requireAuth, requireOnboarded, requireAdm
   res.json({ user: publicUser(user) });
 });
 
+// Admin-side password reset (there is no email sender, so a forgotten
+// password is reset by an admin from the admin panel, who tells the user
+// the new password out of band). Sets a fresh scrypt hash; the account
+// keeps its auth_provider — a Google account given a password can then
+// also sign in with the email form. Admins cannot reset their own
+// password this way (use the normal change flow); the owner resets it
+// via the platform owner account if ever needed.
+app.post('/api/admin/users/:id/reset-password', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  if (target.id === req.user.id) return bad(res, 400, 'you cannot reset your own password here');
+  const { password } = req.body || {};
+  if (!password || String(password).length < 8) return bad(res, 400, 'password is required (at least 8 characters)');
+  const user = await db.updateUser(target.id, { password_hash: hashPassword(String(password)) });
+  res.json({ user: publicUser(user) });
+});
+
 app.get('/api/admin/verifications', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const requests = await db.listVerificationRequests({ status: req.query.status || null });
   const users = await db.getUsersByIds([...new Set(requests.map((r) => r.user_id))]);
@@ -737,6 +819,19 @@ app.post('/api/admin/verifications/:id/decide', requireAuth, requireOnboarded, r
   if (!request) return bad(res, 404, 'request not found');
   res.json({ request });
 });
+
+// ---- mascot / favicon (site name in search + link previews) ----
+// Koby as a real PNG (converted once from the WebP inlined in
+// public/assets.js — see lib/mascot-png.js). Served for og:image and the
+// browser tab icon; the SPA itself still uses the WebP data URI.
+const MASCOT_PNG = Buffer.from(MASCOT_PNG_B64, 'base64');
+function serveMascotPng(req, res) {
+  res.setHeader('Content-Type', MASCOT_PNG_MIME);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(MASCOT_PNG);
+}
+app.get('/mascot.png', serveMascotPng);
+app.get('/favicon.ico', serveMascotPng);
 
 // ---- static site + SPA fallback ----
 // Explicit page routes (mirror the vercel.json rewrites) so local runs

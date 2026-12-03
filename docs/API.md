@@ -13,6 +13,23 @@ token is rejected with 401. Sign-out is client-side (the client drops its
 token) — there is no server-side revocation, so a leaked token stays valid
 only until its 30-day expiry.
 
+**Google OAuth 2.0 (real):** `GET /api/auth/google` starts the
+authorization-code flow (302 to `accounts.google.com`), and
+`GET /api/auth/google/callback` exchanges the code, verifies the
+`id_token` via Google's tokeninfo endpoint, and redirects to
+`/#google=<token>&onboarded=0|1` — the token rides in the URL fragment,
+so it never reaches the server or its logs. The client picks it up on
+boot, stores it, clears the hash and fetches `/api/session`. When Google
+OAuth is not configured (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`
+unset), the start route answers `503` and the email form still works.
+See "Google OAuth 2.0" below for the setup and security rules.
+
+**Password on sign-in:** the sign-in form sends `password` when typed.
+An account that set a password during onboarding (email signups) is
+rejected with `401` without it; a Google account (no password) signs in
+empty. A forgotten password is reset by an admin:
+`POST /api/admin/users/:id/reset-password` (see below).
+
 **Onboarding gate:** a signed-in account with `onboarded=false` can only
 use the wizard's routes (signin, session, check-handle,
 onboarding/complete, preferences, suggestions). Every other authed
@@ -61,7 +78,11 @@ from feed/profile/search until that instant passes.
 | Method & path | Auth | Body / query | Returns |
 |---|---|---|---|
 | GET /api/health | – | | `{ ok, db: "local"\|"supabase", now }` |
+| GET /mascot.png | – | Koby mascot as PNG (converted once from the inlined WebP) | `image/png`, `Cache-Control: public, max-age=31536000, immutable` |
+| GET /favicon.ico | – | same PNG as the browser tab icon | `image/png`, long cache |
 | POST /api/auth/signin | – | `{ name (≥2), email (@gmail.com), provider?: "email"\|"google", password? }` | `{ token, user, onboarded }` — creates the account on first sign-in; first human account (or ADMIN_EMAIL) becomes admin |
+| GET /api/auth/google | – | starts real Google OAuth (302 to accounts.google.com); 503 when Google OAuth is not configured | 302 `Location: https://accounts.google.com/o/oauth2/v2/auth?...` |
+| GET /api/auth/google/callback?code&state | – | finishes Google OAuth: validates state (HMAC, 10 min), exchanges the code, verifies the id_token | 302 `Location: /#google=<token>&onboarded=0\|1` (token in the fragment, never in a query string) |
 | POST /api/auth/signout | – | | `{ ok: true }` (tokens are stateless; client drops its copy) |
 | GET /api/session | yes | | `{ user }` |
 | GET /api/users/check-handle?handle= | – | | `{ available: bool, error? }` — handle `/^[a-z0-9_]{3,24}$/` |
@@ -105,8 +126,69 @@ from feed/profile/search until that instant passes.
 | POST /api/admin/users/:id/suspend | admin | `{ suspended: bool }` | `{ user }` |
 | POST /api/admin/users/:id/verify | admin | `{ verified: bool }` | `{ user }` |
 | POST /api/admin/users/:id/admin | admin | `{ is_admin: bool }` — cannot change your own admin role | `{ user }` |
+| POST /api/admin/users/:id/reset-password | admin | `{ password (≥8) }` — sets a fresh scrypt hash; the admin tells the user the new password out of band (no email sender exists); cannot reset your own password here | `{ user }` |
 | GET /api/admin/verifications?status | admin | | `{ requests: [{ ..., user }] }` |
 | POST /api/admin/verifications/:id/decide | admin | `{ decision: "approve"\|"reject" }` | `{ request }` |
+
+## Google OAuth 2.0
+
+Real authorization-code flow (`lib/google.js`, no SDK, plain fetch):
+
+1. `GET /api/auth/google` — builds Google's authorization URL
+   (`accounts.google.com/o/oauth2/v2/auth`, `response_type=code`,
+   `scope="openid email profile"`, `access_type=online`) with a `state`
+   value that is an HMAC-signed (SESSION_SECRET) timestamp, valid 10
+   minutes, and 302-redirects there.
+2. Google redirects to `GET /api/auth/google/callback?code&state` — the
+   server validates the state (HMAC + expiry), exchanges the code at
+   `oauth2.googleapis.com/token`, then verifies the returned `id_token`
+   at `oauth2.googleapis.com/tokeninfo` and checks: `aud` is OUR client
+   id, `iss` is Google, `exp` is in the future, `email_verified` is
+   `"true"`, and the email ends `@gmail.com`.
+3. Find-or-create by that email: an existing account signs in as-is
+   (auth_provider and password are NEVER changed by a Google login — an
+   email account keeps its password); a new account is created with
+   `auth_provider="google"`, no password, `onboarded=false` (the 6-step
+   wizard still applies), handle derived from the email prefix.
+4. The server issues a normal session token and redirects to
+   `/#google=<token>&onboarded=0|1`. The client reads the token from the
+   fragment on boot, stores it, clears the hash and fetches
+   `/api/session`.
+
+**Redirect URIs** (must be registered exactly in Google Cloud Console →
+OAuth client → Authorized redirect URIs, and the server derives the URI
+from the request Host, rejecting any other host):
+- `https://codersapp.site/api/auth/google/callback`
+- `https://www.codersapp.site/api/auth/google/callback`
+- `https://coders-rho.vercel.app/api/auth/google/callback`
+- `http://localhost:<port>/api/auth/google/callback` (local dev)
+
+**Env vars:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (Vercel →
+Settings → Environment Variables). Without them the flow 503s cleanly.
+For tests only, `GOOGLE_TOKEN_URL` / `GOOGLE_TOKENINFO_URL` can point
+the token endpoints at a stub server; production uses Google's defaults.
+
+**Security notes:** the `state` HMAC prevents CSRF; the tokeninfo checks
+prevent tokens minted for another app, expired tokens, and unverified
+emails; the session token never travels in a query string (fragment
+only), so it never lands in server logs. The email is trusted ONLY
+because Google verified it in the id_token — the old "type any Gmail"
+button is gone.
+
+## Site name in search / link previews
+
+`public/index.html` carries Open Graph tags (`og:site_name` "كودرز",
+`og:title`, `og:description`, `og:type` website, `og:url`
+`https://codersapp.site/`, `og:image` `https://codersapp.site/mascot.png`,
+`og:locale` ar_AR), a Twitter card (`summary_large_image`), a favicon
+link (`/favicon.ico`), and a JSON-LD `WebSite` schema
+(`{"@context":"https://schema.org","@type":"WebSite","name":"كودرز",
+"alternateName":"Coders","url":"https://codersapp.site/","inLanguage":"ar"}`)
+— the JSON-LD is what makes Google show the site name next to the domain
+in search results. `/mascot.png` and `/favicon.ico` serve the Koby
+mascot as a real PNG (converted once from the WebP inlined in
+`public/assets.js`; the PNG bytes live as base64 text in
+`lib/mascot-png.js` — no binary file in the repo).
 
 ## Reply-policy rules (server-enforced; `post.canReply` mirrors them)
 - `everyone`: anyone. `following`: the author follows the viewer.
