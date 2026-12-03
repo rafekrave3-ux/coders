@@ -2,23 +2,62 @@
 """Prepare Coders image assets for the standalone build.
 
 Crops the 4-robot reactions strip into 4 squares, resizes the like robot
-and the mascot, and writes small WebP files (like the artifact's ~6KB
-robots / ~18KB mascot) into ../assets-src/.
+and the mascot, removes the dark-navy background the generator baked into
+the images (it would otherwise show as a black disc behind each robot in
+the light theme — invisible in dark mode, ugly in light mode), and writes
+small transparent WebP files into ../assets-src/.
 
 Run: python3 tools/prepare-assets.py
 """
 import os
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
 
 SRC = os.path.expanduser('~/workspace/dev-platform')
 DST = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets-src')
 os.makedirs(DST, exist_ok=True)
 
+
+def remove_dark_bg(im, thresh=30):
+    """Make the dark background transparent.
+
+    The generated images have a near-uniform very dark navy background
+    (corners ~ (12, 17, 43)) with the robot centred. Pixels close to the
+    corner colour AND connected to the image border through such pixels
+    become transparent; dark parts of the robot itself (e.g. the sad
+    robot's face) are enclosed by the robot, so the flood never reaches
+    them. A 1px blur on the alpha edge avoids a hard halo.
+    """
+    rgba = im.convert('RGBA')
+    arr = np.asarray(rgba).astype(np.int16)
+    h, w, _ = arr.shape
+    corners = np.array([arr[0, 0, :3], arr[0, -1, :3], arr[-1, 0, :3], arr[-1, -1, :3]])
+    bg = np.median(corners, axis=0)
+    dist = np.sqrt(np.sum((arr[:, :, :3] - bg) ** 2, axis=2))
+    # mask: 0 = background-like, 255 = anything else
+    # NOTE: Image.fromarray images reject ImageDraw.floodfill (Pillow
+    # quirk) — .copy() turns it into a normal writable image first.
+    mask = Image.fromarray(np.where(dist < thresh, 0, 255).astype(np.uint8), 'L').copy()
+    px = mask.load()
+    for x in range(w):
+        for y in (0, h - 1):
+            if px[x, y] == 0:
+                ImageDraw.floodfill(mask, (x, y), 128, thresh=0)
+    for y in range(h):
+        for x in (0, w - 1):
+            if px[x, y] == 0:
+                ImageDraw.floodfill(mask, (x, y), 128, thresh=0)
+    alpha = mask.point(lambda v: 0 if v == 128 else 255).filter(ImageFilter.GaussianBlur(1))
+    rgba.putalpha(alpha)
+    return rgba
+
+
 def save(im, name, size, quality=82):
-    im = im.convert('RGB').resize((size, size), Image.LANCZOS)
+    im = remove_dark_bg(im).resize((size, size), Image.LANCZOS)
     path = os.path.join(DST, name)
     im.save(path, 'WEBP', quality=quality)
     print(f'{name}: {os.path.getsize(path)} bytes')
+
 
 # --- reactions strip: 2736x912, 4 robots side by side (heart, sad, laughing, angry)
 strip = Image.open(os.path.join(SRC, 'media-generation-coders-robot-reactions-strip-0-76dcec5e-17bf-4a66-b3bd-695d2b144790.webp'))
