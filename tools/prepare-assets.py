@@ -76,7 +76,12 @@ for i, name in enumerate(names):
 like = Image.open(os.path.join(SRC, 'media-generation-coders-robot-like-0-203f61b0-265a-4676-830c-188c92f255ca.webp'))
 save(like, 'reaction-like.webp', 160)
 
-# --- mascot Koby: 1600x1600, keep bigger for login/admin screens
-mascot = Image.open(os.path.join(SRC, 'media-generation-coders-mascot-3d-0-6ae6db27-93a2-4599-9772-b5850387bafa.webp'))
-save(mascot, 'mascot.webp', 320, quality=85)
+# --- mascot Koby: background fully removed with rembg (u2netp) from the
+# 1600px original — the old remove_dark_bg flood fill left the teal glow
+# clouds behind the robot. The clean cutout (koby-nobg.png) is the source
+# now; do NOT run it through save() — remove_dark_bg discards the alpha
+# channel and the glow would come back opaque.
+mascot = Image.open(os.path.join(SRC, 'koby-nobg.png')).convert('RGBA')
+mascot.resize((320, 320), Image.LANCZOS).save(os.path.join(DST, 'mascot.webp'), 'WEBP', quality=85)
+print(f"mascot.webp: {os.path.getsize(os.path.join(DST, 'mascot.webp'))} bytes")
 print('done')
