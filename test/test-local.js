@@ -384,6 +384,8 @@ async function main() {
     check('client: feed polls every 10s with a new-posts pill', appJs.text.includes('FEED_POLL_MS = 10000') && appJs.text.includes('new-posts-pill') && appJs.text.includes('setInterval'));
     check('client: posting a comment appends instantly (no card refresh + reopen)', appJs.text.includes('commentsData.push(r.comment)') && appJs.text.includes('writeCommentsCache(postId, commentsData)'));
     check('client: verified badge renders next to verified names', appJs.text.includes('function verifiedBadge(u)') && appJs.text.includes('v-badge') && (appJs.text.match(/verifiedBadge\(/g) || []).length >= 8);
+    const css = await api('GET', '/style.css', null);
+    check('mobile FAB sits above the bottom nav (safe-area aware, higher z-index)', css.status === 200 && css.text.includes('bottom:calc(76px + env(safe-area-inset-bottom))') && css.text.includes('z-index:60'));
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
 
