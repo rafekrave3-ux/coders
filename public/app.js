@@ -14,7 +14,7 @@ var state = {
   theme: localStorage.getItem("coders_theme") || "dark",
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
-  wiz: null, compose: null, profileData: null, adminTab: "overview"
+  wiz: null, compose: null, profileData: null
 };
 function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
 function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
@@ -392,7 +392,6 @@ function navItems() {
     { v: "profile", icon: "user", label: t("profile"), param: state.user ? state.user.handle : null },
     { v: "settings", icon: "gear", label: t("settings") }
   ];
-  if (state.user && state.user.is_admin) items.push({ v: "admin", icon: "shield", label: t("admin") });
   return items;
 }
 function layout(mainHtml, opts) {
@@ -449,7 +448,6 @@ function drawerHtml() {
     { v: "scheduled", icon: "clock", label: t("scheduled") },
     { v: "settings", icon: "gear", label: t("settings") }
   ];
-  if (u.is_admin) items.push({ v: "admin", icon: "shield", label: t("admin") });
   var h = '<div class="drawer-back" id="drawer-back"></div><div class="drawer">' +
     '<div class="d-user">' + avatarHtml(u, "avatar-lg") + '<div><div class="bold">' + esc(u.name || "") + '</div><div class="muted">@' + esc(u.handle || "") + "</div></div></div>";
   items.forEach(function (it) {
@@ -574,7 +572,7 @@ function postCardHtml(p) {
   var reactBtn = myR
     ? '<img class="react-img ' + myR.anim + '" src="' + escAttr(A[myR.img] || "") + '" alt="">'
     : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="19" height="19"><path d="M7 10v12M15 5.88L14 10h5.83a2 2 0 011.92 2.56l-2.33 8A2 2 0 0117.5 22H4a2 2 0 01-2-2v-8a2 2 0 012-2h2.76a2 2 0 001.79-1.11L12 2a3.13 3.13 0 013 3.88z"/></svg>';
-  var canDelete = state.user && (state.user.id === p.user_id || state.user.is_admin);
+  var canDelete = state.user && state.user.id === p.user_id;
   return '<article class="post" data-post="' + p.id + '">' +
     '<a href="#/profile/' + escAttr(a.handle || "") + '">' + avatarHtml(a) + "</a>" +
     '<div class="post-body">' +
@@ -972,77 +970,6 @@ async function renderSettings() {
   $("#set-logout").onclick = function () { if (confirm(t("logoutConfirm"))) signOut(); };
 }
 
-/* ---------- admin ---------- */
-async function renderAdmin() {
-  if (!state.user || !state.user.is_admin) {
-    layout('<div class="topbar"><h1>' + esc(t("adminTitle")) + '</h1></div><div class="page"><p class="err-msg">' + esc(t("adminOnly")) + "</p></div>", { rail: false });
-    return;
-  }
-  layout('<div class="topbar"><h1>' + esc(t("adminTitle")) + '</h1></div><div class="page" id="admin-wrap"><div class="muted">' + esc(t("loading")) + "</div></div>", { rail: false });
-  var wrap = $("#admin-wrap");
-  try {
-    var ov = await api("/api/admin/overview");
-    var users = await api("/api/admin/users?limit=50");
-    var posts = await api("/api/admin/posts?limit=20");
-    var reports = await api("/api/admin/reports?status=open");
-    var verifs = await api("/api/admin/verifications?status=pending");
-    var s = ov.stats || {};
-    wrap.innerHTML =
-      '<div class="stat-grid">' +
-      '<div class="stat-card"><div class="num">' + s.users + '</div><div class="lbl">' + esc(t("statUsers")) + "</div></div>" +
-      '<div class="stat-card"><div class="num">' + s.posts + '</div><div class="lbl">' + esc(t("statPosts")) + "</div></div>" +
-      '<div class="stat-card"><div class="num">' + s.pendingVerifications + '</div><div class="lbl">' + esc(t("statPendingVerif")) + "</div></div>" +
-      '<div class="stat-card"><div class="num">' + s.openReports + '</div><div class="lbl">' + esc(t("statReports")) + "</div></div></div>" +
-      '<div class="admin-sec"><h2>' + esc(t("userMgmt")) + '</h2><input id="admin-q" type="text" placeholder="' + escAttr(t("searchUsersPh")) + '">' +
-      '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t("name")) + "</th><th>" + esc(t("posts")) + "</th><th></th></tr></thead><tbody id=\"admin-users\">" +
-      (users.users || []).map(function (u) {
-        return "<tr><td><div class=\"bold\">" + esc(u.name) + "</div><div class=\"mini\">@" + esc(u.handle) + " • " + esc(u.email || "") + (u.is_admin ? " • " + esc(t("adminBadge")) : "") + (u.suspended ? " • " + esc(t("suspended")) : "") + "</div></td>" +
-          "<td>" + (u.followers || 0) + " / " + (u.posts || 0) + "</td>" +
-          '<td style="white-space:nowrap"><button class="btn-ghost" data-susp="' + u.id + '" data-cur="' + (u.suspended ? "1" : "0") + '">' + esc(u.suspended ? t("unsuspend") : t("suspend")) + '</button> ' +
-          '<button class="btn-ghost" data-ver="' + u.id + '" data-cur="' + (u.verified ? "1" : "0") + '">' + esc(u.verified ? t("unverify") : t("verify")) + "</button></td></tr>";
-      }).join("") + "</tbody></table></div></div>" +
-      '<div class="admin-sec"><h2>' + esc(t("verifRequests")) + "</h2>" +
-      ((verifs.requests || []).length ? (verifs.requests || []).map(function (r) {
-        return '<div class="post"><div class="post-body"><div class="bold">' + esc(r.user ? r.user.name : "") + ' <span class="muted">@' + esc(r.user ? r.user.handle : "") + "</span></div><div class=\"small\">" + esc(r.category || "") + " — " + esc(r.reason || "") + "</div>" +
-          '<div style="margin-top:8px"><button class="btn-accent" data-vdec="' + r.id + ':approve">' + esc(t("approve")) + '</button> <button class="btn-ghost" data-vdec="' + r.id + ':reject">' + esc(t("reject")) + "</button></div></div></div>";
-      }).join("") : '<p class="muted">—</p>') + "</div>" +
-      '<div class="admin-sec"><h2>' + esc(t("reports")) + "</h2>" +
-      ((reports.reports || []).length ? (reports.reports || []).map(function (r) {
-        return '<div class="post"><div class="post-body"><div class="bold">' + esc(r.reporter ? r.reporter.name : "") + " → " + esc(r.reportedUser ? r.reportedUser.name : ("#" + (r.post_id || r.postId || ""))) + '</div><div class="small">' + esc(r.reason || "") + ' • ' + esc(r.status || t("open")) + "</div>" +
-          '<div style="margin-top:8px"><button class="btn-ghost" data-rres="' + r.id + ':dismiss">' + esc(t("dismiss")) + "</button> " + (r.post_id || r.postId ? '<button class="btn btn-danger" data-rres="' + r.id + ':delete_post">' + esc(t("deletePostAction")) + "</button>" : "") + "</div></div></div>";
-      }).join("") : '<p class="muted">—</p>') + "</div>" +
-      '<div class="admin-sec"><h2>' + esc(t("adminPosts")) + "</h2>" + ((posts.posts || []).map(postCardHtml).join("") || '<p class="muted">—</p>') + "</div>";
-    bindPostCards(wrap);
-    var q = $("#admin-q");
-    q.addEventListener("input", function () {
-      var val = q.value.trim().toLowerCase();
-      $$("#admin-users tr").forEach(function (tr) { tr.style.display = !val || tr.textContent.toLowerCase().indexOf(val) >= 0 ? "" : "none"; });
-    });
-    $$("[data-susp]", wrap).forEach(function (b) {
-      b.onclick = function () {
-        api("/api/admin/users/" + b.getAttribute("data-susp") + "/suspend", { method: "POST", body: { suspended: b.getAttribute("data-cur") !== "1" } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
-      };
-    });
-    $$("[data-ver]", wrap).forEach(function (b) {
-      b.onclick = function () {
-        api("/api/admin/users/" + b.getAttribute("data-ver") + "/verify", { method: "POST", body: { verified: b.getAttribute("data-cur") !== "1" } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
-      };
-    });
-    $$("[data-vdec]", wrap).forEach(function (b) {
-      b.onclick = function () {
-        var parts = b.getAttribute("data-vdec").split(":");
-        api("/api/admin/verifications/" + parts[0] + "/decide", { method: "POST", body: { decision: parts[1] } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
-      };
-    });
-    $$("[data-rres]", wrap).forEach(function (b) {
-      b.onclick = function () {
-        var parts = b.getAttribute("data-rres").split(":");
-        api("/api/admin/reports/" + parts[0] + "/resolve", { method: "POST", body: { action: parts[1] } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
-      };
-    });
-  } catch (e) { wrap.innerHTML = '<p class="err-msg">' + esc(e.message) + "</p>"; }
-}
-
 /* ---------- search ---------- */
 async function renderSearch(q) {
   q = q || "";
@@ -1080,7 +1007,6 @@ function render() {
   if (state.view === "profile") { renderProfile(state.viewParam); return; }
   if (state.view === "bookmarks") { renderBookmarks(); return; }
   if (state.view === "settings") { renderSettings(); return; }
-  if (state.view === "admin") { renderAdmin(); return; }
   if (state.view === "search") { renderSearch(state.viewParam || ""); return; }
   renderHome();
 }

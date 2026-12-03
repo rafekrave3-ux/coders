@@ -12,7 +12,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb, publicUser } from './lib/db.js';
+import { createDb, publicUser, privateUser } from './lib/db.js';
 import { hashPassword, checkPassword, issueToken, verifyToken, getSecret } from './lib/auth.js';
 import { seedIfEmpty } from './lib/seed.js';
 
@@ -91,6 +91,22 @@ const optionalAuth = async (req, res, next) => {
   }
   next();
 };
+
+
+// ---- onboarding gate (audit D3) ----
+// Fresh accounts (onboarded=false) must finish the 6-step wizard before
+// using the platform. The wizard itself only needs: signin, session,
+// check-handle, onboarding/complete, preferences, suggestions —
+// everything else rejects signed-in-but-not-onboarded users with 403.
+// Public (anonymous) reads stay open; only signed-in users are gated.
+function requireOnboarded(req, res, next) {
+  if (!req.user.onboarded) return bad(res, 403, 'complete onboarding first');
+  next();
+}
+function requireOnboardedOrGuest(req, res, next) {
+  if (req.user && !req.user.onboarded) return bad(res, 403, 'complete onboarding first');
+  next();
+}
 
 // ---- reply policy (server-side enforcement, same rules as the artifact) ----
 export async function canReplyToPost(post, viewer) {
@@ -228,7 +244,7 @@ app.post('/api/auth/signin', async (req, res) => {
       });
     }
     const token = issueToken(user.id, SECRET);
-    res.json({ token, user: publicUser(user), onboarded: !!user.onboarded });
+    res.json({ token, user: privateUser(user), onboarded: !!user.onboarded });
   } catch (e) { console.error(e); bad(res, 500, 'sign in failed'); }
 });
 
@@ -236,7 +252,7 @@ app.post('/api/auth/signout', (req, res) => res.json({ ok: true }));
 // (Tokens are stateless — the client drops its copy. Kept for API parity.)
 
 app.get('/api/session', requireAuth, (req, res) => {
-  res.json({ user: publicUser(req.user) });
+  res.json({ user: privateUser(req.user) });
 });
 
 app.get('/api/users/check-handle', async (req, res) => {
@@ -250,7 +266,7 @@ app.get('/api/users/check-handle', async (req, res) => {
 app.post('/api/onboarding/complete', requireAuth, async (req, res) => {
   try {
     const me = req.user;
-    if (me.onboarded) return res.json({ user: publicUser(me) });
+    if (me.onboarded) return res.json({ user: privateUser(me) });
     const { birthDate, gender, name, handle, password, discoverableByEmail, interests, avatar } = req.body || {};
     if (!birthDate || Number.isNaN(Date.parse(birthDate))) return bad(res, 400, 'a valid birth date is required');
     if (!['male', 'female'].includes(gender)) return bad(res, 400, 'gender is required (male/female)');
@@ -280,7 +296,7 @@ app.post('/api/onboarding/complete', requireAuth, async (req, res) => {
     if (Array.isArray(interests)) {
       await db.setInterests(me.id, interests.filter((i) => ALL_INTERESTS.includes(i)));
     }
-    res.json({ user: publicUser(user) });
+    res.json({ user: privateUser(user) });
   } catch (e) { console.error(e); bad(res, 500, 'onboarding failed'); }
 });
 
@@ -298,7 +314,7 @@ app.post('/api/preferences', requireAuth, async (req, res) => {
 });
 
 // ---- feed / posts ----
-app.get('/api/feed', optionalAuth, async (req, res) => {
+app.get('/api/feed', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   try {
     const tab = req.query.tab === 'following' ? 'following' : 'foryou';
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
@@ -308,7 +324,7 @@ app.get('/api/feed', optionalAuth, async (req, res) => {
   } catch (e) { console.error(e); bad(res, 500, 'could not load feed'); }
 });
 
-app.get('/api/posts/:id', optionalAuth, async (req, res) => {
+app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   if (post.created_at > new Date().toISOString() && (!req.user || req.user.id !== post.user_id)) {
@@ -317,7 +333,7 @@ app.get('/api/posts/:id', optionalAuth, async (req, res) => {
   res.json({ post: (await enrichPosts([post], req.user?.id || null))[0] });
 });
 
-app.post('/api/posts', requireAuth, async (req, res) => {
+app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
   try {
     const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false } = req.body || {};
     if (!['text', 'code', 'poll'].includes(type)) return bad(res, 400, 'type must be text, code or poll');
@@ -354,7 +370,7 @@ app.post('/api/posts', requireAuth, async (req, res) => {
   } catch (e) { console.error(e); bad(res, 500, 'could not create post'); }
 });
 
-app.delete('/api/posts/:id', requireAuth, async (req, res) => {
+app.delete('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   if (post.user_id !== req.user.id && !req.user.is_admin) return bad(res, 403, 'not allowed');
@@ -362,11 +378,11 @@ app.delete('/api/posts/:id', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/scheduled', requireAuth, async (req, res) => {
+app.get('/api/scheduled', requireAuth, requireOnboarded, async (req, res) => {
   const posts = await db.listScheduledPosts(req.user.id);
   res.json({ posts: await enrichPosts(posts, req.user.id) });
 });
-app.delete('/api/scheduled/:id', requireAuth, async (req, res) => {
+app.delete('/api/scheduled/:id', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   if (post.user_id !== req.user.id) return bad(res, 403, 'not allowed');
@@ -376,7 +392,7 @@ app.delete('/api/scheduled/:id', requireAuth, async (req, res) => {
 });
 
 // ---- comments (reply policy enforced server-side) ----
-app.get('/api/posts/:id/comments', optionalAuth, async (req, res) => {
+app.get('/api/posts/:id/comments', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   const comments = await db.listComments(post.id);
@@ -385,7 +401,7 @@ app.get('/api/posts/:id/comments', optionalAuth, async (req, res) => {
   res.json({ comments: comments.map((c) => ({ ...c, author: map.get(c.user_id) || null })) });
 });
 
-app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, res) => {
   try {
     const post = await db.getPostById(req.params.id);
     if (!post) return bad(res, 404, 'post not found');
@@ -402,7 +418,7 @@ app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
 });
 
 // ---- reactions / polls / reposts / bookmarks ----
-app.post('/api/posts/:id/react', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/react', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   const { kind } = req.body || {};
@@ -412,7 +428,7 @@ app.post('/api/posts/:id/react', requireAuth, async (req, res) => {
   res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
 });
 
-app.post('/api/posts/:id/vote', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/vote', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   if (post.type !== 'poll') return bad(res, 400, 'this post has no poll');
@@ -428,7 +444,7 @@ app.post('/api/posts/:id/vote', requireAuth, async (req, res) => {
   });
 });
 
-app.post('/api/posts/:id/repost', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/repost', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   const reposted = await db.toggleRepost(req.user.id, post.id);
@@ -436,21 +452,21 @@ app.post('/api/posts/:id/repost', requireAuth, async (req, res) => {
   res.json({ reposted, repostsCount: counts });
 });
 
-app.post('/api/posts/:id/bookmark', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/bookmark', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   const bookmarked = await db.toggleBookmark(req.user.id, post.id);
   res.json({ bookmarked });
 });
 
-app.get('/api/bookmarks', requireAuth, async (req, res) => {
+app.get('/api/bookmarks', requireAuth, requireOnboarded, async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const posts = await db.listBookmarks(req.user.id, { limit, offset });
   res.json({ posts: await enrichPosts(posts, req.user.id) });
 });
 
-app.post('/api/posts/:id/report', requireAuth, async (req, res) => {
+app.post('/api/posts/:id/report', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
   const { reason } = req.body || {};
@@ -459,7 +475,7 @@ app.post('/api/posts/:id/report', requireAuth, async (req, res) => {
   res.status(201).json({ report });
 });
 
-app.post('/api/users/:id/report', requireAuth, async (req, res) => {
+app.post('/api/users/:id/report', requireAuth, requireOnboarded, async (req, res) => {
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   const { reason } = req.body || {};
@@ -469,7 +485,7 @@ app.post('/api/users/:id/report', requireAuth, async (req, res) => {
 });
 
 // ---- trends & search ----
-app.get('/api/trends', async (req, res) => {
+app.get('/api/trends', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const contents = await db.listRecentContents(200);
   const counts = new Map();
   for (const text of contents) {
@@ -484,7 +500,7 @@ app.get('/api/trends', async (req, res) => {
   res.json({ trends });
 });
 
-app.get('/api/search', optionalAuth, async (req, res) => {
+app.get('/api/search', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) return res.json({ users: [], posts: [] });
   const [users, posts] = await Promise.all([
@@ -495,7 +511,10 @@ app.get('/api/search', optionalAuth, async (req, res) => {
 });
 
 // ---- profiles ----
-app.get('/api/profile/:handle', optionalAuth, async (req, res) => {
+app.get('/api/profile/links', requireAuth, requireOnboarded, async (req, res) => {
+  res.json({ links: await db.listLinks(req.user.id) });
+});
+app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const user = await db.getUserByHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const isOwner = !!req.user && req.user.id === user.id;
@@ -508,8 +527,7 @@ app.get('/api/profile/:handle', optionalAuth, async (req, res) => {
     isOwner ? db.listInterests(user.id) : Promise.resolve([]),
     req.user ? db.isFollowing(req.user.id, user.id) : Promise.resolve(false),
   ]);
-  const profile = publicUser(user);
-  if (!isOwner) { delete profile.dob; delete profile.gender; delete profile.discoverable_by_email; }
+  const profile = isOwner ? privateUser(user) : publicUser(user);
   res.json({
     profile,
     stats: { followers, following, posts: postsCount },
@@ -518,7 +536,7 @@ app.get('/api/profile/:handle', optionalAuth, async (req, res) => {
   });
 });
 
-app.post('/api/profile', requireAuth, async (req, res) => {
+app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
   try {
     const { name, bio, location, website, birthDate, gender, discoverableByEmail } = req.body || {};
     const patch = {};
@@ -548,33 +566,30 @@ app.post('/api/profile', requireAuth, async (req, res) => {
     }
     if (discoverableByEmail !== undefined) patch.discoverable_by_email = !!discoverableByEmail;
     const user = await db.updateUser(req.user.id, patch);
-    res.json({ user: publicUser(user) });
+    res.json({ user: privateUser(user) });
   } catch (e) { console.error(e); bad(res, 500, 'could not update profile'); }
 });
 
-app.post('/api/profile/avatar', requireAuth, async (req, res) => {
+app.post('/api/profile/avatar', requireAuth, requireOnboarded, async (req, res) => {
   const { image } = req.body || {};
   if (!validImageDataUri(image)) return bad(res, 400, 'avatar must be an image under 2MB');
   const user = await db.updateUser(req.user.id, { avatar: image });
-  res.json({ user: publicUser(user) });
+  res.json({ user: privateUser(user) });
 });
 
-app.post('/api/profile/cover', requireAuth, async (req, res) => {
+app.post('/api/profile/cover', requireAuth, requireOnboarded, async (req, res) => {
   const { image } = req.body || {};
   if (!validImageDataUri(image)) return bad(res, 400, 'cover photo must be an image under 2MB');
   const user = await db.updateUser(req.user.id, { cover: image });
-  res.json({ user: publicUser(user) });
+  res.json({ user: privateUser(user) });
 });
 
-app.delete('/api/profile/cover', requireAuth, async (req, res) => {
+app.delete('/api/profile/cover', requireAuth, requireOnboarded, async (req, res) => {
   const user = await db.updateUser(req.user.id, { cover: null });
-  res.json({ user: publicUser(user) });
+  res.json({ user: privateUser(user) });
 });
 
-app.get('/api/profile/links', requireAuth, async (req, res) => {
-  res.json({ links: await db.listLinks(req.user.id) });
-});
-app.post('/api/profile/links', requireAuth, async (req, res) => {
+app.post('/api/profile/links', requireAuth, requireOnboarded, async (req, res) => {
   const { links } = req.body || {};
   if (!Array.isArray(links) || links.length > 12) return bad(res, 400, 'at most 12 links');
   for (const l of links) {
@@ -586,7 +601,7 @@ app.post('/api/profile/links', requireAuth, async (req, res) => {
 });
 
 // ---- people / suggestions / follow ----
-app.get('/api/people', requireAuth, async (req, res) => {
+app.get('/api/people', requireAuth, requireOnboarded, async (req, res) => {
   const people = await db.listPeople(req.user.id, 100);
   const following = new Set(await db.getFollowingIds(req.user.id));
   res.json({ people: people.map((u) => ({ ...publicUser(u), isFollowing: following.has(u.id) })) });
@@ -600,7 +615,7 @@ app.get('/api/suggestions', requireAuth, async (req, res) => {
   res.json({ suggestions: suggestions.map(publicUser) });
 });
 
-app.post('/api/users/:id/follow', requireAuth, async (req, res) => {
+app.post('/api/users/:id/follow', requireAuth, requireOnboarded, async (req, res) => {
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot follow yourself');
@@ -614,13 +629,13 @@ app.post('/api/users/:id/follow', requireAuth, async (req, res) => {
 });
 
 // ---- verification (hidden from the UI, working in the background) ----
-app.get('/api/verification/me', requireAuth, async (req, res) => {
+app.get('/api/verification/me', requireAuth, requireOnboarded, async (req, res) => {
   const progress = await verificationProgress(req.user.id);
   const request = await db.getLatestVerificationRequest(req.user.id);
   res.json({ verified: !!req.user.verified, progress, request });
 });
 
-app.post('/api/verification/request', requireAuth, async (req, res) => {
+app.post('/api/verification/request', requireAuth, requireOnboarded, async (req, res) => {
   try {
     if (req.user.verified) return res.json({ approved: true, message: 'already verified' });
     const { category, reason } = req.body || {};
@@ -643,11 +658,11 @@ app.post('/api/verification/request', requireAuth, async (req, res) => {
 });
 
 // ---- admin ----
-app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/admin/overview', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   res.json({ stats: await db.stats() });
 });
 
-app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/admin/users', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const { users, total } = await db.listUsers({ limit, offset, query: String(req.query.q || '') });
@@ -659,14 +674,14 @@ app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
   res.json({ users: enriched, total });
 });
 
-app.get('/api/admin/posts', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/admin/posts', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const posts = await db.listAdminPosts({ limit, offset });
   res.json({ posts: await enrichPosts(posts, req.user.id) });
 });
 
-app.get('/api/admin/reports', requireAuth, requireAdmin, async (req, res) => {
+app.get('/api/admin/reports', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const reports = await db.listReports({ status: req.query.status || null });
   const userIds = [...new Set(reports.flatMap((r) => [r.reporter_id, r.reported_user_id]).filter(Boolean))];
   const postIds = [...new Set(reports.map((r) => r.post_id).filter(Boolean))];
@@ -677,7 +692,7 @@ app.get('/api/admin/reports', requireAuth, requireAdmin, async (req, res) => {
   res.json({ reports: reports.map((r) => ({ ...r, reporter: userMap.get(r.reporter_id) || null, reportedUser: userMap.get(r.reported_user_id) || null, post: postMap.get(r.post_id) || null })) });
 });
 
-app.post('/api/admin/reports/:id/resolve', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/admin/reports/:id/resolve', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const { action } = req.body || {};
   if (!['dismiss', 'delete_post'].includes(action)) return bad(res, 400, 'action must be dismiss or delete_post');
   const report = await db.resolveReport(req.params.id, action);
@@ -685,7 +700,7 @@ app.post('/api/admin/reports/:id/resolve', requireAuth, requireAdmin, async (req
   res.json({ report });
 });
 
-app.post('/api/admin/users/:id/suspend', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/admin/users/:id/suspend', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot suspend yourself');
@@ -693,21 +708,29 @@ app.post('/api/admin/users/:id/suspend', requireAuth, requireAdmin, async (req, 
   res.json({ user: publicUser(user) });
 });
 
-app.post('/api/admin/users/:id/verify', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/admin/users/:id/verify', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   const user = await db.setVerified(target.id, !!req.body?.verified);
   res.json({ user: publicUser(user) });
 });
 
-app.get('/api/admin/verifications', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/admin/users/:id/admin', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  if (target.id === req.user.id) return bad(res, 400, 'you cannot change your own admin role');
+  const user = await db.setAdmin(target.id, !!req.body?.is_admin);
+  res.json({ user: publicUser(user) });
+});
+
+app.get('/api/admin/verifications', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const requests = await db.listVerificationRequests({ status: req.query.status || null });
   const users = await db.getUsersByIds([...new Set(requests.map((r) => r.user_id))]);
   const map = new Map(users.map((u) => [u.id, publicUser(u)]));
   res.json({ requests: requests.map((r) => ({ ...r, user: map.get(r.user_id) || null })) });
 });
 
-app.post('/api/admin/verifications/:id/decide', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/admin/verifications/:id/decide', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const { decision } = req.body || {};
   if (!['approve', 'reject'].includes(decision)) return bad(res, 400, 'decision must be approve or reject');
   const request = await db.decideVerification(req.params.id, decision);

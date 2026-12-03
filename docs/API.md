@@ -8,6 +8,22 @@ Auth: stateless HMAC token, header `Authorization: Bearer <token>`.
 `POST /api/auth/signin` returns `{ token, user, onboarded }`; the client
 stores the token in localStorage and sends it on every authed call.
 `GET /api/session` returns `{ user }` for a valid token.
+Tokens are `userId.exp.sig` and expire 30 days after issue; an expired
+token is rejected with 401. Sign-out is client-side (the client drops its
+token) — there is no server-side revocation, so a leaked token stays valid
+only until its 30-day expiry.
+
+**Onboarding gate:** a signed-in account with `onboarded=false` can only
+use the wizard's routes (signin, session, check-handle,
+onboarding/complete, preferences, suggestions). Every other authed
+endpoint returns `403 "complete onboarding first"` until the 6-step
+wizard is done. Anonymous (unsigned) reads of the feed, a post, comments,
+search, trends and public profiles stay open.
+
+**Admin:** the `/api/admin/*` endpoints below are the backend of the
+separate admin site (`coders-admin`, `admin.codersapp.site`). This site
+has no admin UI of its own — no admin page, links or buttons anywhere;
+the endpoints stay here, protected by `is_admin`.
 
 ## Objects
 
@@ -15,7 +31,9 @@ stores the token in localStorage and sends it on every authed call.
 bio, location, website, avatar?, cover?, verified, is_admin, suspended,
 onboarded, discoverable_by_email?, created_at }`.
 `password_hash` is never returned. `dob`/`gender`/`discoverable_by_email`
-are returned only to the owner (profile endpoint).
+are returned ONLY to the owner (sign-in / session / own profile
+responses); every other user object (feed authors, search results,
+people, comments, admin lists) strips them.
 
 **Post (enriched, as returned by feed/profile/search)**:
 ```json
@@ -79,13 +97,14 @@ from feed/profile/search until that instant passes.
 | POST /api/users/:id/follow | yes | | `{ following, followers }` |
 | GET /api/verification/me | yes | | `{ verified, progress: { followers, posts, ageDays, met, unmet: [...] }, request }` — thresholds: 100 followers / 10 posts / 30 days |
 | POST /api/verification/request | yes | `{ category (2–40), reason (10–500) }` — auto-approves when thresholds met, else `{ approved: false, unmet }` | `{ approved, progress, unmet? }` |
-| GET /api/admin/overview | admin | | `{ stats: { users, posts, pendingVerifications, openReports } }` |
+| GET /api/admin/overview | admin | | `{ stats: { users, posts, reactions, pendingVerifications, openReports } }` |
 | GET /api/admin/users?q&limit&offset | admin | | `{ users: [public + followers + posts], total }` |
 | GET /api/admin/posts?limit&offset | admin | | `{ posts: [enriched] }` |
 | GET /api/admin/reports?status | admin | | `{ reports: [{ ..., reporter, reportedUser, post }] }` |
 | POST /api/admin/reports/:id/resolve | admin | `{ action: "dismiss"\|"delete_post" }` | `{ report }` |
 | POST /api/admin/users/:id/suspend | admin | `{ suspended: bool }` | `{ user }` |
 | POST /api/admin/users/:id/verify | admin | `{ verified: bool }` | `{ user }` |
+| POST /api/admin/users/:id/admin | admin | `{ is_admin: bool }` — cannot change your own admin role | `{ user }` |
 | GET /api/admin/verifications?status | admin | | `{ requests: [{ ..., user }] }` |
 | POST /api/admin/verifications/:id/decide | admin | `{ decision: "approve"\|"reject" }` | `{ request }` |
 

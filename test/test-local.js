@@ -8,6 +8,7 @@
 // Run: npm test   (starts the server on a test port, runs, kills it)
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -189,6 +190,28 @@ async function main() {
     check('admin sees open reports', reports.json?.reports?.length >= 1);
     const resolve = await api('POST', `/api/admin/reports/${report.json.report.id}/resolve`, adminToken, { action: 'dismiss' });
     check('admin resolves report', resolve.status === 200 && resolve.json?.report?.status === 'dismissed');
+    // reactions counted in overview stats
+    const react1 = await api('POST', `/api/posts/${postId}/react`, laylaToken, { kind: 'like' });
+    check('reaction recorded', react1.status === 200 && react1.json?.reactions?.like >= 1);
+    const adminStats = await api('GET', '/api/admin/overview', adminToken);
+    check('overview stats include reactions count', adminStats.json?.stats?.reactions >= 1, JSON.stringify(adminStats.json?.stats));
+    // make/remove admin
+    const mkAdmin = await api('POST', `/api/admin/users/${s2.json.user.id}/admin`, adminToken, { is_admin: true });
+    check('admin can make another user admin', mkAdmin.status === 200 && mkAdmin.json?.user?.is_admin === true);
+    const laylaAdmin = await api('GET', '/api/admin/overview', laylaToken);
+    check('newly-made admin can open overview', laylaAdmin.status === 200);
+    const selfAdmin = await api('POST', `/api/admin/users/${s2.json.user.id}/admin`, laylaToken, { is_admin: false });
+    check('admin cannot change own admin role (400)', selfAdmin.status === 400);
+    const rmAdmin = await api('POST', `/api/admin/users/${s2.json.user.id}/admin`, adminToken, { is_admin: false });
+    check('admin can remove admin role', rmAdmin.status === 200 && rmAdmin.json?.user?.is_admin === false);
+    const laylaNoMore = await api('GET', '/api/admin/overview', laylaToken);
+    check('removed admin loses overview access (403)', laylaNoMore.status === 403);
+    // main site serves zero admin UI
+    const appJs = await api('GET', '/app.js', null);
+    check('main site JS has no admin API calls', appJs.status === 200 && !appJs.text.includes('/api/admin'));
+    check('main site JS has no admin view', appJs.status === 200 && !appJs.text.includes('renderAdmin') && !appJs.text.includes('is_admin'));
+    const i18nJs = await api('GET', '/i18n.js', null);
+    check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -197,6 +220,53 @@ async function main() {
     check('search finds users', search.json?.users?.some((u) => u.handle === 'layla_dev'));
     const people = await api('GET', '/api/people', laylaToken);
     check('people directory lists registered users', people.json?.people?.length >= 2);
+
+    // --- audit regressions: D1 profile links endpoint reachable ---
+    const linksSave = await api('POST', '/api/profile/links', laylaToken, { links: [
+      { platform: 'github', url: 'https://github.com/layla' },
+      { platform: 'github', url: 'https://github.com/layla2' },
+      { platform: 'x', url: 'https://x.com/layla' },
+    ] });
+    check('social links saved (3, incl. two on one platform)', linksSave.status === 200 && linksSave.json?.links?.length === 3, JSON.stringify(linksSave.json));
+    const linksGet = await api('GET', '/api/profile/links', laylaToken);
+    check('D1: GET /api/profile/links returns the saved links', linksGet.status === 200 && linksGet.json?.links?.length === 3, JSON.stringify(linksGet.json));
+
+    // --- audit regressions: D2 private fields never leak to others ---
+    const feedAsAdmin = await api('GET', '/api/feed', adminToken);
+    const laylaPost = (feedAsAdmin.json?.posts || []).find((p) => p.author?.handle === 'layla_dev') || (feedAsAdmin.json?.posts || [])[0];
+    check('D2: feed author objects carry no dob/gender/discoverable_by_email', !!laylaPost && laylaPost.author?.dob === undefined && laylaPost.author?.gender === undefined && laylaPost.author?.discoverable_by_email === undefined, JSON.stringify(laylaPost?.author));
+    const sessLayla = await api('GET', '/api/session', laylaToken);
+    check('D2: own session still returns dob/gender (owner only)', sessLayla.json?.user?.dob === '1998-01-20' && sessLayla.json?.user?.gender === 'female');
+    const profOther = await api('GET', '/api/profile/layla_dev', adminToken);
+    check('D2: non-owner profile hides dob/gender', profOther.json?.profile?.dob === undefined && profOther.json?.profile?.gender === undefined);
+    const profOwn = await api('GET', '/api/profile/layla_dev', laylaToken);
+    check('D2: owner profile shows own dob', profOwn.json?.profile?.dob === '1998-01-20');
+
+    // --- audit regressions: D3 fresh accounts are gated until onboarding ---
+    const s3 = await api('POST', '/api/auth/signin', null, { name: 'Fresh', email: 'fresh@gmail.com' });
+    const freshToken = s3.json.token;
+    check('fresh account starts un-onboarded', s3.json?.onboarded === false);
+    const freshPost = await api('POST', '/api/posts', freshToken, { type: 'text', content: 'should be blocked' });
+    check('D3: fresh account cannot post (403)', freshPost.status === 403, JSON.stringify(freshPost.json));
+    const freshFeed = await api('GET', '/api/feed', freshToken);
+    check('D3: fresh account cannot read the feed (403)', freshFeed.status === 403);
+    const freshSugg = await api('GET', '/api/suggestions', freshToken);
+    check('D3: wizard route (suggestions) still open pre-onboarding', freshSugg.status === 200);
+    const freshSess = await api('GET', '/api/session', freshToken);
+    check('D3: session still open pre-onboarding', freshSess.status === 200);
+    const onb3 = await api('POST', '/api/onboarding/complete', freshToken, {
+      birthDate: '2000-03-03', gender: 'male', name: 'Fresh', handle: 'fresh_dev', password: 'freshpass1',
+    });
+    check('fresh account completes onboarding', onb3.status === 200 && onb3.json?.user?.onboarded === true);
+    const freshPost2 = await api('POST', '/api/posts', freshToken, { type: 'text', content: 'now it works' });
+    check('D3: onboarded account can post', freshPost2.status === 201);
+
+    // --- audit regressions: D4 expired tokens are rejected ---
+    const adminId = s1.json.user.id;
+    const expPast = Math.floor(Date.now() / 1000) - 10;
+    const sigPast = crypto.createHmac('sha256', 'test-secret').update(`${adminId}.${expPast}`).digest('hex');
+    const expired = await api('GET', '/api/session', `${adminId}.${expPast}.${sigPast}`);
+    check('D4: expired token is rejected (401)', expired.status === 401);
 
     // --- password login for email accounts ---
     const s1b = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'wrong-pass' });
