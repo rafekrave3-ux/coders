@@ -402,8 +402,9 @@ document.addEventListener("keydown", function (ev) {
 document.addEventListener("click", function (ev) {
   var tg = ev.target;
   if (!tg || !tg.closest) return;
-  if (tg.closest("[data-repost-btn]") || tg.closest(".repost-menu")) return;
+  if (tg.closest("[data-repost-btn]") || tg.closest(".repost-menu") || tg.closest("#pf-cover-menu") || tg.closest(".cover-menu")) return;
   $$(".repost-menu").forEach(function (m) { m.classList.add("hidden"); });
+  $$(".cover-menu").forEach(function (m) { m.classList.add("hidden"); });
 });
 
 /* ---------- auth ---------- */
@@ -1716,7 +1717,7 @@ async function renderProfile(handle) {
     }).join("") + "</div>" : "";
     wrap.innerHTML =
       '<div class="cover">' + coverHtml +
-      (isOwner ? '<div class="cover-actions"><button class="btn" id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button class="btn btn-danger" id="pf-cover-rm">' + esc(t("removeCover")) + "</button>" : "") + "</div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
+      (isOwner ? '<div class="cover-menu-wrap"><button class="cover-menu-btn" id="pf-cover-menu" title="' + escAttr(t("changeCover")) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button><div class="cover-menu hidden" id="pf-cover-menu-list"><button id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button id="pf-cover-rm" class="danger">' + esc(t("removeCover")) + "</button>" : "") + "</div></div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
       '<div class="profile-head"><div class="av-row"><div style="position:relative">' + avatarHtml(p, "avatar-lg") +
       (isOwner ? '<button class="btn btn-outline" id="pf-avatar" style="margin-top:8px">' + esc(t("changeAvatar")) + '</button><input type="file" id="pf-avatar-file" accept="image/*" class="hidden">' : "") + "</div>" +
       (isOwner ? '<button class="btn btn-outline" id="pf-edit">' + esc(t("editProfile")) + "</button>"
@@ -1740,7 +1741,8 @@ async function renderProfile(handle) {
       api("/api/conversations", { method: "POST", body: { userId: p.id } }).then(function (dd) { go("chat", dd.conversation.id); }).catch(function (e) { toast(e.message); });
     };
     var pa = $("#pf-analytics"); if (pa) pa.onclick = function () { go("myAnalytics"); };
-    var cf = $("#pf-cover"); if (cf) cf.onclick = function () { $("#pf-cover-file").click(); };
+    var cmenu = $("#pf-cover-menu"); if (cmenu) cmenu.onclick = function (ev) { ev.stopPropagation(); var l = $("#pf-cover-menu-list"); if (l) l.classList.toggle("hidden"); };
+    var cf = $("#pf-cover"); if (cf) cf.onclick = function () { var l = $("#pf-cover-menu-list"); if (l) l.classList.add("hidden"); $("#pf-cover-file").click(); };
     var cfi = $("#pf-cover-file");
     if (cfi) cfi.addEventListener("change", function (ev) {
       var f = ev.target.files[0]; if (!f) return;
@@ -1749,7 +1751,7 @@ async function renderProfile(handle) {
         api("/api/profile/cover", { method: "POST", body: { image: uri } }).then(function (dd) { state.user = dd.user; render(); toast(t("coverUpdated")); }).catch(function (e) { toast(e.message); });
       });
     });
-    var crm = $("#pf-cover-rm"); if (crm) crm.onclick = function () { api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
+    var crm = $("#pf-cover-rm"); if (crm) crm.onclick = function () { var l = $("#pf-cover-menu-list"); if (l) l.classList.add("hidden"); api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
     var av = $("#pf-avatar"); if (av) av.onclick = function () { $("#pf-avatar-file").click(); };
     var avi = $("#pf-avatar-file");
     if (avi) avi.addEventListener("change", function (ev) {

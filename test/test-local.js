@@ -439,6 +439,7 @@ async function main() {
     check('client: boot loads session + prefs in parallel', appJs.text.includes('Promise.all([api("/api/session"), loadServerPrefs()])'));
     check('client: quote posts — repost chooser + compose preview + nested quote card', appJs.text.includes('data-repost-btn') && appJs.text.includes('data-quote') && appJs.text.includes('function openQuote') && appJs.text.includes('quoteCardHtml') && appJs.text.includes('quote_id') && appJs.text.includes('cp-quote-rm') && appJs.text.includes('notifQuote'));
     check('quote card + repost menu styles exist', css.text.includes('.repost-menu') && css.text.includes('.quote-card') && css.text.includes('.quote-preview'));
+    check('cover menu: small lines button on the cover opens change/remove menu (no big buttons on the cover)', appJs.text.includes('id="pf-cover-menu"') && appJs.text.includes('id="pf-cover-menu-list"') && css.text.includes('.cover-menu-btn') && css.text.includes('.cover-menu{') && !css.text.includes('.cover-actions'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
     check('vercel function runs in Frankfurt (fra1, next to Supabase) with rewrites intact', Array.isArray(vercelCfg?.functions?.['api/index.js']?.regions) && vercelCfg.functions['api/index.js'].regions.includes('fra1') && Array.isArray(vercelCfg?.rewrites) && vercelCfg.rewrites.some((r) => r.source === '/api/:path*'));
     const assetsJs = await api('GET', '/assets.js', null);

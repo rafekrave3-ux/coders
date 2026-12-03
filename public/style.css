@@ -220,7 +220,13 @@ img{max-width:100%}
 /* ---------- profile ---------- */
 .cover{height:200px;background:linear-gradient(120deg,#1d9bf0,#7c3aed,#00ba7c);position:relative}
 .cover img{width:100%;height:100%;object-fit:cover;display:block}
-.cover-actions{position:absolute;bottom:10px;inset-inline-end:10px;display:flex;gap:8px}
+.cover-menu-wrap{position:absolute;top:10px;inset-inline-end:10px;z-index:2}
+.cover-menu-btn{width:34px;height:34px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.cover-menu-btn svg{width:18px;height:18px}
+.cover-menu{position:absolute;top:42px;inset-inline-end:0;background:var(--surface2);border:1px solid var(--border);border-radius:12px;min-width:180px;z-index:30;box-shadow:var(--shadow);overflow:hidden}
+.cover-menu button{display:block;width:100%;text-align:start;background:none;border:0;color:var(--text);padding:12px 14px;font-size:14px;cursor:pointer}
+.cover-menu button:hover{background:var(--surface3)}
+.cover-menu button.danger{color:var(--red)}
 .profile-head{padding:0 16px 16px}
 .profile-head .av-row{display:flex;justify-content:space-between;align-items:flex-end;margin-top:-20px;position:relative;z-index:1}
 .profile-head .avatar-lg{border:4px solid var(--bg)}
