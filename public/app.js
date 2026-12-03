@@ -155,6 +155,15 @@ var REACTIONS = [
   { kind: "angry", img: "reactionAngry", label: "rAngry", anim: "anim-angry" }
 ];
 function reactionMeta(kind) { for (var i = 0; i < REACTIONS.length; i++) if (REACTIONS[i].kind === kind) return REACTIONS[i]; return null; }
+/* The icon inside the react button: the robot image for a set reaction,
+   the outline thumbs-up when there is none. One source of truth — used
+   both when a card is first rendered and when a like is applied
+   optimistically in place. */
+function reactIconHtml(kind) {
+  var meta = kind ? reactionMeta(kind) : null;
+  if (meta) return '<img class="react-img ' + meta.anim + '" src="' + escAttr(A[meta.img] || "") + '" alt="">';
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="19" height="19"><path d="M7 10v12M15 5.88L14 10h5.83a2 2 0 011.92 2.56l-2.33 8A2 2 0 0117.5 22H4a2 2 0 01-2-2v-8a2 2 0 012-2h2.76a2 2 0 001.79-1.11L12 2a3.13 3.13 0 013 3.88z"/></svg>';
+}
 
 /* ---------- theme / language ---------- */
 function applyPrefs() {
@@ -620,10 +629,7 @@ function postCardHtml(p) {
   if (p.disclose_paid) badges += '<span class="badge badge-paid">' + esc(t("paidBadge")) + "</span>";
   if (p.disclose_ai) badges += '<span class="badge badge-ai">' + esc(t("aiBadge")) + "</span>";
   var totalR = 0; if (p.reactions) Object.keys(p.reactions).forEach(function (k) { totalR += p.reactions[k] || 0; });
-  var myR = p.myReaction ? reactionMeta(p.myReaction) : null;
-  var reactBtn = myR
-    ? '<img class="react-img ' + myR.anim + '" src="' + escAttr(A[myR.img] || "") + '" alt="">'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="19" height="19"><path d="M7 10v12M15 5.88L14 10h5.83a2 2 0 011.92 2.56l-2.33 8A2 2 0 0117.5 22H4a2 2 0 01-2-2v-8a2 2 0 012-2h2.76a2 2 0 001.79-1.11L12 2a3.13 3.13 0 013 3.88z"/></svg>';
+  var reactBtn = reactIconHtml(p.myReaction);
   var canDelete = state.user && state.user.id === p.user_id;
   return '<article class="post" data-post="' + p.id + '">' +
     '<a href="#/profile/' + escAttr(a.handle || "") + '">' + avatarHtml(a) + "</a>" +
@@ -633,8 +639,8 @@ function postCardHtml(p) {
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
     badges + code + poll + imgs +
     '<div class="actions">' +
-    '<button class="act" data-comments="' + p.id + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
-    '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
+    '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
+    '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
     '<div class="react-picker hidden" data-picker="' + p.id + '">' + REACTIONS.map(function (r) {
       return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-react="' + p.id + ":" + r.kind + '">';
     }).join("") + "</div></div>" +
@@ -667,6 +673,31 @@ async function refreshPostCard(postId) {
     return true;
   } catch (e) { toast(e.message); return false; }
 }
+/* Update a react button's icon, count and .on class in place (optimistic
+   like). kind is null (no reaction) or a reaction kind; total is the new
+   total reaction count (shown blank when 0). Swapping the icon replays
+   the robot's animation, so the tap feels instant. */
+function setReactButton(btn, kind, total) {
+  if (!btn) return;
+  btn.setAttribute("data-my-reaction", kind || "");
+  btn.classList.toggle("on", !!kind);
+  var span = btn.querySelector("span");
+  if (span) span.textContent = total ? String(total) : "";
+  var tmp = document.createElement("span");
+  tmp.innerHTML = reactIconHtml(kind);
+  var icon = tmp.firstElementChild;
+  var old = btn.firstElementChild;
+  if (icon && old) btn.replaceChild(icon, old);
+  else if (icon) btn.insertBefore(icon, btn.firstChild);
+}
+/* The next reaction state for a tap, mirroring the server exactly
+   (POST /api/posts/:id/react is a plain set; kind null removes).
+   Same kind tapped again -> toggle off (count -1); a different kind
+   already set -> replace it (count unchanged); none set -> add (+1). */
+function nextReaction(cur, tapped, total) {
+  if (cur === tapped) return { kind: null, total: Math.max(0, total - 1) };
+  return { kind: tapped, total: cur ? total : total + 1 };
+}
 function bindPostCards(root) {
   $$("[data-copy]", root).forEach(function (b) {
     b.onclick = function () {
@@ -693,7 +724,21 @@ function bindPostCards(root) {
     b.addEventListener("touchend", function () { clearTimeout(timer); });
     b.onclick = function () {
       if (picker && !picker.classList.contains("hidden")) { closePicker(); return; }
-      api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: "like" } }).then(function () { refreshPostCard(pid); }).catch(function (e) { toast(e.message); });
+      /* Optimistic: flip the button right now, sync with the server in
+         the background. On success nothing more happens (no card
+         refresh — no flicker, no closing an open comments box). On
+         failure revert to exactly the previous state. The _reactSeq
+         guard keeps a slow failed request from clobbering a newer tap. */
+      var cur = b.getAttribute("data-my-reaction") || null;
+      var span = b.querySelector("span");
+      var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
+      var next = nextReaction(cur, "like", total);
+      setReactButton(b, next.kind, next.total);
+      var seq = (b._reactSeq = (b._reactSeq || 0) + 1);
+      api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
+        if (b._reactSeq !== seq || !document.contains(b)) return;
+        setReactButton(b, cur, total); toast(e.message);
+      });
     };
     if (picker) picker.addEventListener("mouseleave", closePicker);
   });
@@ -701,7 +746,27 @@ function bindPostCards(root) {
     img.onclick = function (ev) {
       ev.stopPropagation();
       var parts = img.getAttribute("data-react").split(":");
-      api("/api/posts/" + parts[0] + "/react", { method: "POST", body: { kind: parts[1] } }).then(function () { refreshPostCard(parts[0]); }).catch(function (e) { toast(e.message); });
+      var pid = parts[0], kind = parts[1];
+      /* The picker is gone with the tap — close it now; the card is no
+         longer replaced, so nothing else hides it. */
+      var pickerEl = img.closest(".react-picker");
+      if (pickerEl) pickerEl.classList.add("hidden");
+      var wrap = img.closest(".react-wrap");
+      var btn = wrap ? wrap.querySelector("[data-react-btn]") : null;
+      if (!btn) {
+        api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: kind } }).catch(function (e) { toast(e.message); });
+        return;
+      }
+      var cur = btn.getAttribute("data-my-reaction") || null;
+      var span = btn.querySelector("span");
+      var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
+      var next = nextReaction(cur, kind, total);
+      setReactButton(btn, next.kind, next.total);
+      var seq = (btn._reactSeq = (btn._reactSeq || 0) + 1);
+      api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
+        if (btn._reactSeq !== seq || !document.contains(btn)) return;
+        setReactButton(btn, cur, total); toast(e.message);
+      });
     };
   });
   $$("[data-repost]", root).forEach(function (b) {
@@ -733,20 +798,18 @@ async function toggleComments(postId) {
   var box = document.querySelector('[data-comments-box="' + postId + '"]');
   if (!box) return;
   if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+  /* Open instantly: the reply form (or the blocked note) renders right
+     away — no blank "loading" wait and no extra post fetch. Whether
+     the user may reply already came with the feed's enriched post, on
+     the comments button's data-can-reply attribute. The comment list
+     then fills in below, in the background. */
+  var cbtn = document.querySelector('[data-comments="' + postId + '"]');
+  var canReply = cbtn ? cbtn.getAttribute("data-can-reply") === "1" : false;
   box.classList.remove("hidden");
-  box.innerHTML = '<div class="muted">' + esc(t("loading")) + "</div>";
-  var post = null, comments = [];
-  try { var d = await api("/api/posts/" + postId); post = d.post; } catch (e) {}
-  try { var c = await api("/api/posts/" + postId + "/comments"); comments = c.comments || []; } catch (e) {}
-  var html = comments.length ? comments.map(function (cm) {
-    return '<div class="comment">' + avatarHtml(cm.author) + '<div><span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) + '</span><div>' + linkify(cm.content) + "</div></div></div>";
-  }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
-  if (post && post.canReply) {
-    html += '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>";
-  } else if (post) {
-    html += '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>";
-  }
-  box.innerHTML = html;
+  var formHtml = canReply
+    ? '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>"
+    : '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>";
+  box.innerHTML = '<div class="comments-list"><div class="muted small">' + esc(t("loading")) + "</div></div>" + formHtml;
   var form = box.querySelector("[data-cform]");
   if (form) form.addEventListener("submit", function (ev) {
     ev.preventDefault();
@@ -765,6 +828,18 @@ async function toggleComments(postId) {
       })
       .catch(function (e) { toast(e.message); });
   });
+  try {
+    var c = await api("/api/posts/" + postId + "/comments");
+    var list = box.querySelector(".comments-list");
+    if (!list) return;
+    var comments = c.comments || [];
+    list.innerHTML = comments.length ? comments.map(function (cm) {
+      return '<div class="comment">' + avatarHtml(cm.author) + '<div><span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) + '</span><div>' + linkify(cm.content) + "</div></div></div>";
+    }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+  } catch (e) {
+    var list2 = box.querySelector(".comments-list");
+    if (list2) list2.innerHTML = '<div class="muted small">' + esc(e.message) + "</div>";
+  }
 }
 
 /* ---------- home feed ---------- */
