@@ -115,8 +115,8 @@ npm test               # 98 اختبار API: تسجيل ← معالج ← من
      (وللتطوير المحلي: `http://localhost:3000/api/auth/google/callback`.)
    - انسخ **Client ID** و **Client Secret** إلى متغيرات Vercel:
      `GOOGLE_CLIENT_ID` و `GOOGLE_CLIENT_SECRET` (Production) ثم أعد النشر.
-     بدون هذين المتغيرين يرجع زر جوجل لشاشة الدخول برسالة «لسه بيتجهز»،
-     ويعمل الدخول بالإيميل كالمعتاد. تفاصيل التدفق والتحقق في `docs/API.md` (قسم Google OAuth 2.0).
+     تم إعداد عميل OAuth (مشروع Coders في Google Cloud) والمتغيران مضبوطان
+     في Vercel، فزر جوجل يعمل الآن. تفاصيل التدفق والتحقق في `docs/API.md` (قسم Google OAuth 2.0).
 6. **اسم الموقع جنب الدومين:** `public/index.html` فيه Open Graph
    و Twitter card و JSON-LD (`WebSite`) والفافيكون؛ ومسارا
    `/mascot.png` و `/favicon.ico` يخدمان صورة كوبي PNG (المصدر
