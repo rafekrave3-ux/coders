@@ -336,6 +336,9 @@ async function main() {
     const analytics = await api('GET', '/api/admin/analytics?days=30', adminToken);
     check('analytics returns 30 days + totals', analytics.status === 200 && analytics.json?.days?.length === 30 && typeof analytics.json?.totals?.users === 'number', JSON.stringify(analytics.json?.totals));
     check('analytics today counts the test users', analytics.json?.days?.some((d) => d.users >= 2));
+    check('analytics returns the previous period', analytics.json?.previous && typeof analytics.json.previous.users === 'number' && typeof analytics.json.previous.posts === 'number', JSON.stringify(analytics.json?.previous));
+    const analytics7 = await api('GET', '/api/admin/analytics?days=7', adminToken);
+    check('analytics days=7 returns 7 days', analytics7.status === 200 && analytics7.json?.days?.length === 7);
     const auditLog = await api('GET', '/api/admin/audit-log', adminToken);
     check('audit log records the role change', auditLog.status === 200 && auditLog.json?.entries?.some((e) => e.action === 'role_change' && e.target_id === s2.json.user.id), JSON.stringify(auditLog.json?.entries?.slice(0, 3)));
     const rmMod = await api('POST', `/api/admin/users/${s2.json.user.id}/role`, adminToken, { role: 'user' });
