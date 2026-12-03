@@ -254,6 +254,37 @@ img{max-width:100%}
 .static-page h1{font-size:28px}
 .static-page .lang-switch{margin:12px 0}
 
+/* ---------- compose modal (X-style floating composer) ---------- */
+.compose-modal-back{position:fixed;inset:0;background:rgba(15,20,25,.45);z-index:80;
+  display:flex;align-items:flex-start;justify-content:center;padding:32px 16px;overflow-y:auto}
+body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
+.compose-modal{background:var(--bg);color:var(--text);width:600px;max-width:100%;border-radius:16px;
+  box-shadow:var(--shadow);max-height:90vh;display:flex;flex-direction:column;overflow:hidden}
+.compose-modal-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px 4px}
+.modal-x{width:34px;height:34px;border-radius:50%;border:0;background:none;color:var(--text);font-size:18px;line-height:1;flex:none}
+.modal-x:hover{background:var(--surface3)}
+.compose-modal-body{overflow-y:auto;padding:8px 16px}
+.compose-row{display:flex;gap:12px}
+.compose-main{flex:1;min-width:0}
+.compose-modal .type-switch{margin:0 0 4px}
+.compose-modal textarea#cp-content{border:0;background:none;padding:12px 0;font-size:20px;min-height:100px}
+.compose-modal textarea#cp-content:focus{outline:none;border:0}
+.compose-modal textarea#cp-code{min-height:120px}
+.reply-line{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--accent);
+  font-weight:700;font-size:14px;padding:10px 0}
+.reply-line svg{width:16px;height:16px;flex:none}
+.compose-modal-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  padding:10px 16px;border-top:1px solid var(--border)}
+.compose-modal-foot .compose-tools{margin-top:0}
+/* Publish button: same black pill as the sidebar نشر منشور (white pill in dark mode). */
+.btn-post{background:var(--text);color:var(--bg);border:0;border-radius:999px;padding:8px 20px;font-weight:700;font-size:15px}
+.btn-post:hover{opacity:.9}
+.btn-post:disabled{opacity:.4;cursor:not-allowed}
+@media (max-width:700px){
+  .compose-modal-back{padding:0}
+  .compose-modal{width:100%;max-height:100vh;height:100%;border-radius:0}
+}
+
 /* ---------- responsive ---------- */
 @media (max-width:1100px){.rail{display:none}.sidebar{width:90px}.sidebar .nav-label,.sidebar .mark,.compose-btn .lbl,.side-user .who{display:none}.nav-item{justify-content:center;padding:14px}.compose-btn{width:52px;height:52px;border-radius:50%;padding:0;margin:14px auto}.side-user{justify-content:center}}
 @media (max-width:700px){

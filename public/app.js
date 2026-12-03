@@ -14,7 +14,7 @@ var state = {
   theme: localStorage.getItem("coders_theme") || "light",
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
-  wiz: null, compose: null, profileData: null
+  wiz: null, compose: null, composeOpen: false, composeFocus: false, profileData: null
 };
 function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
 function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
@@ -103,6 +103,9 @@ var ICONS = {
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
   gif: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><text x="12" y="15" text-anchor="middle" font-size="8" fill="currentColor" stroke="none">GIF</text></svg>',
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.5-7-11a7 7 0 0114 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>',
+  poll: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 20V10h3v10H4zm6.5 0V4h3v16h-3zM17 20v-7h3v7h-3z"/></svg>',
+  smile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.2 1.8 3.5 1.8 3.5-1.8 3.5-1.8"/><circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="9.5" r="1" fill="currentColor" stroke="none"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.9 2H22l-6.8 7.8L23.3 22h-6.3l-4.9-6.4L6.4 22H3.3l7.3-8.3L1 2h6.5l4.4 5.9L18.9 2zm-1.1 18h1.7L7.1 3.9H5.3L17.8 20z"/></svg>'
 };
@@ -165,6 +168,10 @@ function parseHash() {
 }
 window.addEventListener("hashchange", function () {
   var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
+});
+/* Escape closes the compose modal (asks first if the draft has content). */
+document.addEventListener("keydown", function (ev) {
+  if (ev.key === "Escape" && state.composeOpen) closeCompose();
 });
 
 /* ---------- auth ---------- */
@@ -731,72 +738,127 @@ async function renderHome() {
   }
 }
 
-/* ---------- compose ---------- */
+/* ---------- compose (X-style floating modal) ---------- */
 function freshCompose() {
   return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false };
 }
-function openCompose() { state.compose = freshCompose(); go("compose"); }
-function renderCompose() {
+/* The composer is a centered floating modal over the current view (like X
+   on the web) — it never navigates away from the feed. state.composeOpen
+   drives it: render() draws the underlying view, then the modal on top.
+   The URL never changes to a compose page. */
+function openCompose() { state.compose = freshCompose(); state.composeOpen = true; state.composeFocus = true; render(); }
+function composeDirty(c) {
+  if (!c) return false;
+  return !!(c.content.trim() || c.code.trim() || c.images.length ||
+    c.pollOptions.some(function (o) { return o.trim(); }) ||
+    c.scheduledDate || c.scheduledTime || c.disclosePaid || c.discloseAi);
+}
+function closeCompose() {
+  var c = state.compose;
+  if (c && composeDirty(c) && !confirm(t("discardDraft"))) return;
+  state.composeOpen = false; state.compose = null;
+  render();
+}
+/* Mirrors the publish validation below: the نشر button is grey/disabled
+   while the draft has nothing postable, filled once it does. */
+function composeCanPost(c) {
+  if (!c) return false;
+  if (c.type === "poll") return c.pollOptions.map(function (s) { return s.trim(); }).filter(Boolean).length >= 2;
+  if (c.type === "code") return !!c.code.trim();
+  return !!c.content.trim();
+}
+function updatePostBtn() {
+  var b = $("#cp-post"); if (!b) return;
+  b.disabled = !composeCanPost(state.compose);
+}
+/* Rebuild only the modal (not the page behind it) after a composer
+   interaction — the feed underneath must not reload or flicker. */
+function rerenderModal() {
+  var old = document.getElementById("compose-modal-root"); if (old) old.remove();
+  renderComposeModal();
+}
+function renderComposeModal() {
   var c = state.compose || (state.compose = freshCompose());
   var rpLabels = { everyone: t("rpEveryone"), following: t("rpFollowing"), followers_and_following: t("rpFollowersFollowing"), mentioned: t("rpMentioned"), verified: t("rpVerified") };
-  var body = '<div class="topbar"><h1>' + esc(t("compose")) + "</h1></div><div class=\"page\">" +
+  var html = '<div class="compose-modal-back" id="compose-modal-back"><div class="compose-modal" role="dialog" aria-modal="true">' +
+    '<div class="compose-modal-head">' +
+    '<button class="modal-x" id="cp-close" aria-label="' + escAttr(t("close")) + '">✕</button>' +
+    '<button class="link-btn" id="cp-sched-link">' + esc(t("scheduled")) + "</button></div>" +
+    '<div class="compose-modal-body"><div class="compose-row">' +
+    avatarHtml(state.user) +
+    '<div class="compose-main">' +
     '<div class="type-switch">' +
     '<button class="' + (c.type === "text" ? "on" : "") + '" data-ctype="text">' + esc(t("typeText")) + "</button>" +
     '<button class="' + (c.type === "code" ? "on" : "") + '" data-ctype="code">' + esc(t("typeCode")) + "</button>" +
     '<button class="' + (c.type === "poll" ? "on" : "") + '" data-ctype="poll">' + esc(t("typePoll")) + "</button></div>" +
-    '<label>' + esc(t("whatsHappening")) + '</label><textarea id="cp-content" maxlength="500" placeholder="' + escAttr(t("whatsHappening")) + '">' + esc(c.content) + "</textarea>";
+    '<textarea id="cp-content" maxlength="500" placeholder="' + escAttr(t("whatsHappening")) + '">' + esc(c.content) + "</textarea>";
   if (c.type === "code") {
-    body += '<label>' + esc(t("codeLang")) + '</label><select id="cp-lang">' +
+    html += '<label>' + esc(t("codeLang")) + '</label><select id="cp-lang">' +
       ["javascript", "typescript", "python", "java", "c", "cpp", "csharp", "go", "rust", "php", "ruby", "swift", "kotlin", "html", "css", "sql", "bash", "other"].map(function (l) { return '<option value="' + l + '"' + (c.codeLang === l ? " selected" : "") + ">" + l + "</option>"; }).join("") + "</select>" +
       '<label>' + esc(t("typeCode")) + '</label><textarea id="cp-code" dir="ltr" style="text-align:left;font-family:monospace" placeholder="' + escAttr(t("codePh")) + '">' + esc(c.code) + "</textarea>";
   }
   if (c.type === "poll") {
-    body += '<label>' + esc(t("typePoll")) + "</label>" + c.pollOptions.map(function (o, i) {
+    html += '<label>' + esc(t("typePoll")) + "</label>" + c.pollOptions.map(function (o, i) {
       return '<div style="margin-bottom:8px"><input type="text" maxlength="40" data-poll="' + i + '" placeholder="' + escAttr(t("pollOption")) + " " + (i + 1) + '" value="' + escAttr(o) + '"></div>';
     }).join("");
-    if (c.pollOptions.length < 4) body += '<button class="btn-ghost" id="cp-addopt">' + esc(t("addOption")) + "</button>";
+    if (c.pollOptions.length < 4) html += '<button class="btn-ghost" id="cp-addopt">' + esc(t("addOption")) + "</button>";
   }
-  body += '<div class="compose-tools">' +
-    '<input type="file" id="cp-file" accept="image/*" multiple class="hidden">' +
-    '<button class="tool-btn" id="cp-img" title="' + escAttr(t("addImages")) + '">' + ICONS.image + "</button>" +
-    '<button class="tool-btn" disabled title="' + escAttr(t("gifSoon")) + '">' + ICONS.gif + ' <span class="small">' + esc(t("gifSoon")) + "</span></button>" +
-    '<button class="tool-btn" disabled title="' + escAttr(t("locationSoon")) + '">' + ICONS.pin + ' <span class="small">' + esc(t("locationSoon")) + "</span></button>" +
-    "</div>";
   if (c.images.length) {
-    body += '<div class="thumbs">' + c.images.map(function (src, i) {
+    html += '<div class="thumbs">' + c.images.map(function (src, i) {
       return '<div class="th"><img src="' + escAttr(src) + '"><button data-rmimg="' + i + '">✕</button></div>';
     }).join("") + "</div>";
   }
-  body += '<div class="toggle-row"><span>' + esc(t("schedule")) + '</span><input type="checkbox" id="cp-sched-on" ' + (c.scheduledDate || c.scheduledTime ? "checked" : "") + "></div>" +
+  html += '<div class="reply-menu"><button class="reply-line" id="cp-rp-btn">' + ICONS.globe + " " + esc(rpLabels[c.replyPolicy]) + " ▾</button>" +
+    (c.replyMenu ? '<div class="menu">' + Object.keys(rpLabels).map(function (k) { return '<button data-rp="' + k + '" class="' + (c.replyPolicy === k ? "on" : "") + '">' + esc(rpLabels[k]) + "</button>"; }).join("") + "</div>" : "") + "</div>" +
+    '<div class="toggle-row"><span>' + esc(t("schedule")) + '</span><input type="checkbox" id="cp-sched-on" ' + (c.scheduledDate || c.scheduledTime ? "checked" : "") + "></div>" +
     '<div id="cp-sched" class="' + ((c.scheduledDate || c.scheduledTime) ? "" : "hidden") + '"><div class="sched-row"><input type="date" id="cp-date" value="' + escAttr(c.scheduledDate) + '"><input type="time" id="cp-time" value="' + escAttr(c.scheduledTime) + '"></div></div>' +
     '<label>' + esc(t("disclose")) + "</label>" +
     '<label class="check-row"><input type="checkbox" id="cp-paid" ' + (c.disclosePaid ? "checked" : "") + "> " + esc(t("disclosePaid")) + "</label>" +
     '<label class="check-row"><input type="checkbox" id="cp-ai" ' + (c.discloseAi ? "checked" : "") + "> " + esc(t("discloseAi")) + "</label>" +
-    '<label>' + esc(t("replyAudience")) + '</label><div class="reply-menu"><button class="btn-ghost" id="cp-rp-btn" style="width:100%">' + esc(rpLabels[c.replyPolicy]) + " ▾</button>" +
-    (c.replyMenu ? '<div class="menu">' + Object.keys(rpLabels).map(function (k) { return '<button data-rp="' + k + '" class="' + (c.replyPolicy === k ? "on" : "") + '">' + esc(rpLabels[k]) + "</button>"; }).join("") + "</div>" : "") + "</div>" +
     '<div id="cp-err" class="err-msg" style="margin-top:10px"></div>' +
-    '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn-ghost" id="cp-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
-    '<button class="btn-accent" id="cp-post" style="flex:2;padding:13px">' + esc(t("post")) + "</button></div></div>";
-  layout(body, { rail: false });
-  $$("[data-ctype]").forEach(function (b) { b.onclick = function () { c.type = b.getAttribute("data-ctype"); c.content = $("#cp-content").value; render(); }; });
-  $("#cp-content").addEventListener("input", function (ev) { c.content = ev.target.value; });
+    "</div></div></div>" +
+    '<div class="compose-modal-foot"><div class="compose-tools">' +
+    '<input type="file" id="cp-file" accept="image/*" multiple class="hidden">' +
+    '<button class="tool-btn" id="cp-img" title="' + escAttr(t("addImages")) + '">' + ICONS.image + "</button>" +
+    '<button class="tool-btn" disabled title="' + escAttr(t("gifSoon")) + '">' + ICONS.gif + "</button>" +
+    '<button class="tool-btn" id="cp-poll" title="' + escAttr(t("typePoll")) + '">' + ICONS.poll + "</button>" +
+    '<button class="tool-btn" disabled title="' + escAttr(t("emojiSoon")) + '">' + ICONS.smile + "</button>" +
+    '<button class="tool-btn" id="cp-sched-btn" title="' + escAttr(t("schedule")) + '">' + ICONS.clock + "</button>" +
+    '<button class="tool-btn" disabled title="' + escAttr(t("locationSoon")) + '">' + ICONS.pin + "</button>" +
+    '</div><button class="btn-post" id="cp-post">' + esc(t("post")) + "</button></div>" +
+    "</div></div>";
+  var root = document.createElement("div");
+  root.id = "compose-modal-root";
+  root.innerHTML = html;
+  document.body.appendChild(root);
+  var back = $("#compose-modal-back");
+  back.onclick = function (ev) { if (ev.target === back) closeCompose(); };
+  $("#cp-close").onclick = function () { closeCompose(); };
+  $("#cp-sched-link").onclick = function () {
+    if (state.compose && composeDirty(state.compose) && !confirm(t("discardDraft"))) return;
+    state.composeOpen = false; state.compose = null;
+    go("scheduled");
+  };
+  $$("[data-ctype]").forEach(function (b) { b.onclick = function () { c.type = b.getAttribute("data-ctype"); c.content = $("#cp-content").value; rerenderModal(); }; });
+  $("#cp-content").addEventListener("input", function (ev) { c.content = ev.target.value; updatePostBtn(); });
   var cl = $("#cp-lang"); if (cl) cl.addEventListener("change", function (ev) { c.codeLang = ev.target.value; });
-  var cc = $("#cp-code"); if (cc) cc.addEventListener("input", function (ev) { c.code = ev.target.value; });
-  $$("[data-poll]").forEach(function (inp) { inp.addEventListener("input", function (ev) { c.pollOptions[Number(inp.getAttribute("data-poll"))] = ev.target.value; }); });
-  var ao = $("#cp-addopt"); if (ao) ao.onclick = function () { c.pollOptions.push(""); render(); };
+  var cc = $("#cp-code"); if (cc) cc.addEventListener("input", function (ev) { c.code = ev.target.value; updatePostBtn(); });
+  $$("[data-poll]").forEach(function (inp) { inp.addEventListener("input", function (ev) { c.pollOptions[Number(inp.getAttribute("data-poll"))] = ev.target.value; updatePostBtn(); }); });
+  var ao = $("#cp-addopt"); if (ao) ao.onclick = function () { c.pollOptions.push(""); rerenderModal(); };
   $("#cp-img").onclick = function () { $("#cp-file").click(); };
   $("#cp-file").addEventListener("change", function (ev) {
-    handleImageFiles(ev.target.files, c.images, 4).then(function (list) { c.images = list; render(); });
+    handleImageFiles(ev.target.files, c.images, 4).then(function (list) { c.images = list; rerenderModal(); });
   });
-  $$("[data-rmimg]").forEach(function (b) { b.onclick = function () { c.images.splice(Number(b.getAttribute("data-rmimg")), 1); render(); }; });
+  $$("[data-rmimg]").forEach(function (b) { b.onclick = function () { c.images.splice(Number(b.getAttribute("data-rmimg")), 1); rerenderModal(); }; });
   var schedOn = $("#cp-sched-on");
   schedOn.addEventListener("change", function () { $("#cp-sched").classList.toggle("hidden", !schedOn.checked); if (!schedOn.checked) { c.scheduledDate = ""; c.scheduledTime = ""; } });
+  $("#cp-sched-btn").onclick = function () { schedOn.checked = !schedOn.checked; schedOn.dispatchEvent(new Event("change")); };
+  $("#cp-poll").onclick = function () { c.type = "poll"; c.content = $("#cp-content").value; rerenderModal(); };
   $("#cp-paid").addEventListener("change", function (ev) { c.disclosePaid = ev.target.checked; });
   $("#cp-ai").addEventListener("change", function (ev) { c.discloseAi = ev.target.checked; });
   var rpBtn = $("#cp-rp-btn");
-  rpBtn.onclick = function () { c.replyMenu = !c.replyMenu; render(); };
-  $$("[data-rp]").forEach(function (b) { b.onclick = function () { c.replyPolicy = b.getAttribute("data-rp"); c.replyMenu = false; render(); }; });
-  $("#cp-cancel").onclick = function () { go("home"); };
+  rpBtn.onclick = function () { c.replyMenu = !c.replyMenu; rerenderModal(); };
+  $$("[data-rp]").forEach(function (b) { b.onclick = function () { c.replyPolicy = b.getAttribute("data-rp"); c.replyMenu = false; rerenderModal(); }; });
   $("#cp-post").onclick = function () {
     c.content = $("#cp-content").value.trim();
     if (c.type === "code") c.code = ($("#cp-code") ? $("#cp-code").value : "").trim();
@@ -817,11 +879,13 @@ function renderCompose() {
       bodyReq.scheduledFor = dt.toISOString();
     }
     api("/api/posts", { method: "POST", body: bodyReq }).then(function () {
-      state.compose = null;
+      state.composeOpen = false; state.compose = null;
       toast(schedOn2 ? t("scheduledOk") : t("postedOk"));
       go(schedOn2 ? "scheduled" : "home");
     }).catch(function (e) { err.textContent = e.message; });
   };
+  updatePostBtn();
+  if (state.composeFocus) { state.composeFocus = false; var ta = $("#cp-content"); if (ta) ta.focus(); }
 }
 
 /* ---------- scheduled ---------- */
@@ -1026,17 +1090,22 @@ async function renderSearch(q) {
 /* ---------- render dispatcher ---------- */
 function render() {
   applyPrefs();
-  if (!state.user) { renderSignin(); return; }
-  if (!state.user.onboarded) { if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
+  var oldModal = document.getElementById("compose-modal-root"); if (oldModal) oldModal.remove();
+  if (!state.user) { state.composeOpen = false; renderSignin(); return; }
+  if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
   if (state.view === "wizard") { renderWizard(); return; }
-  if (state.view === "compose") { renderCompose(); return; }
-  if (state.view === "scheduled") { renderScheduled(); return; }
-  if (state.view === "people") { renderPeople(); return; }
-  if (state.view === "profile") { renderProfile(state.viewParam); return; }
-  if (state.view === "bookmarks") { renderBookmarks(); return; }
-  if (state.view === "settings") { renderSettings(); return; }
-  if (state.view === "search") { renderSearch(state.viewParam || ""); return; }
-  renderHome();
+  /* Legacy "compose" view (e.g. a stale in-memory state): the full-page
+     composer no longer exists — open the modal over the home view. */
+  if (state.view === "compose") { state.view = "home"; if (!state.compose) state.compose = freshCompose(); state.composeOpen = true; }
+  if (state.view === "scheduled") renderScheduled();
+  else if (state.view === "people") renderPeople();
+  else if (state.view === "profile") renderProfile(state.viewParam);
+  else if (state.view === "bookmarks") renderBookmarks();
+  else if (state.view === "settings") renderSettings();
+  else if (state.view === "search") renderSearch(state.viewParam || "");
+  else renderHome();
+  if (state.composeOpen) renderComposeModal();
+  document.body.style.overflow = state.composeOpen ? "hidden" : "";
 }
 document.addEventListener("DOMContentLoaded", boot);
 if (document.readyState !== "loading") boot();

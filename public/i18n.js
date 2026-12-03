@@ -42,7 +42,8 @@ ar: {
   replyAudience: "من يمكنه الرد؟", rpEveryone: "يمكن للجميع الرد",
   rpFollowing: "الحسابات التي أتابعها", rpFollowersFollowing: "الحسابات التي أتابعها ويتابعونها",
   rpMentioned: "الأشخاص الذين أذكرهم فقط", rpVerified: "الحسابات الموثّقة فقط",
-  gifSoon: "GIF — قريباً", locationSoon: "الموقع — قريباً",
+  gifSoon: "GIF — قريباً", locationSoon: "الموقع — قريباً", emojiSoon: "الرموز التعبيرية — قريباً",
+  discardDraft: "تجاهل هذه المسودة؟",
   scheduledOk: "تمت جدولة المنشور", postedOk: "تم النشر بنجاح",
   comments: "التعليقات", commentPh: "اكتب تعليقاً…", reply: "رد", send: "إرسال",
   replyBlocked: "لا يمكنك الرد على هذا المنشور حسب إعدادات صاحبه",
@@ -96,7 +97,7 @@ ar: {
   static_ads_title: "الإعلانات والدفع",
   static_ads_body: "<p><strong>المنشورات المروّجة (Promoted Posts):</strong> نظام إعلاني بأسلوب منصة X: حملة (Campaign) ← مجموعة إعلانية (Ad Group) ← إعلان (Ad)، وبمزاد السعر الثاني (second-price auction)، وتدفع مقابل الوصول والتفاعل.</p><p>يشحن المعلن محفظته أولاً، ثم تُخصم تكلفة الإعلانات من الرصيد حسب الأداء.</p><p><strong>طريقة الدفع الوحيدة المعتمدة هي InstaPay.</strong> لا نقبل أي طريقة دفع أخرى حالياً، ولا تتم أي عملية دفع حقيقية داخل هذه الصفحة — هذه الصفحة توثيقية فقط.</p>",
   static_faq_title: "الأسئلة الشائعة",
-  static_faq_body: "<p><strong>هل التسجيل مجاني؟</strong> نعم، التسجيل واستخدام المنصة مجاني بالكامل.</p><p><strong>هل يمكنني رفع فيديو؟</strong> لا، المنصة تدعم النص والكود والاستطلاعات والصور فقط.</p><p><strong>كيف أغيّر اسمي أو صورتي؟</strong> من صفحة الملف الشخصي ثم «تعديل الملف الشخصي».</p><p><strong>كيف أجدول منشوراً؟</strong> من صفحة النشر اختر التاريخ والوقت، وسيظهر المنشور تلقائياً عند حلول وقته، ويمكنك إلغاؤه من صفحة المجدولة.</p><p><strong>ما هي طرق الدفع للإعلانات؟</strong> InstaPay فقط.</p>"
+  static_faq_body: "<p><strong>هل التسجيل مجاني؟</strong> نعم، التسجيل واستخدام المنصة مجاني بالكامل.</p><p><strong>هل يمكنني رفع فيديو؟</strong> لا، المنصة تدعم النص والكود والاستطلاعات والصور فقط.</p><p><strong>كيف أغيّر اسمي أو صورتي؟</strong> من صفحة الملف الشخصي ثم «تعديل الملف الشخصي».</p><p><strong>كيف أجدول منشوراً؟</strong> من نافذة النشر اختر التاريخ والوقت، وسيظهر المنشور تلقائياً عند حلول وقته، ويمكنك إلغاؤه من صفحة المجدولة.</p><p><strong>ما هي طرق الدفع للإعلانات؟</strong> InstaPay فقط.</p>"
 },
 en: {
   appName: "Coders", appTagline: "The developers' social platform",
@@ -139,7 +140,8 @@ en: {
   replyAudience: "Who can reply?", rpEveryone: "Everyone can reply",
   rpFollowing: "Accounts you follow", rpFollowersFollowing: "Accounts you follow and who follow them",
   rpMentioned: "Only people you mention", rpVerified: "Verified accounts only",
-  gifSoon: "GIF — soon", locationSoon: "Location — soon",
+  gifSoon: "GIF — soon", locationSoon: "Location — soon", emojiSoon: "Emoji — soon",
+  discardDraft: "Discard this draft?",
   scheduledOk: "Post scheduled", postedOk: "Posted successfully",
   comments: "Comments", commentPh: "Write a comment…", reply: "Reply", send: "Send",
   replyBlocked: "You cannot reply to this post per its author's settings",
@@ -193,6 +195,6 @@ en: {
   static_ads_title: "Ads & payment",
   static_ads_body: "<p><strong>Promoted posts:</strong> an X-style advertising system: Campaign → Ad Group → Ad, with a second-price auction, and you pay for reach and engagement.</p><p>Advertisers top up their wallet first, then ad costs are deducted from the balance based on performance.</p><p><strong>The only approved payment method is InstaPay.</strong> No other payment method is accepted at this time, and no real payment is processed on this page — this page is documentation only.</p>",
   static_faq_title: "Frequently asked questions",
-  static_faq_body: "<p><strong>Is registration free?</strong> Yes, registration and use of the platform are completely free.</p><p><strong>Can I upload videos?</strong> No, the platform supports text, code, polls and images only.</p><p><strong>How do I change my name or photo?</strong> From your profile page, then “Edit profile”.</p><p><strong>How do I schedule a post?</strong> On the compose page pick a date and time; the post appears automatically when its time comes, and you can cancel it from the Scheduled page.</p><p><strong>What payment methods are accepted for ads?</strong> InstaPay only.</p>"
+  static_faq_body: "<p><strong>Is registration free?</strong> Yes, registration and use of the platform are completely free.</p><p><strong>Can I upload videos?</strong> No, the platform supports text, code, polls and images only.</p><p><strong>How do I change my name or photo?</strong> From your profile page, then “Edit profile”.</p><p><strong>How do I schedule a post?</strong> In the compose window pick a date and time; the post appears automatically when its time comes, and you can cancel it from the Scheduled page.</p><p><strong>What payment methods are accepted for ads?</strong> InstaPay only.</p>"
 }
 };
