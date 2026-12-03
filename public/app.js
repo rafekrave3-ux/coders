@@ -425,8 +425,11 @@ async function boot() {
   }
   if (state.token) {
     try {
-      var s = await api("/api/session"); state.user = s.user;
-      await loadServerPrefs();
+      // Session + server prefs in parallel: they are independent (both
+      // only need state.token), and the sequential version added a full
+      // extra round trip to every cold boot before the feed even started.
+      var results = await Promise.all([api("/api/session"), loadServerPrefs()]);
+      var s = results[0]; state.user = s.user;
       if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
       else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); }
       return;
@@ -837,12 +840,22 @@ async function renderRail() {
 }
 
 /* ---------- post card ---------- */
+/* Post images arrive as ids — the <img> loads /api/images/:id (cached,
+   fetched once) instead of an inline base64 blob. Old cached feeds (3h
+   TTL) still carry data-URI strings, so both shapes render: a data URI
+   is used as-is, anything else is treated as an image id. */
+function postImageSrc(im) {
+  if (typeof im === "number") return "/api/images/" + im;
+  if (typeof im === "string" && im.indexOf("data:") === 0) return im;
+  if (typeof im === "string" && /^[0-9]+$/.test(im)) return "/api/images/" + im;
+  return im;
+}
 function postCardHtml(p) {
   var a = p.author || {};
   var imgs = "";
   if (p.images && p.images.length) {
     var cls = p.images.length === 1 ? "cols-1" : "cols-2";
-    imgs = '<div class="post-images ' + cls + '">' + p.images.map(function (src) { return '<img src="' + escAttr(src) + '" alt="" loading="lazy">'; }).join("") + "</div>";
+    imgs = '<div class="post-images ' + cls + '">' + p.images.map(function (src) { return '<img src="' + escAttr(postImageSrc(src)) + '" alt="" loading="lazy">'; }).join("") + "</div>";
   }
   var code = "";
   if (p.type === "code" && p.code) {

@@ -190,6 +190,42 @@ async function main() {
     check('image post with disclosure badges', pImg.status === 201 && pImg.json?.post?.images?.length === 1
       && pImg.json?.post?.disclose_paid === true && pImg.json?.post?.disclose_ai === true, JSON.stringify(pImg.json));
 
+    // --- images as URLs, not inline base64 (perf: the live feed was
+    // 812KB, 299KB of it one 60KB avatar repeated in every post) ---
+    const imgId = pImg.json?.post?.images?.[0];
+    check('post images are ids, not data URIs', typeof imgId === 'number', JSON.stringify(pImg.json?.post?.images));
+    const imgBytes = Buffer.from(tinyPng.split(',')[1], 'base64');
+    const imgRes = await apiRaw('GET', `/api/images/${imgId}`);
+    check('post image endpoint serves the stored bytes (png, immutable)', imgRes.status === 200
+      && (imgRes.headers.get('content-type') || '').includes('image/png')
+      && (imgRes.headers.get('cache-control') || '').includes('immutable')
+      && Buffer.compare(Buffer.from(await imgRes.arrayBuffer()), imgBytes) === 0);
+    const img404 = await apiRaw('GET', '/api/images/999999');
+    check('post image endpoint 404s for a missing id', img404.status === 404);
+    const setAv = await api('POST', '/api/profile/avatar', adminToken, { image: tinyPng });
+    check('avatar upload returns an /api/avatar URL (not a data URI)', setAv.status === 200
+      && typeof setAv.json?.user?.avatar === 'string' && setAv.json.user.avatar.startsWith(`/api/avatar/${s1.json.user.id}?v=`), JSON.stringify(setAv.json?.user?.avatar));
+    const avRes = await apiRaw('GET', `/api/avatar/${s1.json.user.id}`);
+    check('avatar endpoint serves the stored bytes (png, immutable)', avRes.status === 200
+      && (avRes.headers.get('content-type') || '').includes('image/png')
+      && (avRes.headers.get('cache-control') || '').includes('immutable')
+      && Buffer.compare(Buffer.from(await avRes.arrayBuffer()), imgBytes) === 0);
+    const av404 = await apiRaw('GET', `/api/avatar/${s2.json.user.id}`);
+    check('avatar endpoint 404s for a user with no avatar', av404.status === 404);
+    const setCv = await api('POST', '/api/profile/cover', adminToken, { image: tinyPng });
+    check('cover upload returns an /api/cover URL', setCv.status === 200
+      && typeof setCv.json?.user?.cover === 'string' && setCv.json.user.cover.startsWith(`/api/cover/${s1.json.user.id}?v=`), JSON.stringify(setCv.json?.user?.cover));
+    const cvRes = await apiRaw('GET', `/api/cover/${s1.json.user.id}`);
+    check('cover endpoint serves the stored bytes (png, immutable)', cvRes.status === 200
+      && (cvRes.headers.get('content-type') || '').includes('image/png')
+      && Buffer.compare(Buffer.from(await cvRes.arrayBuffer()), imgBytes) === 0);
+    const cv404 = await apiRaw('GET', `/api/cover/${s2.json.user.id}`);
+    check('cover endpoint 404s for a user with no cover', cv404.status === 404);
+    const feedImg = await api('GET', '/api/feed?tab=foryou&limit=20', adminToken);
+    check('feed JSON contains no inline base64 images anywhere', feedImg.status === 200 && !feedImg.text.includes('data:image'), `feed bytes=${feedImg.text.length}`);
+    const feedImgPost = (feedImg.json?.posts || []).find((p) => p.id === pImg.json?.post?.id);
+    check('feed post author avatar is an /api/avatar URL', !!feedImgPost && typeof feedImgPost.author?.avatar === 'string' && feedImgPost.author.avatar.startsWith('/api/avatar/'), JSON.stringify(feedImgPost?.author));
+
     // --- reply policy: verified-only post blocks a non-verified user ---
     const pLocked = await api('POST', '/api/posts', adminToken, {
       type: 'text', content: 'verified only', replyPolicy: 'verified',
@@ -398,6 +434,10 @@ async function main() {
     check('client: compose modal can post into a community', appJs.text.includes('cp-community') && appJs.text.includes('community_id'));
     check('client: single-post view for notification clicks', appJs.text.includes('renderPost') && appJs.text.includes('data-notif-post'));
     check('client: go() syncs location.hash + boot keeps the profile param on refresh', appJs.text.includes('state._skipHash') && appJs.text.includes('h = "#/profile/" + param') && appJs.text.includes('go(state.view || "home", state.viewParam)') && appJs.text.includes('if (state._skipHash) { state._skipHash = false; return; }'));
+    check('client: post images load from /api/images/:id with data-URI compat for cached feeds', appJs.text.includes('function postImageSrc') && appJs.text.includes('"/api/images/"') && appJs.text.includes('im.indexOf("data:") === 0') && appJs.text.includes('postImageSrc(src)'));
+    check('client: boot loads session + prefs in parallel', appJs.text.includes('Promise.all([api("/api/session"), loadServerPrefs()])'));
+    const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
+    check('vercel function runs in Frankfurt (fra1, next to Supabase) with rewrites intact', Array.isArray(vercelCfg?.functions?.['api/index.js']?.regions) && vercelCfg.functions['api/index.js'].regions.includes('fra1') && Array.isArray(vercelCfg?.rewrites) && vercelCfg.rewrites.some((r) => r.source === '/api/:path*'));
     const assetsJs = await api('GET', '/assets.js', null);
     check('client assets carry the Koby emoji image', assetsJs.status === 200 && assetsJs.text.includes('kobyEmoji: "data:image/webp;base64,'));
     const i18nJs = await api('GET', '/i18n.js', null);

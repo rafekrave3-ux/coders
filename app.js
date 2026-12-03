@@ -277,7 +277,7 @@ async function enrichPosts(posts, viewer) {
     return {
       ...p,
       author: authorMap.get(p.user_id) || null,
-      images: (images[p.id] || []).map((im) => im.image),
+      images: (images[p.id] || []).map((im) => im.id),
       pollOptions: opts.map((o) => ({ ...o, percent: totalVotes ? Math.round((o.votes / totalVotes) * 100) : 0 })),
       myVote: myVotes[p.id] ?? null,
       totalVotes,
@@ -1249,6 +1249,35 @@ app.get('/favicon.ico', serveMascotPng);
 // and the tab icon must point at the /api/ paths (see public/index.html).
 app.get('/api/mascot.png', serveMascotPng);
 app.get('/api/favicon.ico', serveMascotPng);
+
+// ---- user / post images as URLs (not inline base64) ----
+// Avatars, covers and post images are stored as base64 data URIs in the
+// DB, but the API only ever returns short URLs for them (see imageUrl()
+// in lib/db.js, and enrichPosts returning image ids). The browser fetches
+// each image once and caches it immutably; the ?v= hash in the URL
+// changes when the stored image changes. Public: profile pictures and
+// post images are visible to guests too, so no auth here. 404 when the
+// user/image is missing or has no image stored.
+function serveDataUriImage(dataUri, res) {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUri || ''));
+  if (!m) return false;
+  res.setHeader('Content-Type', m[1]);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(Buffer.from(m[2], 'base64'));
+  return true;
+}
+app.get('/api/avatar/:userId', async (req, res) => {
+  const user = await db.getUserById(req.params.userId).catch(() => null);
+  if (!user || !user.avatar || !serveDataUriImage(user.avatar, res)) return res.status(404).json({ error: 'avatar not found' });
+});
+app.get('/api/cover/:userId', async (req, res) => {
+  const user = await db.getUserById(req.params.userId).catch(() => null);
+  if (!user || !user.cover || !serveDataUriImage(user.cover, res)) return res.status(404).json({ error: 'cover not found' });
+});
+app.get('/api/images/:imageId', async (req, res) => {
+  const row = await db.getPostImageById(req.params.imageId).catch(() => null);
+  if (!row || !row.image || !serveDataUriImage(row.image, res)) return res.status(404).json({ error: 'image not found' });
+});
 
 // ---- static site + SPA fallback ----
 // Explicit page routes (mirror the vercel.json rewrites) so local runs
