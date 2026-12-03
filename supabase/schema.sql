@@ -64,11 +64,13 @@ create table if not exists posts (
     check (reply_policy in ('everyone', 'following', 'followers_and_following', 'mentioned', 'verified')),
   disclose_paid boolean not null default false,
   disclose_ai boolean not null default false,
+  quote_id bigint references posts(id) on delete set null,
   created_at timestamptz not null default now(),
   constraint posts_user_id_fkey foreign key (user_id) references users(id) on delete cascade
 );
 create index if not exists posts_user_id_idx on posts (user_id);
 create index if not exists posts_created_at_idx on posts (created_at desc);
+create index if not exists posts_quote_id_idx on posts (quote_id);
 
 create table if not exists post_images (
   id bigint generated always as identity primary key,
@@ -187,7 +189,7 @@ create table if not exists notifications (
   id bigint generated always as identity primary key,
   user_id bigint not null references users(id) on delete cascade,
   actor_id bigint not null references users(id) on delete cascade,
-  type text not null check (type in ('like', 'reaction', 'comment', 'reply', 'follow', 'mention')),
+  type text not null check (type in ('like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote')),
   post_id bigint references posts(id) on delete cascade,
   comment_id bigint references comments(id) on delete cascade,
   is_read boolean not null default false,

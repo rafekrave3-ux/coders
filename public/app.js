@@ -397,6 +397,14 @@ document.addEventListener("keydown", function (ev) {
     closeCompose();
   }
 });
+/* Tapping anywhere outside an open repost menu closes it (the button and
+   the menu itself are exempt — their own handlers run first). */
+document.addEventListener("click", function (ev) {
+  var tg = ev.target;
+  if (!tg || !tg.closest) return;
+  if (tg.closest("[data-repost-btn]") || tg.closest(".repost-menu")) return;
+  $$(".repost-menu").forEach(function (m) { m.classList.add("hidden"); });
+});
 
 /* ---------- auth ---------- */
 async function signOut() {
@@ -850,6 +858,24 @@ function postImageSrc(im) {
   if (typeof im === "string" && /^[0-9]+$/.test(im)) return "/api/images/" + im;
   return im;
 }
+/* Nested quote preview (one level only — q.quote is always null):
+   quoted author, text truncated to ~200 chars, a compact code block
+   for code posts, first image as a thumb, and a link to the original. */
+function quoteCardHtml(q) {
+  var qa = q.author || {};
+  var snippet = String(q.content || "");
+  if (snippet.length > 200) snippet = snippet.slice(0, 200) + "…";
+  var qcode = "";
+  if (q.type === "code" && q.code) {
+    var qlines = String(q.code).split("\n").slice(0, 4).join("\n");
+    qcode = '<div class="quote-code"><span>' + esc(q.code_lang || "code") + '</span><pre dir="ltr">' + esc(qlines) + "</pre></div>";
+  }
+  var qimg = "";
+  if (q.images && q.images.length) qimg = '<img class="quote-img" src="' + escAttr(postImageSrc(q.images[0])) + '" alt="" loading="lazy">';
+  return '<a class="quote-card" href="#/post/' + q.id + '">' +
+    '<div class="quote-head">' + avatarHtml(qa) + '<span class="nm">' + esc(qa.name || "") + "</span>" + verifiedBadge(qa) + '<span class="hd">@' + esc(qa.handle || "") + "</span></div>" +
+    (snippet ? '<div class="quote-text">' + linkify(snippet) + "</div>" : "") + qcode + qimg + "</a>";
+}
 function postCardHtml(p) {
   var a = p.author || {};
   var imgs = "";
@@ -874,6 +900,7 @@ function postCardHtml(p) {
   var badges = "";
   if (p.disclose_paid) badges += '<span class="badge badge-paid">' + esc(t("paidBadge")) + "</span>";
   if (p.disclose_ai) badges += '<span class="badge badge-ai">' + esc(t("aiBadge")) + "</span>";
+  var quote = p.quote ? quoteCardHtml(p.quote) : "";
   var totalR = 0; if (p.reactions) Object.keys(p.reactions).forEach(function (k) { totalR += p.reactions[k] || 0; });
   var reactBtn = reactIconHtml(p.myReaction);
   var canDelete = state.user && state.user.id === p.user_id;
@@ -883,14 +910,18 @@ function postCardHtml(p) {
     '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span>' + verifiedBadge(a) + '</a>' +
     '<span class="hd">@' + esc(a.handle || "") + '</span><span class="tm">' + fmtTime(p.created_at) + "</span></div>" +
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
-    badges + code + poll + imgs +
+    badges + code + poll + imgs + quote +
     '<div class="actions">' +
     '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
     '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
     '<div class="react-picker hidden" data-picker="' + p.id + '">' + REACTIONS.map(function (r) {
       return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-react="' + p.id + ":" + r.kind + '">';
     }).join("") + "</div></div>" +
-    '<button class="act green' + (p.reposted ? " on" : "") + '" data-repost="' + p.id + '">' + ICONS.repost + "<span>" + (p.repostsCount || 0) + "</span></button>" +
+    '<div class="react-wrap"><button class="act green' + (p.reposted ? " on" : "") + '" data-repost-btn="' + p.id + '">' + ICONS.repost + "<span>" + (p.repostsCount || 0) + "</span></button>" +
+    '<div class="repost-menu hidden" data-repost-menu="' + p.id + '">' +
+    '<button data-repost="' + p.id + '">' + esc(t("repost")) + "</button>" +
+    '<button data-quote="' + p.id + '">' + esc(t("quote")) + "</button>" +
+    "</div></div>" +
     '<button class="act' + (p.bookmarked ? " on" : "") + '" data-bookmark="' + p.id + '">' + ICONS.bookmark + "</button>" +
     '<button class="act red" data-report="' + p.id + '">' + ICONS.flag + "</button>" +
     (canDelete ? '<button class="act red" data-delete="' + p.id + '">' + ICONS.trash + "</button>" : "") +
@@ -1015,9 +1046,24 @@ function bindPostCards(root) {
       });
     };
   });
+  $$("[data-repost-btn]", root).forEach(function (b) {
+    b.onclick = function () {
+      var menu = root.querySelector('[data-repost-menu="' + b.getAttribute("data-repost-btn") + '"]');
+      var wasHidden = !menu || menu.classList.contains("hidden");
+      $$(".repost-menu", root).forEach(function (m) { m.classList.add("hidden"); });
+      if (menu && wasHidden) menu.classList.remove("hidden");
+    };
+  });
   $$("[data-repost]", root).forEach(function (b) {
     b.onclick = function () {
+      var menu = b.closest(".repost-menu"); if (menu) menu.classList.add("hidden");
       api("/api/posts/" + b.getAttribute("data-repost") + "/repost", { method: "POST" }).then(function () { refreshPostCard(b.getAttribute("data-repost")); }).catch(function (e) { toast(e.message); });
+    };
+  });
+  $$("[data-quote]", root).forEach(function (b) {
+    b.onclick = function () {
+      var menu = b.closest(".repost-menu"); if (menu) menu.classList.add("hidden");
+      openQuote(Number(b.getAttribute("data-quote")));
     };
   });
   $$("[data-bookmark]", root).forEach(function (b) {
@@ -1397,18 +1443,31 @@ async function pollFeed(tab) {
 
 /* ---------- compose (X-style floating modal) ---------- */
 function freshCompose() {
-  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "", communityId: null };
+  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "", communityId: null, quote: null };
 }
 /* The composer is a centered floating modal over the current view (like X
    on the web) — it never navigates away from the feed. state.composeOpen
    drives it: render() draws the underlying view, then the modal on top.
    The URL never changes to a compose page. */
 function openCompose(communityId) { state.compose = freshCompose(); if (communityId) state.compose.communityId = communityId; state.composeOpen = true; state.composeFocus = true; render(); }
+/* Quote mode: share a post with your own comment above it (X-style).
+   The quoted post is fetched fresh, then the compose modal opens with
+   a preview box; publishing sends quote_id. */
+function openQuote(postId) {
+  api("/api/posts/" + postId).then(function (d) {
+    var q = d.post || null;
+    if (!q) { toast(t("errorGeneric")); return; }
+    state.compose = freshCompose();
+    state.compose.quote = { id: q.id, authorName: (q.author || {}).name || "", authorHandle: (q.author || {}).handle || "", snippet: String(q.content || "").slice(0, 120) };
+    state.composeOpen = true; state.composeFocus = true;
+    render();
+  }).catch(function (e) { toast(e.message); });
+}
 function composeDirty(c) {
   if (!c) return false;
   return !!(c.content.trim() || c.code.trim() || c.images.length ||
     c.pollOptions.some(function (o) { return o.trim(); }) ||
-    c.scheduledDate || c.scheduledTime || c.disclosePaid || c.discloseAi);
+    c.scheduledDate || c.scheduledTime || c.disclosePaid || c.discloseAi || c.quote);
 }
 function closeCompose() {
   var c = state.compose;
@@ -1458,6 +1517,10 @@ function renderComposeModal() {
     '<button class="' + (c.type === "code" ? "on" : "") + '" data-ctype="code">' + esc(t("typeCode")) + "</button>" +
     '<button class="' + (c.type === "poll" ? "on" : "") + '" data-ctype="poll">' + esc(t("typePoll")) + "</button></div>" +
     '<textarea id="cp-content" maxlength="500" placeholder="' + escAttr(t("whatsHappening")) + '">' + esc(c.content) + "</textarea>";
+  if (c.quote) {
+    html += '<div class="quote-preview"><div class="quote-preview-body"><b>' + esc(c.quote.authorName) + '</b> <span class="muted">@' + esc(c.quote.authorHandle) + "</span>" +
+      (c.quote.snippet ? '<div class="muted small">' + esc(c.quote.snippet) + "</div>" : "") + '</div><button class="modal-x" id="cp-quote-rm" title="' + escAttr(t("removeQuote")) + '">✕</button></div>';
+  }
   if (state.myCommunities && state.myCommunities.length) {
     html += '<label>' + esc(t("communities")) + '</label><select id="cp-community"><option value="">—</option>' +
       state.myCommunities.map(function (cm) { return '<option value="' + cm.id + '"' + (String(c.communityId) === String(cm.id) ? " selected" : "") + ">" + esc(cm.name) + "</option>"; }).join("") + "</select>";
@@ -1530,6 +1593,7 @@ function renderComposeModal() {
     state.composeOpen = false; state.compose = null;
     go("scheduled");
   };
+  var qrm = $("#cp-quote-rm"); if (qrm) qrm.onclick = function () { c.quote = null; rerenderModal(); };
   $$("[data-ctype]").forEach(function (b) { b.onclick = function () { c.type = b.getAttribute("data-ctype"); c.content = $("#cp-content").value; rerenderModal(); }; });
   var csel = $("#cp-community"); if (csel) csel.addEventListener("change", function (ev) { c.communityId = ev.target.value ? Number(ev.target.value) : null; });
   $("#cp-content").addEventListener("input", function (ev) { c.content = ev.target.value; updatePostBtn(); });
@@ -1574,6 +1638,7 @@ function renderComposeModal() {
     if (c.type === "poll" && opts.length < 2) { err.textContent = t("pollNeed2"); return; }
     var bodyReq = { type: c.type, content: c.content, images: c.images, replyPolicy: c.replyPolicy, disclosePaid: c.disclosePaid, discloseAi: c.discloseAi };
     if (c.communityId) bodyReq.community_id = c.communityId;
+    if (c.quote) bodyReq.quote_id = c.quote.id;
     if (c.type === "code") { bodyReq.code = c.code; bodyReq.codeLang = c.codeLang; }
     if (c.type === "poll") bodyReq.pollOptions = opts;
     var schedOn2 = $("#cp-sched-on").checked;
@@ -1815,7 +1880,7 @@ async function renderPost(id) {
 function notifText(n) {
   var a = n.actor || {};
   var name = a.name || ("@" + (a.handle || "?"));
-  var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention") }[n.type] || n.type;
+  var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention"), quote: t("notifQuote") }[n.type] || n.type;
   return "<b>" + esc(name) + "</b> " + esc(verb);
 }
 async function renderNotifications() {

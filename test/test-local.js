@@ -111,6 +111,7 @@ async function main() {
     env: {
       ...process.env, PORT: String(PORT), DATA_DIR,
       SESSION_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@gmail.com',
+      RATE_LIMIT_MAX: '1000',
       GOOGLE_CLIENT_ID: 'test-client-id', GOOGLE_CLIENT_SECRET: 'test-client-secret',
       GOOGLE_TOKEN_URL: `http://127.0.0.1:${stub.port}/token`,
       GOOGLE_TOKENINFO_URL: `http://127.0.0.1:${stub.port}/tokeninfo`,
@@ -436,13 +437,15 @@ async function main() {
     check('client: go() syncs location.hash + boot keeps the profile param on refresh', appJs.text.includes('state._skipHash') && appJs.text.includes('h = "#/profile/" + param') && appJs.text.includes('go(state.view || "home", state.viewParam)') && appJs.text.includes('if (state._skipHash) { state._skipHash = false; return; }'));
     check('client: post images load from /api/images/:id with data-URI compat for cached feeds', appJs.text.includes('function postImageSrc') && appJs.text.includes('"/api/images/"') && appJs.text.includes('im.indexOf("data:") === 0') && appJs.text.includes('postImageSrc(src)'));
     check('client: boot loads session + prefs in parallel', appJs.text.includes('Promise.all([api("/api/session"), loadServerPrefs()])'));
+    check('client: quote posts — repost chooser + compose preview + nested quote card', appJs.text.includes('data-repost-btn') && appJs.text.includes('data-quote') && appJs.text.includes('function openQuote') && appJs.text.includes('quoteCardHtml') && appJs.text.includes('quote_id') && appJs.text.includes('cp-quote-rm') && appJs.text.includes('notifQuote'));
+    check('quote card + repost menu styles exist', css.text.includes('.repost-menu') && css.text.includes('.quote-card') && css.text.includes('.quote-preview'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
     check('vercel function runs in Frankfurt (fra1, next to Supabase) with rewrites intact', Array.isArray(vercelCfg?.functions?.['api/index.js']?.regions) && vercelCfg.functions['api/index.js'].regions.includes('fra1') && Array.isArray(vercelCfg?.rewrites) && vercelCfg.rewrites.some((r) => r.source === '/api/:path*'));
     const assetsJs = await api('GET', '/assets.js', null);
     check('client assets carry the Koby emoji image', assetsJs.status === 200 && assetsJs.text.includes('kobyEmoji: "data:image/webp;base64,'));
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
-    check('i18n carries the new feature strings (ar + en)', i18nJs.text.includes('notifications: "الإشعارات"') && i18nJs.text.includes('notifications: "Notifications"') && i18nJs.text.includes('myAnalytics: "إحصائياتي"') && i18nJs.text.includes('createCommunity: "Create community"'));
+    check('i18n carries the new feature strings (ar + en)', i18nJs.text.includes('notifications: "الإشعارات"') && i18nJs.text.includes('notifications: "Notifications"') && i18nJs.text.includes('myAnalytics: "إحصائياتي"') && i18nJs.text.includes('createCommunity: "Create community"') && i18nJs.text.includes('quote: "اقتباس"') && i18nJs.text.includes('quote: "Quote"') && i18nJs.text.includes('notifQuote: "اقتبس منشورك"') && i18nJs.text.includes('notifQuote: "quoted your post"'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -487,6 +490,31 @@ async function main() {
     check('omar follows admin again', fol2.status === 200 && fol2.json?.following === true);
     const notifAfter = await api('GET', '/api/notifications', adminToken);
     check('follow notifies the followed user', notifAfter.json?.notifications?.some((n) => n.type === 'follow' && n.actor?.handle === 'omar_dev'));
+
+    // --- quote posts ---
+    const origPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'original post to be quoted #quote' });
+    check('original post created (quote setup)', origPost.status === 201, JSON.stringify(origPost.json));
+    const origId = origPost.json.post.id;
+    const quoteBad = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'quoting nothing', quote_id: 999999 });
+    check('quoting a missing post is rejected (400)', quoteBad.status === 400, JSON.stringify(quoteBad.json));
+    const quotePost = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'my take on this', quote_id: origId });
+    check('quote post created (201) with the quoted post embedded', quotePost.status === 201 && quotePost.json?.post?.quote?.id === origId && quotePost.json?.post?.quote?.author?.handle === 'admin', JSON.stringify(quotePost.json?.post?.quote));
+    const quotePostId = quotePost.json.post.id;
+    const notifAdminQ = await api('GET', '/api/notifications', adminToken);
+    check('quoting notifies the quoted author (type quote)', notifAdminQ.json?.notifications?.some((n) => n.type === 'quote' && n.actor?.handle === 'layla_dev' && n.post_id === quotePostId), JSON.stringify(notifAdminQ.json?.notifications?.slice(0, 3)));
+    const selfQuote = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'quoting myself', quote_id: origId });
+    check('self-quote created', selfQuote.status === 201);
+    const notifAdminQ2 = await api('GET', '/api/notifications', adminToken);
+    check('quoting your own post sends no notification', !notifAdminQ2.json?.notifications?.some((n) => n.type === 'quote' && n.post_id === selfQuote.json.post.id));
+    const feedQ = await api('GET', '/api/feed?tab=foryou&limit=50', laylaToken);
+    const feedQuote = (feedQ.json?.posts || []).find((p) => p.id === quotePostId);
+    check('quote appears in the feed with the quoted post attached', !!feedQuote && feedQuote.quote?.id === origId && feedQuote.quote?.author?.handle === 'admin', JSON.stringify(feedQuote?.quote));
+    const quoteOfQuote = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'quoting a quote', quote_id: quotePostId });
+    check('quoting a quote renders only one level (inner quote is null)', quoteOfQuote.status === 201 && quoteOfQuote.json?.post?.quote?.id === quotePostId && quoteOfQuote.json?.post?.quote?.quote === null, JSON.stringify(quoteOfQuote.json?.post?.quote));
+    const rp1 = await api('POST', `/api/posts/${origId}/repost`, laylaToken, {});
+    check('plain repost toggles on', rp1.status === 200 && rp1.json?.reposted === true && rp1.json?.repostsCount === 1, JSON.stringify(rp1.json));
+    const rp2 = await api('POST', `/api/posts/${origId}/repost`, laylaToken, {});
+    check('plain repost toggles off', rp2.status === 200 && rp2.json?.reposted === false && rp2.json?.repostsCount === 0, JSON.stringify(rp2.json));
 
     // --- features batch: direct messages ---
     const convBad = await api('POST', '/api/conversations', laylaToken, { userId: 999999 });

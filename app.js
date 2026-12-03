@@ -42,7 +42,7 @@ export const VERIFY_MIN_ACCOUNT_AGE_DAYS = 30;
 const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
-const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention'];
+const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // after client-side compression
 
@@ -51,12 +51,15 @@ app.use(express.json({ limit: '12mb' }));
 app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
 
 // ---- rate limit (Mirsal pattern: 200 req / 60 s per IP on /api) ----
+// RATE_LIMIT_MAX is an env knob for tests (the suite makes hundreds of
+// calls in a minute); production keeps the 200 default.
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || 200;
 const hits = new Map();
 app.use('/api', (req, res, next) => {
   const now = Date.now();
   const arr = (hits.get(req.ip) || []).filter((t) => now - t < 60_000);
   arr.push(now); hits.set(req.ip, arr);
-  if (arr.length > 200) return res.status(429).json({ error: 'too many requests, try again in a minute' });
+  if (arr.length > RATE_LIMIT_MAX) return res.status(429).json({ error: 'too many requests, try again in a minute' });
   next();
 });
 
@@ -267,6 +270,28 @@ async function enrichPosts(posts, viewer) {
   ]);
   const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
   const authorMap = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  // Quotes: one level deep only. Fetch the quoted posts (bulk), then
+  // their authors + images, and attach a shallow copy (quote: null —
+  // never nested). A quoted post that no longer exists leaves quote null.
+  const quoteIds = [...new Set(posts.map((p) => p.quote_id).filter(Boolean))];
+  const quoteMap = new Map();
+  if (quoteIds.length) {
+    const qposts = await db.getPostsByIds(quoteIds);
+    const qAuthorIds = [...new Set(qposts.map((p) => p.user_id))];
+    const [qAuthors, qImages] = await Promise.all([
+      db.getUsersByIds(qAuthorIds),
+      db.listPostImagesBulk(quoteIds),
+    ]);
+    const qAuthorMap = new Map(qAuthors.map((a) => [a.id, publicUser(a)]));
+    for (const qp of qposts) {
+      quoteMap.set(qp.id, {
+        ...qp,
+        author: qAuthorMap.get(qp.user_id) || null,
+        images: (qImages[qp.id] || []).map((im) => im.id),
+        quote: null,
+      });
+    }
+  }
   return Promise.all(posts.map(async (p) => {
     const opts = (options[p.id] || []).map((o) => {
       const votes = (voteCounts[p.id] || {})[o.id] || 0;
@@ -287,6 +312,7 @@ async function enrichPosts(posts, viewer) {
       repostsCount: repostCounts[p.id] || 0,
       reposted: myReposts.has(p.id),
       bookmarked: myBookmarks.has(p.id),
+      quote: p.quote_id ? (quoteMap.get(p.quote_id) || null) : null,
       canReply: viewerId ? await canReplyToPost(p, viewer, replyCtx) : false,
     };
   }));
@@ -488,7 +514,7 @@ app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res
 
 app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null } = req.body || {};
+    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null, quote_id = null } = req.body || {};
     if (!['text', 'code', 'poll'].includes(type)) return bad(res, 400, 'type must be text, code or poll');
     if (String(content).length > 500) return bad(res, 400, 'post text is limited to 500 characters');
     if (type === 'code') {
@@ -508,6 +534,17 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
       if (!comm) return bad(res, 400, 'community not found');
       communityId = comm.id;
     }
+    // Quote: the quoted post must exist and be visible to the quoter
+    // (a scheduled post can only be quoted by its own author — same
+    // visibility rule as GET /api/posts/:id). No cycles are possible:
+    // a post can only quote a post that already exists.
+    let quoteId = null, quoted = null;
+    if (quote_id != null && quote_id !== '') {
+      quoted = await db.getPostById(quote_id);
+      if (!quoted) return bad(res, 400, 'quoted post not found');
+      if (quoted.created_at > new Date().toISOString() && quoted.user_id !== req.user.id) return bad(res, 400, 'quoted post not found');
+      quoteId = quoted.id;
+    }
     let createdAt = new Date().toISOString();
     if (scheduledFor) {
       const when = new Date(scheduledFor);
@@ -520,13 +557,20 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
       code: type === 'code' ? String(code) : null,
       code_lang: type === 'code' ? (codeLang ? String(codeLang) : null) : null,
       reply_policy: replyPolicy, disclose_paid: !!disclosePaid, disclose_ai: !!discloseAi,
-      community_id: communityId,
+      community_id: communityId, quote_id: quoteId,
       created_at: createdAt,
     });
     if (type === 'poll') await db.addPollOptions(post.id, pollOptions.map(String));
     if (images.length) await db.addPostImages(post.id, images);
     await maybeAutoVerify(req.user.id);
-    await notifyMentions(content, req.user.id, { postId: post.id }, new Set([req.user.id]));
+    // Quoting notifies the quoted author (once); if the comment also
+    // @mentions them, the quote notification stands alone — no double.
+    const skipMentions = new Set([req.user.id]);
+    if (quoted) {
+      await notifyUser(quoted.user_id, req.user.id, 'quote', { postId: post.id });
+      skipMentions.add(quoted.user_id);
+    }
+    await notifyMentions(content, req.user.id, { postId: post.id }, skipMentions);
     res.status(201).json({ post: (await enrichPosts([post], req.user))[0] });
   } catch (e) { console.error(e); bad(res, 500, 'could not create post'); }
 });
