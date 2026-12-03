@@ -646,6 +646,27 @@ function postCardHtml(p) {
     '<div class="comments hidden" data-comments-box="' + p.id + '"></div>' +
     "</div></article>";
 }
+/* Refresh one post card in place (like / reaction / vote / repost /
+   comment count) without re-rendering the whole feed: the card is
+   replaced with a fresh copy from GET /api/posts/:id, and the rest of
+   the feed, the scroll position and everything else stays untouched.
+   Returns true when the card was replaced; on failure it toasts the
+   error and leaves the card exactly as it is (no full render). */
+async function refreshPostCard(postId) {
+  var el = document.querySelector('[data-post="' + postId + '"]');
+  if (!el) return false;
+  try {
+    var d = await api("/api/posts/" + postId);
+    if (!d.post) return false;
+    var tmp = document.createElement("div");
+    tmp.innerHTML = postCardHtml(d.post);
+    var fresh = tmp.firstElementChild;
+    if (!fresh) return false;
+    el.replaceWith(fresh);
+    bindPostCards(fresh);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
 function bindPostCards(root) {
   $$("[data-copy]", root).forEach(function (b) {
     b.onclick = function () {
@@ -657,7 +678,7 @@ function bindPostCards(root) {
     b.onclick = function () {
       var parts = b.getAttribute("data-vote").split(":");
       api("/api/posts/" + parts[0] + "/vote", { method: "POST", body: { optionId: Number(parts[1]) } })
-        .then(function () { render(); }).catch(function (e) { toast(e.message); });
+        .then(function () { refreshPostCard(parts[0]); }).catch(function (e) { toast(e.message); });
     };
   });
   $$("[data-react-btn]", root).forEach(function (b) {
@@ -672,7 +693,7 @@ function bindPostCards(root) {
     b.addEventListener("touchend", function () { clearTimeout(timer); });
     b.onclick = function () {
       if (picker && !picker.classList.contains("hidden")) { closePicker(); return; }
-      api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: "like" } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: "like" } }).then(function () { refreshPostCard(pid); }).catch(function (e) { toast(e.message); });
     };
     if (picker) picker.addEventListener("mouseleave", closePicker);
   });
@@ -680,12 +701,12 @@ function bindPostCards(root) {
     img.onclick = function (ev) {
       ev.stopPropagation();
       var parts = img.getAttribute("data-react").split(":");
-      api("/api/posts/" + parts[0] + "/react", { method: "POST", body: { kind: parts[1] } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      api("/api/posts/" + parts[0] + "/react", { method: "POST", body: { kind: parts[1] } }).then(function () { refreshPostCard(parts[0]); }).catch(function (e) { toast(e.message); });
     };
   });
   $$("[data-repost]", root).forEach(function (b) {
     b.onclick = function () {
-      api("/api/posts/" + b.getAttribute("data-repost") + "/repost", { method: "POST" }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      api("/api/posts/" + b.getAttribute("data-repost") + "/repost", { method: "POST" }).then(function () { refreshPostCard(b.getAttribute("data-repost")); }).catch(function (e) { toast(e.message); });
     };
   });
   $$("[data-bookmark]", root).forEach(function (b) {
@@ -731,7 +752,17 @@ async function toggleComments(postId) {
     ev.preventDefault();
     var inp = form.querySelector("input"); var val = inp.value.trim(); if (!val) return;
     api("/api/posts/" + postId + "/comments", { method: "POST", body: { content: val } })
-      .then(function () { box.classList.add("hidden"); toggleComments(postId); render(); })
+      .then(function () {
+        /* No full render: refresh the card in place (comment count),
+           then re-open the comments on the fresh card so the new
+           comment is visible and the user stays exactly where he was.
+           If the card refresh fails the old card is still there, so
+           fall back to hide-then-toggle on it. */
+        refreshPostCard(postId).then(function (ok) {
+          if (ok) toggleComments(postId);
+          else { box.classList.add("hidden"); toggleComments(postId); }
+        });
+      })
       .catch(function (e) { toast(e.message); });
   });
 }
