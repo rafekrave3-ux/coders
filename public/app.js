@@ -66,6 +66,14 @@ function avatarHtml(user, cls) {
   var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
   return '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
 }
+/* X-style verified badge (blue check) next to a verified user's name.
+   Shown everywhere a name renders — posts, comments, profile, people,
+   search, suggestions, drawer and sidebar — whenever the user object
+   carries verified:true (the API already returns it on every author). */
+function verifiedBadge(u) {
+  if (!u || !u.verified) return "";
+  return '<svg class="v-badge" viewBox="0 0 24 24" aria-label="' + escAttr(t("verified")) + '" title="' + escAttr(t("verified")) + '"><path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-4.8 1.41 1.42-6.14 6.28z"/></svg>';
+}
 function linkify(text) {
   var e = esc(text);
   e = e.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
@@ -554,7 +562,7 @@ function renderWizard() {
       w.suggestions = d.suggestions || [];
       var el = $("#w-sugg"); if (!el) return;
       el.innerHTML = w.suggestions.length ? w.suggestions.map(function (u) {
-        return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm">' + esc(u.name) + '</div><div class="hd">@' + esc(u.handle) + "</div></div>" +
+        return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm">' + esc(u.name) + ' ' + verifiedBadge(u) + '</div><div class="hd">@' + esc(u.handle) + "</div></div>" +
           '<button class="btn btn-outline" data-follow="' + u.id + '">' + esc(t("follow")) + "</button></div>";
       }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>";
       $$("[data-follow]", el).forEach(function (b) {
@@ -615,7 +623,7 @@ function layout(mainHtml, opts) {
     '<div class="logo-row"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>' +
     nav +
     '<button class="compose-btn" id="side-compose">' + ICONS.pen + ' <span class="lbl">' + esc(t("compose")) + "</span></button>" +
-    '<button class="side-user" id="side-user-btn">' + avatarHtml(state.user) + '<span class="who"><div class="bold">' + esc(state.user ? state.user.name : "") + '</div><div class="muted small">@' + esc(state.user ? state.user.handle : "") + '</div></span></button>' +
+    '<button class="side-user" id="side-user-btn">' + avatarHtml(state.user) + '<span class="who"><div class="bold">' + esc(state.user ? state.user.name : "") + ' ' + verifiedBadge(state.user) + '</div><div class="muted small">@' + esc(state.user ? state.user.handle : "") + '</div></span></button>' +
     "</aside>" +
     '<main class="main">' + mainHtml + "</main>" +
     (opts.rail === false ? "" : '<aside class="rail" id="rail"></aside>') +
@@ -657,7 +665,7 @@ function drawerHtml() {
     { v: "settings", icon: "gear", label: t("settings") }
   ];
   var h = '<div class="drawer-back" id="drawer-back"></div><div class="drawer">' +
-    '<div class="d-user">' + avatarHtml(u, "avatar-lg") + '<div><div class="bold">' + esc(u.name || "") + '</div><div class="muted">@' + esc(u.handle || "") + "</div></div></div>";
+    '<div class="d-user">' + avatarHtml(u, "avatar-lg") + '<div><div class="bold">' + esc(u.name || "") + ' ' + verifiedBadge(u) + '</div><div class="muted">@' + esc(u.handle || "") + "</div></div></div>";
   items.forEach(function (it) {
     h += '<button class="d-item" data-dnav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ICONS[it.icon] + "<span>" + esc(it.label) + "</span></button>";
   });
@@ -734,7 +742,7 @@ async function renderRail() {
     (trends.length ? trends.map(function (x) { return '<div class="trend"><div class="bold">' + esc(x.tag) + '</div><div class="muted small">' + x.count + " " + esc(t("posts")) + "</div></div>"; }).join("") : '<div class="muted">—</div>') + "</div>" +
     '<div class="rail-card"><h2>' + esc(t("suggestions")) + "</h2>" +
     (sugg.length ? sugg.map(function (u) {
-      return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm">' + esc(u.name) + '</div><div class="hd">@' + esc(u.handle) + "</div></div>" +
+      return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm">' + esc(u.name) + ' ' + verifiedBadge(u) + '</div><div class="hd">@' + esc(u.handle) + "</div></div>" +
         '<button class="btn" data-follow="' + u.id + '">' + esc(t("follow")) + "</button></div>";
     }).join("") : '<div class="muted">—</div>') +
     '<button class="link-btn" id="rail-more" style="margin-top:8px">' + esc(t("showMore")) + "</button></div>" +
@@ -781,7 +789,7 @@ function postCardHtml(p) {
   return '<article class="post" data-post="' + p.id + '">' +
     '<a href="#/profile/' + escAttr(a.handle || "") + '">' + avatarHtml(a) + "</a>" +
     '<div class="post-body">' +
-    '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span></a>' +
+    '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span>' + verifiedBadge(a) + '</a>' +
     '<span class="hd">@' + esc(a.handle || "") + '</span><span class="tm">' + fmtTime(p.created_at) + "</span></div>" +
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
     badges + code + poll + imgs +
@@ -980,7 +988,7 @@ function commentsListHtml(comments) {
     var mine = state.user && state.user.id === cm.user_id;
     var parent = cm.parent_id ? byId[cm.parent_id] : null;
     var h = '<div class="comment" data-comment="' + cm.id + '">' + avatarHtml(cm.author) + '<div class="comment-body">' +
-      '<span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) +
+      '<span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span>' + verifiedBadge(cm.author) + ' <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) +
       (isEdited(cm) ? " • " + esc(t("edited")) : "") + "</span>" +
       (parent ? '<div class="muted small">' + esc(t("replyTo")) + ' @' + esc(parent.author ? parent.author.handle : "") + "</div>" : "") +
       '<div class="comment-text">' + linkify(cm.content) + "</div>" +
@@ -1508,7 +1516,7 @@ async function renderPeople() {
     var d = await api("/api/people"); var people = d.people || [];
     el.innerHTML = people.length ? people.map(function (u) {
       return '<div class="sugg-row" style="border-bottom:1px solid var(--border)">' + avatarHtml(u) +
-        '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(u.handle) + '" style="color:var(--text)">' + esc(u.name) + '</a></div><div class="hd">@' + esc(u.handle) + (u.bio ? " • " + esc(u.bio) : "") + "</div></div>" +
+        '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(u.handle) + '" style="color:var(--text)">' + esc(u.name) + '</a>' + verifiedBadge(u) + '</div><div class="hd">@' + esc(u.handle) + (u.bio ? " • " + esc(u.bio) : "") + "</div></div>" +
         '<button class="btn' + (u.isFollowing ? " btn-outline" : "") + '" data-follow="' + u.id + '">' + esc(u.isFollowing ? t("following") : t("follow")) + "</button></div>";
     }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>";
     $$("[data-follow]", el).forEach(function (b) {
@@ -1542,7 +1550,7 @@ async function renderProfile(handle) {
       (isOwner ? '<button class="btn btn-outline" id="pf-avatar" style="margin-top:8px">' + esc(t("changeAvatar")) + '</button><input type="file" id="pf-avatar-file" accept="image/*" class="hidden">' : "") + "</div>" +
       (isOwner ? '<button class="btn btn-outline" id="pf-edit">' + esc(t("editProfile")) + "</button>"
         : '<button class="btn" id="pf-follow">' + esc(d.isFollowing ? t("following") : t("follow")) + "</button>") + "</div>" +
-      '<h2 style="margin:12px 0 0">' + esc(p.name) + '</h2><div class="muted">@' + esc(p.handle) + "</div>" +
+      '<h2 style="margin:12px 0 0">' + esc(p.name) + ' ' + verifiedBadge(p) + '</h2><div class="muted">@' + esc(p.handle) + "</div>" +
       (p.bio ? '<p style="white-space:pre-wrap">' + esc(p.bio) + "</p>" : "") +
       '<div class="muted small">' + (p.location ? esc(p.location) + " • " : "") + (p.website ? '<a href="' + escAttr(p.website) + '" target="_blank" rel="noopener">' + esc(p.website) + "</a> • " : "") + esc(t("joinedOn")) + " " + fmtDate(p.created_at) + "</div>" +
       (isOwner && p.dob ? '<div class="small muted">' + esc(t("birthDate")) + ": " + fmtDate(p.dob) + (p.gender ? " • " + esc(t(p.gender === "male" ? "male" : "female")) : "") + "</div>" : "") +
@@ -1667,7 +1675,7 @@ async function renderSearch(q) {
     api("/api/search?q=" + encodeURIComponent(query.trim())).then(function (d) {
       var u = d.users || [], p = d.posts || [];
       res.innerHTML = "<h2 style=\"font-size:18px\">" + esc(t("searchUsers")) + "</h2>" +
-        (u.length ? u.map(function (x) { return '<div class="sugg-row">' + avatarHtml(x) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(x.handle) + '" style="color:var(--text)">' + esc(x.name) + '</a></div><div class="hd">@' + esc(x.handle) + "</div></div></div>"; }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>") +
+        (u.length ? u.map(function (x) { return '<div class="sugg-row">' + avatarHtml(x) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(x.handle) + '" style="color:var(--text)">' + esc(x.name) + '</a>' + verifiedBadge(x) + '</div><div class="hd">@' + esc(x.handle) + "</div></div></div>"; }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>") +
         '<h2 style="font-size:18px;margin-top:18px">' + esc(t("searchPosts")) + "</h2>" +
         (p.length ? p.map(postCardHtml).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>");
       bindPostCards(res);

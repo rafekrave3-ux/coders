@@ -270,6 +270,12 @@ async function main() {
     check('comment list carries reactions + myReaction + edited flag', cList.status === 200 && listed?.reactions && listed?.myReaction === null && !!listed?.updated_at, JSON.stringify(listed));
     check('comment list is oldest-first with the reply after its parent', (cList.json?.comments || []).findIndex((c) => c.id === cid) < (cList.json?.comments || []).findIndex((c) => c.id === cReply.json?.comment?.id));
 
+    // --- verified badge: the flag already rides on every author object ---
+    const ver = await api('POST', `/api/admin/users/${s2.json.user.id}/verify`, adminToken, { verified: true });
+    check('admin can verify a user', ver.status === 200 && ver.json?.user?.verified === true, JSON.stringify(ver.json));
+    const profLayla = await api('GET', '/api/profile/layla_dev', adminToken);
+    check('verified flag reaches the profile + author objects', profLayla.status === 200 && profLayla.json?.profile?.verified === true, JSON.stringify(profLayla.json?.profile));
+
     // --- react / bookmark / follow ---
     const react = await api('POST', `/api/posts/${postId}/react`, laylaToken, { kind: 'love' });
     check('reaction recorded', react.status === 200 && react.json?.reactions?.love === 1 && react.json?.myReaction === 'love');
@@ -377,6 +383,7 @@ async function main() {
     check('client: comments have reactions + edit + reply', appJs.text.includes('data-creact-btn') && appJs.text.includes('data-cedit') && appJs.text.includes('data-creply') && appJs.text.includes('/api/comments/') && appJs.text.includes('method: "PATCH"'));
     check('client: feed polls every 10s with a new-posts pill', appJs.text.includes('FEED_POLL_MS = 10000') && appJs.text.includes('new-posts-pill') && appJs.text.includes('setInterval'));
     check('client: posting a comment appends instantly (no card refresh + reopen)', appJs.text.includes('commentsData.push(r.comment)') && appJs.text.includes('writeCommentsCache(postId, commentsData)'));
+    check('client: verified badge renders next to verified names', appJs.text.includes('function verifiedBadge(u)') && appJs.text.includes('v-badge') && (appJs.text.match(/verifiedBadge\(/g) || []).length >= 8);
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
 
