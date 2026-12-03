@@ -940,6 +940,33 @@ function bindPostCards(root) {
     b.onclick = function () { toggleComments(Number(b.getAttribute("data-comments"))); };
   });
 }
+/* Comments cache: same idea as the feed — a reopened comments box
+   shows the last loaded list at once (per account+post, 3h expiry),
+   then refreshes in the background. The cache is dropped the moment
+   the user posts a comment, so the re-opened box always shows the
+   fresh list with their new comment in it. */
+var COMMENTS_CACHE_TTL = 3 * 3600 * 1000;
+function commentsCacheKey(postId) {
+  return "coders_comments_" + (state.user && state.user.id ? state.user.id : "guest") + "_" + postId;
+}
+function readCommentsCache(postId) {
+  try {
+    var raw = localStorage.getItem(commentsCacheKey(postId));
+    if (!raw) return null;
+    var d = JSON.parse(raw);
+    if (!d || !Array.isArray(d.comments) || !d.ts || Date.now() - d.ts > COMMENTS_CACHE_TTL) return null;
+    return d.comments;
+  } catch (e) { return null; }
+}
+function writeCommentsCache(postId, comments) {
+  try { localStorage.setItem(commentsCacheKey(postId), JSON.stringify({ ts: Date.now(), comments: comments })); }
+  catch (e) { try { localStorage.removeItem(commentsCacheKey(postId)); } catch (e2) {} }
+}
+function commentsListHtml(comments) {
+  return comments.length ? comments.map(function (cm) {
+    return '<div class="comment">' + avatarHtml(cm.author) + '<div><span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) + '</span><div>' + linkify(cm.content) + "</div></div></div>";
+  }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+}
 async function toggleComments(postId) {
   var box = document.querySelector('[data-comments-box="' + postId + '"]');
   if (!box) return;
@@ -956,12 +983,22 @@ async function toggleComments(postId) {
     ? '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>"
     : '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>";
   box.innerHTML = '<div class="comments-list"><div class="muted small">' + esc(t("loading")) + "</div></div>" + formHtml;
+  /* Cache first: a reopened box shows the last loaded list at once;
+     the background fetch below refreshes it. */
+  var cachedComments = readCommentsCache(postId);
+  if (cachedComments) {
+    var cachedList = box.querySelector(".comments-list");
+    if (cachedList) cachedList.innerHTML = commentsListHtml(cachedComments);
+  }
   var form = box.querySelector("[data-cform]");
   if (form) form.addEventListener("submit", function (ev) {
     ev.preventDefault();
     var inp = form.querySelector("input"); var val = inp.value.trim(); if (!val) return;
     api("/api/posts/" + postId + "/comments", { method: "POST", body: { content: val } })
       .then(function () {
+        /* The cached list is stale now (it lacks the new comment) —
+           drop it so the re-opened box shows the fresh list. */
+        try { localStorage.removeItem(commentsCacheKey(postId)); } catch (e) {}
         /* No full render: refresh the card in place (comment count),
            then re-open the comments on the fresh card so the new
            comment is visible and the user stays exactly where he was.
@@ -979,9 +1016,8 @@ async function toggleComments(postId) {
     var list = box.querySelector(".comments-list");
     if (!list) return;
     var comments = c.comments || [];
-    list.innerHTML = comments.length ? comments.map(function (cm) {
-      return '<div class="comment">' + avatarHtml(cm.author) + '<div><span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) + '</span><div>' + linkify(cm.content) + "</div></div></div>";
-    }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+    writeCommentsCache(postId, comments);
+    list.innerHTML = commentsListHtml(comments);
   } catch (e) {
     var list2 = box.querySelector(".comments-list");
     if (list2) list2.innerHTML = '<div class="muted small">' + esc(e.message) + "</div>";
@@ -989,6 +1025,38 @@ async function toggleComments(postId) {
 }
 
 /* ---------- home feed ---------- */
+/* Feed cache (cache-first rendering): the feed fetch takes ~2s on the
+   live server, and the user was staring at "جارٍ التحميل…" on every
+   open. The last rendered feed is kept in localStorage per account+tab
+   (first 20 posts, 3h expiry); on open it renders instantly, then a
+   background refresh swaps in fresh data silently. A corrupt, expired
+   or oversized entry is dropped, never trusted. */
+var FEED_CACHE_TTL = 3 * 3600 * 1000;
+var FEED_CACHE_MAX_POSTS = 20;
+function feedCacheKey(tab) {
+  return "coders_feed_" + (state.user && state.user.id ? state.user.id : "guest") + "_" + tab;
+}
+function readFeedCache(tab) {
+  try {
+    var raw = localStorage.getItem(feedCacheKey(tab));
+    if (!raw) return null;
+    var d = JSON.parse(raw);
+    if (!d || !Array.isArray(d.posts) || !d.ts || Date.now() - d.ts > FEED_CACHE_TTL) return null;
+    return d.posts;
+  } catch (e) { return null; }
+}
+function writeFeedCache(tab, posts) {
+  // Base64 post images make entries big; shrink until it fits (a quota
+  // error only costs a loading spinner on the next open, never an error).
+  var sizes = [FEED_CACHE_MAX_POSTS, 10, 5];
+  for (var i = 0; i < sizes.length; i++) {
+    try {
+      localStorage.setItem(feedCacheKey(tab), JSON.stringify({ ts: Date.now(), posts: posts.slice(0, sizes[i]) }));
+      return;
+    } catch (e) { /* try smaller */ }
+  }
+  try { localStorage.removeItem(feedCacheKey(tab)); } catch (e) {}
+}
 async function renderHome() {
   layout('<div class="topbar"><h1>' + esc(t("home")) + '</h1><div class="tabs">' +
     '<button class="tab' + (state.feedTab === "foryou" ? " active" : "") + '" id="tab-foryou">' + esc(t("forYou")) + "</button>" +
@@ -997,13 +1065,38 @@ async function renderHome() {
   var tabForyou = $("#tab-foryou"); if (tabForyou) tabForyou.onclick = function () { state.feedTab = "foryou"; render(); };
   var tabFollowing = $("#tab-following"); if (tabFollowing) tabFollowing.onclick = function () { state.feedTab = "following"; render(); };
   var feed = $("#feed");
-  try {
-    var d = await api("/api/feed?tab=" + state.feedTab + "&limit=50");
-    var posts = d.posts || [];
-    feed.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
+  var tab = state.feedTab;
+  /* Cache first: if we have a recent feed for this account+tab, show it
+     at once — the user never sees "جارٍ التحميل…" on a return visit. */
+  var cached = readFeedCache(tab);
+  if (cached && cached.length) {
+    feed.innerHTML = cached.map(postCardHtml).join("");
     bindPostCards(feed);
+  }
+  /* Background refresh: fetch fresh, save the cache, then swap silently.
+     The swap is skipped if the user moved on, switched tabs, opened a
+     comments box, or opened the composer — the cached render stays and
+     the fresh data is picked up on the next render instead. Scroll
+     position is preserved across the swap. */
+  try {
+    var d = await api("/api/feed?tab=" + tab + "&limit=50");
+    var posts = d.posts || [];
+    writeFeedCache(tab, posts);
+    if (state.view !== "home" || state.feedTab !== tab) return;
+    var feedNow = $("#feed");
+    if (!feedNow) return;
+    if (document.querySelector('[data-comments-box]:not(.hidden)')) return;
+    if (state.composeOpen) return;
+    var y = window.scrollY;
+    feedNow.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
+    bindPostCards(feedNow);
+    window.scrollTo(0, y);
   } catch (e) {
-    feed.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="location.reload()">' + esc(t("retry")) + "</button></div>";
+    if (!cached || !cached.length) {
+      feed.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="location.reload()">' + esc(t("retry")) + "</button></div>";
+    }
+    /* With a cache on screen a failed refresh stays silent — the user
+       keeps reading the cached feed and the next open retries. */
   }
 }
 

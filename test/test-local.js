@@ -213,6 +213,35 @@ async function main() {
     check('followed viewer sees canReply=true', gFollow2.json?.post?.canReply === true, JSON.stringify(gFollow2.json));
     const cFollow2 = await api('POST', `/api/posts/${pFollow.json.post.id}/comments`, laylaToken, { content: 'now I can!' });
     check('followed viewer comment works', cFollow2.status === 201, JSON.stringify(cFollow2.json));
+
+    // --- feed: bulk reply-policy checks give the same answers as the
+    // per-post rules (the feed used to do one DB query per post here:
+    // getUserById per post, plus a follow query per restricted post) ---
+    const pFF = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'ff policy', replyPolicy: 'followers_and_following' });
+    check('ff post created', pFF.status === 201, JSON.stringify(pFF.json));
+    const sOmar = await api('POST', '/api/auth/signin', null, { name: 'Omar', email: 'omar@gmail.com', provider: 'google' });
+    const omarToken = sOmar.json.token;
+    const onbOmar = await api('POST', '/api/onboarding/complete', omarToken, { birthDate: '1997-03-10', gender: 'male', name: 'Omar', handle: 'omar_dev' });
+    check('third user onboarded', onbOmar.status === 200, JSON.stringify(onbOmar.json));
+    const sNour = await api('POST', '/api/auth/signin', null, { name: 'Nour', email: 'nour@gmail.com', provider: 'google' });
+    const nourToken = sNour.json.token;
+    const onbNour = await api('POST', '/api/onboarding/complete', nourToken, { birthDate: '1999-11-02', gender: 'female', name: 'Nour', handle: 'nour_dev' });
+    check('fourth user onboarded', onbNour.status === 200, JSON.stringify(onbNour.json));
+    // omar follows admin; nour follows admin; neither follows the other.
+    // (layla's follows are left untouched — a later test follows admin.)
+    await api('POST', `/api/users/${s1.json.user.id}/follow`, omarToken);
+    await api('POST', `/api/users/${s1.json.user.id}/follow`, nourToken);
+    const pOmarFF = await api('POST', '/api/posts', omarToken, { type: 'text', content: 'omar ff', replyPolicy: 'followers_and_following' });
+    const pOmarF = await api('POST', '/api/posts', omarToken, { type: 'text', content: 'omar f', replyPolicy: 'following' });
+    const feedLayla = await api('GET', '/api/feed?tab=foryou&limit=50', laylaToken);
+    const byIdLayla = Object.fromEntries((feedLayla.json?.posts || []).map((p) => [p.id, p]));
+    check('feed: following post canReply=true when author follows viewer', byIdLayla[pFollow.json.post.id]?.canReply === true, JSON.stringify(byIdLayla[pFollow.json.post.id]?.canReply));
+    check('feed: ff post canReply=true when author follows viewer', byIdLayla[pFF.json.post.id]?.canReply === true, JSON.stringify(byIdLayla[pFF.json.post.id]?.canReply));
+    const feedNour = await api('GET', '/api/feed?tab=foryou&limit=50', nourToken);
+    const byIdNour = Object.fromEntries((feedNour.json?.posts || []).map((p) => [p.id, p]));
+    check('feed: ff post canReply=true via shared follow (viewer follows someone author follows)', byIdNour[pOmarFF.json.post.id]?.canReply === true, JSON.stringify(byIdNour[pOmarFF.json.post.id]?.canReply));
+    check('feed: following post canReply=false when author does not follow viewer', byIdNour[pOmarF.json.post.id]?.canReply === false, JSON.stringify(byIdNour[pOmarF.json.post.id]?.canReply));
+
     const c1 = await api('POST', `/api/posts/${postId}/comments`, laylaToken, { content: 'Great post!' });
     check('comment on open post works', c1.status === 201 && c1.json?.comment?.content === 'Great post!');
 

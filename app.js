@@ -114,14 +114,31 @@ function requireOnboardedOrGuest(req, res, next) {
 }
 
 // ---- reply policy (server-side enforcement, same rules as the artifact) ----
-export async function canReplyToPost(post, viewer) {
+// ctx (optional) carries pre-fetched follow sets so the feed can check
+// every post without a DB round trip per post. Without it, the same rules
+// fall back to per-post queries (single-post callers like the comment
+// endpoint). NOTE the semantics, verified by the test suite: 'following'
+// means the AUTHOR follows the viewer; 'followers_and_following' means
+// the author follows the viewer, OR the viewer follows someone the author
+// follows.
+export async function canReplyToPost(post, viewer, ctx) {
   if (!viewer) return false;
   if (viewer.id === post.user_id) return true;
   switch (post.reply_policy || 'everyone') {
     case 'everyone': return true;
-    case 'following': return db.isFollowing(post.user_id, viewer.id);
+    case 'following': {
+      const af = ctx?.authorFollowing?.get(post.user_id);
+      if (af) return af.has(viewer.id);
+      return db.isFollowing(post.user_id, viewer.id);
+    }
     case 'followers_and_following': {
       // author follows the viewer, OR the viewer follows someone the author follows
+      const af = ctx?.authorFollowing?.get(post.user_id);
+      if (af && ctx?.viewerFollowing) {
+        if (af.has(viewer.id)) return true;
+        for (const id of af) if (ctx.viewerFollowing.has(id)) return true;
+        return false;
+      }
       if (await db.isFollowing(post.user_id, viewer.id)) return true;
       const authorFollowing = await db.getFollowingIds(post.user_id);
       const viewerFollowing = new Set(await db.getFollowingIds(viewer.id));
@@ -162,12 +179,29 @@ async function maybeAutoVerify(userId) {
 }
 
 // ---- feed composition (bulk fetches, few queries per feed load) ----
-async function enrichPosts(posts, viewerId) {
+// viewer is the full user row (req.user, already loaded by the auth
+// middleware) or null for guests — the feed used to re-fetch that same
+// user once PER POST (db.getUserById inside the per-post map), plus one
+// follow query per restricted post. Everything the reply-policy checks
+// need is now fetched once, in the same parallel wave as the bulk
+// queries, so a feed load costs 3 sequential waves (auth -> listFeed ->
+// bulk wave) no matter how many posts it returns.
+async function enrichPosts(posts, viewer) {
+  const viewerId = viewer ? viewer.id : null;
   const ids = posts.map((p) => p.id);
   const authorIds = [...new Set(posts.map((p) => p.user_id))];
+  const policies = new Set(posts.map((p) => p.reply_policy || 'everyone'));
+  // 'following' and 'followers_and_following' both need the authors'
+  // following sets; only 'followers_and_following' also needs the
+  // viewer's. Fetch each at most once, and only when a post needs it.
+  const followAuthors = (policies.has('following') || policies.has('followers_and_following'))
+    ? [...new Set(posts.filter((p) => (p.reply_policy || 'everyone') === 'following' || (p.reply_policy || 'everyone') === 'followers_and_following').map((p) => p.user_id))]
+    : [];
+  const needsViewerFollowing = viewerId && policies.has('followers_and_following');
   const [
     authors, images, options, voteCounts, myVotes,
     reactionCounts, myReactions, commentCounts, repostCounts, myReposts, myBookmarks,
+    viewerFollowing, authorFollowing,
   ] = await Promise.all([
     db.getUsersByIds(authorIds),
     db.listPostImagesBulk(ids),
@@ -180,7 +214,10 @@ async function enrichPosts(posts, viewerId) {
     db.countRepostsBulk(ids),
     viewerId ? db.getRepostsBulk(ids, viewerId) : Promise.resolve(new Set()),
     viewerId ? db.getBookmarksBulk(ids, viewerId) : Promise.resolve(new Set()),
+    needsViewerFollowing ? db.getFollowingIds(viewerId).then((arr) => new Set(arr)) : Promise.resolve(null),
+    followAuthors.length ? db.getFollowingIdsBulk(followAuthors) : Promise.resolve(null),
   ]);
+  const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
   const authorMap = new Map(authors.map((a) => [a.id, publicUser(a)]));
   return Promise.all(posts.map(async (p) => {
     const opts = (options[p.id] || []).map((o) => {
@@ -202,7 +239,7 @@ async function enrichPosts(posts, viewerId) {
       repostsCount: repostCounts[p.id] || 0,
       reposted: myReposts.has(p.id),
       bookmarked: myBookmarks.has(p.id),
-      canReply: viewerId ? await canReplyToPost(p, await db.getUserById(viewerId)) : false,
+      canReply: viewerId ? await canReplyToPost(p, viewer, replyCtx) : false,
     };
   }));
 }
@@ -387,7 +424,7 @@ app.get('/api/feed', optionalAuth, requireOnboardedOrGuest, async (req, res) => 
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
     const posts = await db.listFeed({ tab, viewerId: req.user?.id || null, limit, offset });
-    res.json({ posts: await enrichPosts(posts, req.user?.id || null) });
+    res.json({ posts: await enrichPosts(posts, req.user || null) });
   } catch (e) { console.error(e); bad(res, 500, 'could not load feed'); }
 });
 
@@ -397,7 +434,7 @@ app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res
   if (post.created_at > new Date().toISOString() && (!req.user || req.user.id !== post.user_id)) {
     return bad(res, 404, 'post not found');
   }
-  res.json({ post: (await enrichPosts([post], req.user?.id || null))[0] });
+  res.json({ post: (await enrichPosts([post], req.user || null))[0] });
 });
 
 app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
@@ -433,7 +470,7 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
     if (type === 'poll') await db.addPollOptions(post.id, pollOptions.map(String));
     if (images.length) await db.addPostImages(post.id, images);
     await maybeAutoVerify(req.user.id);
-    res.status(201).json({ post: (await enrichPosts([post], req.user.id))[0] });
+    res.status(201).json({ post: (await enrichPosts([post], req.user))[0] });
   } catch (e) { console.error(e); bad(res, 500, 'could not create post'); }
 });
 
@@ -447,7 +484,7 @@ app.delete('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => 
 
 app.get('/api/scheduled', requireAuth, requireOnboarded, async (req, res) => {
   const posts = await db.listScheduledPosts(req.user.id);
-  res.json({ posts: await enrichPosts(posts, req.user.id) });
+  res.json({ posts: await enrichPosts(posts, req.user) });
 });
 app.delete('/api/scheduled/:id', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
@@ -530,7 +567,7 @@ app.get('/api/bookmarks', requireAuth, requireOnboarded, async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const posts = await db.listBookmarks(req.user.id, { limit, offset });
-  res.json({ posts: await enrichPosts(posts, req.user.id) });
+  res.json({ posts: await enrichPosts(posts, req.user) });
 });
 
 app.post('/api/posts/:id/report', requireAuth, requireOnboarded, async (req, res) => {
@@ -574,7 +611,7 @@ app.get('/api/search', optionalAuth, requireOnboardedOrGuest, async (req, res) =
     db.searchUsers(q, { limit: 20 }),
     db.searchPosts(q, { limit: 30 }),
   ]);
-  res.json({ users: users.map(publicUser), posts: await enrichPosts(posts, req.user?.id || null) });
+  res.json({ users: users.map(publicUser), posts: await enrichPosts(posts, req.user || null) });
 });
 
 // ---- profiles ----
@@ -598,7 +635,7 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
   res.json({
     profile,
     stats: { followers, following, posts: postsCount },
-    posts: await enrichPosts(posts, req.user?.id || null),
+    posts: await enrichPosts(posts, req.user || null),
     links, interests, isFollowing,
   });
 });
@@ -745,7 +782,7 @@ app.get('/api/admin/posts', requireAuth, requireOnboarded, requireAdmin, async (
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const posts = await db.listAdminPosts({ limit, offset });
-  res.json({ posts: await enrichPosts(posts, req.user.id) });
+  res.json({ posts: await enrichPosts(posts, req.user) });
 });
 
 app.get('/api/admin/reports', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
