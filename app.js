@@ -266,10 +266,12 @@ app.post('/api/auth/signout', (req, res) => res.json({ ok: true }));
 // The redirect URI is derived from the request Host and must be one of the
 // URIs registered in Google Cloud Console (see docs/API.md). When Google
 // OAuth is not configured (no GOOGLE_CLIENT_ID/SECRET), the start route
-// answers 503 and the app otherwise works exactly as before.
+// sends the user back to the sign-in screen with #google-error=
+// not-configured, where the app shows a friendly message instead of a raw
+// JSON error page; the app otherwise works exactly as before.
 app.get('/api/auth/google', (req, res) => {
   const cfg = getGoogleConfig();
-  if (!cfg.configured) return bad(res, 503, 'google sign-in is not configured');
+  if (!cfg.configured) return res.redirect('/#google-error=not-configured');
   const redirectUri = getRedirectUri(req);
   if (!redirectUri) return bad(res, 400, 'unsupported host for google sign-in');
   const state = createState(SECRET);

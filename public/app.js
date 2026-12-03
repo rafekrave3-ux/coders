@@ -185,6 +185,13 @@ async function boot() {
     try { state.token = decodeURIComponent(gm[1]); localStorage.setItem("coders_token", state.token); } catch (e) {}
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
   }
+  // Google sign-in not configured yet: /api/auth/google redirects back here
+  // with #google-error=not-configured — remember it so the sign-in screen
+  // can show a friendly message instead of a raw error page.
+  if ((location.hash || "").indexOf("google-error=not-configured") !== -1) {
+    state.googleError = true;
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
+  }
   if (state.token) {
     try {
       var s = await api("/api/session"); state.user = s.user;
@@ -247,6 +254,7 @@ function renderSignin() {
   // Real Google OAuth: the server redirects to accounts.google.com and
   // back with a session token in the URL fragment (handled in boot()).
   $("#si-google").onclick = function () { location.href = "/api/auth/google"; };
+  if (state.googleError) { state.googleError = false; var ge = $("#si-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
 }
 
 /* ---------- onboarding wizard ---------- */

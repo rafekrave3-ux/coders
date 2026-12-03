@@ -386,7 +386,7 @@ async function main() {
     }
     check('second server (no Google env) starts', noGoogleUp);
     const g503 = await fetch('http://127.0.0.1:3458/api/auth/google', { redirect: 'manual' });
-    check('GET /api/auth/google 503s without Google env vars', g503.status === 503, `got ${g503.status}`);
+    check('GET /api/auth/google redirects home without Google env vars', g503.status === 302 && (g503.headers.get('location') || '').includes('google-error=not-configured'), `got ${g503.status} ${g503.headers.get('location')}`);
     const g503cb = await fetch('http://127.0.0.1:3458/api/auth/google/callback?code=x&state=y', { redirect: 'manual' });
     check('callback 503s without Google env vars', g503cb.status === 503);
 

@@ -115,8 +115,8 @@ npm test               # 98 اختبار API: تسجيل ← معالج ← من
      (وللتطوير المحلي: `http://localhost:3000/api/auth/google/callback`.)
    - انسخ **Client ID** و **Client Secret** إلى متغيرات Vercel:
      `GOOGLE_CLIENT_ID` و `GOOGLE_CLIENT_SECRET` (Production) ثم أعد النشر.
-     بدون هذين المتغيرين يرد مسار Google بـ 503 ويعمل الدخول بالإيميل
-     كالمعتاد. تفاصيل التدفق والتحقق في `docs/API.md` (قسم Google OAuth 2.0).
+     بدون هذين المتغيرين يرجع زر جوجل لشاشة الدخول برسالة «لسه بيتجهز»،
+     ويعمل الدخول بالإيميل كالمعتاد. تفاصيل التدفق والتحقق في `docs/API.md` (قسم Google OAuth 2.0).
 6. **اسم الموقع جنب الدومين:** `public/index.html` فيه Open Graph
    و Twitter card و JSON-LD (`WebSite`) والفافيكون؛ ومسارا
    `/mascot.png` و `/favicon.ico` يخدمان صورة كوبي PNG (المصدر
@@ -134,7 +134,7 @@ npm test               # 98 اختبار API: تسجيل ← معالج ← من
 | `SUPABASE_SERVICE_ROLE_KEY` | — | اختياري؛ غير مطلوب لأن RLS معطّل والـ API يفرض الصلاحيات |
 | `SESSION_SECRET` | سر تطوير غير آمن | سر توقيع توكنات الدخول — **لازم يتثبّت في الإنتاج** |
 | `ADMIN_EMAIL` | `rafekrave3@gmail.com` | إيميل مالك المنصة — أي حساب بهذا الإيميل يصبح مديراً |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | بيانات OAuth client من Google Cloud Console (مطلوبة لدخول Google الحقيقي؛ بدونها يرد المسار بـ 503) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | بيانات OAuth client من Google Cloud Console (مطلوبة لدخول Google الحقيقي؛ بدونها يرجع الزر لشاشة الدخول برسالة «لسه بيتجهز») |
 
 ## ملفات المشروع
 

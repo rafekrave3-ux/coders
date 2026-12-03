@@ -21,7 +21,8 @@ authorization-code flow (302 to `accounts.google.com`), and
 so it never reaches the server or its logs. The client picks it up on
 boot, stores it, clears the hash and fetches `/api/session`. When Google
 OAuth is not configured (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`
-unset), the start route answers `503` and the email form still works.
+unset), the start route redirects back to `/#google-error=not-configured`
+and the sign-in screen shows a friendly message; the email form still works.
 See "Google OAuth 2.0" below for the setup and security rules.
 
 **Password on sign-in:** the sign-in form sends `password` when typed.
@@ -81,7 +82,7 @@ from feed/profile/search until that instant passes.
 | GET /mascot.png | – | Koby mascot as PNG (converted once from the inlined WebP) | `image/png`, `Cache-Control: public, max-age=31536000, immutable` |
 | GET /favicon.ico | – | same PNG as the browser tab icon | `image/png`, long cache |
 | POST /api/auth/signin | – | `{ name (≥2), email (@gmail.com), provider?: "email"\|"google", password? }` | `{ token, user, onboarded }` — creates the account on first sign-in; first human account (or ADMIN_EMAIL) becomes admin |
-| GET /api/auth/google | – | starts real Google OAuth (302 to accounts.google.com); 503 when Google OAuth is not configured | 302 `Location: https://accounts.google.com/o/oauth2/v2/auth?...` |
+| GET /api/auth/google | – | starts real Google OAuth (302 to accounts.google.com); redirects to /#google-error=not-configured when Google OAuth is not configured | 302 `Location: https://accounts.google.com/o/oauth2/v2/auth?...` |
 | GET /api/auth/google/callback?code&state | – | finishes Google OAuth: validates state (HMAC, 10 min), exchanges the code, verifies the id_token | 302 `Location: /#google=<token>&onboarded=0\|1` (token in the fragment, never in a query string) |
 | POST /api/auth/signout | – | | `{ ok: true }` (tokens are stateless; client drops its copy) |
 | GET /api/session | yes | | `{ user }` |
@@ -164,7 +165,8 @@ from the request Host, rejecting any other host):
 - `http://localhost:<port>/api/auth/google/callback` (local dev)
 
 **Env vars:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (Vercel →
-Settings → Environment Variables). Without them the flow 503s cleanly.
+Settings → Environment Variables). Without them the start route redirects
+back to the sign-in screen with a friendly "still being set up" message.
 For tests only, `GOOGLE_TOKEN_URL` / `GOOGLE_TOKENINFO_URL` can point
 the token endpoints at a stub server; production uses Google's defaults.
 
