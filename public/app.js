@@ -432,6 +432,15 @@ async function boot() {
     state.googleError = true;
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
   }
+  // 2FA: the Google callback redirects a 2FA-enabled account to
+  // /#2fa=<challenge> instead of issuing a session — pick it up and show
+  // the same code screen as the email flow (no token yet).
+  var fa = (location.hash || "").match(/2fa=([^&]+)/);
+  if (fa) {
+    try { state.twoFaChallenge = decodeURIComponent(fa[1]); } catch (e) {}
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
+  }
+  if (state.twoFaChallenge && !state.token) { state.view = "2fa"; go("2fa"); return; }
   if (state.token) {
     try {
       // Session + server prefs in parallel: they are independent (both
@@ -486,6 +495,10 @@ function renderSignin() {
     if (pwEl && pwEl.value) body.password = pwEl.value;
     api("/api/auth/signin", { method: "POST", body: body })
       .then(function (d) {
+        // 2FA (opt-in only): a 2FA-enabled account gets a challenge, not
+        // a token — show the code screen; accounts without 2FA sign in
+        // exactly as before.
+        if (d.needs2fa) { state.twoFaChallenge = d.challenge; go("2fa"); return; }
         state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
         loadServerPrefs();
         if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
@@ -498,6 +511,59 @@ function renderSignin() {
   // back with a session token in the URL fragment (handled in boot()).
   $("#si-google").onclick = function () { location.href = "/api/auth/google"; };
   if (state.googleError) { state.googleError = false; var ge = $("#si-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
+}
+
+/* ---------- two-factor code screen ---------- */
+/* Shown after sign-in returns { needs2fa } (email flow) or after the
+   Google callback redirects to /#2fa=<challenge>. Same screen for both.
+   Accepts a 6-digit authenticator code, or a backup code (XXXX-XXXX)
+   via the toggle — each backup code works once. */
+function renderTwoFactor(challenge) {
+  var root = $("#app");
+  var backup = false;
+  root.innerHTML =
+    '<div class="center-wrap"><div class="auth-card">' +
+    '<img class="mascot" src="' + escAttr(A.mascot || "") + '" alt="Koby">' +
+    '<h1>' + esc(t("twoFactorTitle")) + '</h1><p class="muted">' + esc(t("twoFactorEnterCode")) + '</p>' +
+    '<form id="tfa-form" style="text-align:start">' +
+    '<label id="tfa-label">' + esc(t("twoFactorCode")) + '</label>' +
+    '<input id="tfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" dir="ltr" style="text-align:center;font-size:22px;letter-spacing:6px" placeholder="••••••">' +
+    '<div id="tfa-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("signinBtn")) + '</button></form>' +
+    '<div style="margin-top:14px"><button class="link-btn" id="tfa-backup">' + esc(t("twoFactorUseBackup")) + '</button> • <button class="link-btn" id="tfa-back">' + esc(t("back")) + "</button></div>" +
+    "</div></div>";
+  var input = $("#tfa-code");
+  $("#tfa-backup").onclick = function () {
+    backup = !backup;
+    input.value = "";
+    input.setAttribute("maxlength", backup ? "9" : "6");
+    input.setAttribute("inputmode", backup ? "text" : "numeric");
+    input.style.letterSpacing = backup ? "2px" : "6px";
+    input.placeholder = backup ? "XXXX-XXXX" : "••••••";
+    $("#tfa-label").textContent = backup ? t("twoFactorBackupCode") : t("twoFactorCode");
+    input.focus();
+  };
+  $("#tfa-back").onclick = function () { state.twoFaChallenge = null; go("signin"); };
+  $("#tfa-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var code = input.value.trim();
+    var errEl = $("#tfa-err");
+    if (!code) { errEl.textContent = backup ? t("twoFactorBackupCode") : t("twoFactorCode"); return; }
+    errEl.textContent = "";
+    api("/api/auth/2fa/verify", { method: "POST", body: { challenge: challenge, code: code } })
+      .then(function (d) {
+        state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
+        state.twoFaChallenge = null;
+        loadServerPrefs();
+        if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
+        else go("home");
+      })
+      .catch(function (e) {
+        errEl.textContent = (e.message || "").indexOf("too many") >= 0 ? t("twoFactorTooMany") : t("twoFactorWrongCode");
+        if ((e.message || "").indexOf("too many") >= 0) setTimeout(function () { state.twoFaChallenge = null; go("signin"); }, 1500);
+      });
+  });
+  input.focus();
 }
 
 /* ---------- onboarding wizard ---------- */
@@ -1708,13 +1774,44 @@ async function renderProfile(handle) {
   layout('<div class="topbar"><h1>' + esc(t("profile")) + '</h1></div><div id="profile-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
   var wrap = $("#profile-wrap");
   try {
-    var d = await api("/api/profile/" + encodeURIComponent(handle));
+    var results = await Promise.all([
+      api("/api/profile/" + encodeURIComponent(handle)),
+      // Portfolio loads separately (one parallel fetch) so the profile
+      // response stays unchanged; an empty portfolio is not an error.
+      api("/api/profile/" + encodeURIComponent(handle) + "/portfolio").catch(function () { return { skills: [], experience: [], projects: [] }; }),
+    ]);
+    var d = results[0], pf = results[1];
     var p = d.profile, stats = d.stats || {}, posts = d.posts || [], links = d.links || [];
     var isOwner = state.user && state.user.id === p.id;
     var coverHtml = p.cover ? '<img src="' + escAttr(p.cover) + '" alt="">' : "";
     var linksHtml = links.length ? '<div class="social-links">' + links.map(function (l) {
       return '<a href="' + escAttr(l.url) + '" target="_blank" rel="noopener">' + brandIcon(l.platform) + "<span>" + esc(l.platform) + "</span></a>";
     }).join("") + "</div>" : "";
+    var skills = pf.skills || [], expList = pf.experience || [], projList = pf.projects || [];
+    // Portfolio (CV): three sections under the bio/stats, before the
+    // posts. Empty sections are hidden for visitors; the owner sees an
+    // "add" link to the Settings editor for each one.
+    function pfSection(title, inner, emptyMsg) {
+      var has = !!inner;
+      if (!has && !isOwner) return "";
+      return '<div class="pf-section"><div class="pf-section-head"><h3>' + esc(title) + "</h3>" +
+        (isOwner ? '<button class="link-btn pf-add">' + esc(t("portfolioAdd")) + "</button>" : "") + "</div>" +
+        (has ? inner : '<p class="muted small">' + esc(emptyMsg) + "</p>") + "</div>";
+    }
+    var skillsHtml = skills.length ? '<div class="skill-chips">' + skills.map(function (s) { return '<span class="skill-chip">' + esc(s.skill) + "</span>"; }).join("") + "</div>" : "";
+    var expHtml = expList.length ? expList.map(function (x) {
+      return '<div class="exp-item"><div class="exp-title">' + esc(x.title) + " — " + esc(x.company) + '</div>' +
+        '<div class="muted small">' + fmtDate(x.start_date) + " – " + (x.end_date ? fmtDate(x.end_date) : esc(t("expPresent"))) + "</div>" +
+        (x.description ? '<div class="small" style="white-space:pre-wrap">' + esc(x.description) + "</div>" : "") + "</div>";
+    }).join("") : "";
+    var projHtml = projList.length ? projList.map(function (pr) {
+      return '<div class="proj-card"><div class="proj-title">' + esc(pr.title) + "</div>" +
+        (pr.description ? '<div class="small" style="white-space:pre-wrap">' + esc(pr.description) + "</div>" : "") +
+        (pr.url ? '<a href="' + escAttr(pr.url) + '" target="_blank" rel="noopener" class="small">' + esc(pr.url) + "</a>" : "") + "</div>";
+    }).join("") : "";
+    var portfolioHtml = pfSection(t("skills"), skillsHtml, t("noSkills"))
+      + pfSection(t("experience"), expHtml, t("noExperience"))
+      + pfSection(t("projects"), projHtml, t("noProjects"));
     wrap.innerHTML =
       '<div class="cover">' + coverHtml +
       (isOwner ? '<div class="cover-menu-wrap"><button class="cover-menu-btn" id="pf-cover-menu" title="' + escAttr(t("changeCover")) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button><div class="cover-menu hidden" id="pf-cover-menu-list"><button id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button id="pf-cover-rm" class="danger">' + esc(t("removeCover")) + "</button>" : "") + "</div></div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
@@ -1730,9 +1827,11 @@ async function renderProfile(handle) {
       '<div class="stat-row"><span><b>' + stats.posts + "</b> " + esc(t("posts")) + "</span><span><b>" + stats.followers + "</b> " + esc(t("followers")) + "</span><span><b>" + stats.following + "</b> " + esc(t("followingCount")) + "</span></div>" +
       (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-analytics">' + esc(t("myAnalytics")) + "</button></div>" : "") +
       (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-links">' + esc(t("links")) + " (" + links.length + "/12) • " + esc(t("editProfile")) + "</button></div>" : "") +
+      portfolioHtml +
       "</div>" +
       '<div id="pf-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
     bindPostCards(wrap);
+    $$(".pf-add", wrap).forEach(function (b) { b.onclick = function () { go("settings"); }; });
     var ed = $("#pf-edit"); if (ed) ed.onclick = function () { state.modal = { type: "editProfile", user: p }; render(); };
     var fol = $("#pf-follow"); if (fol) fol.onclick = function () {
       api("/api/users/" + p.id + "/follow", { method: "POST" }).then(function (r) { fol.textContent = r.following ? t("following") : t("follow"); render(); }).catch(function (e) { toast(e.message); });
@@ -1786,12 +1885,55 @@ function linksEditorHtml(links) {
       '<button class="btn-ghost" data-lrm="' + i + '">✕</button></div>';
   }).join("");
 }
+/* ---------- settings: 2FA + portfolio helpers ---------- */
+/* 2FA status box in Settings. The secret is never rendered here — it
+   only appears once, inside the setup step, after /2fa/setup. */
+function tfaBoxHtml() {
+  var on = state.user && state.user.two_factor_enabled;
+  if (on) return '<p class="ok-msg">✓ ' + esc(t("twoFactorOn")) + '</p>' +
+    '<button class="btn-ghost" id="tfa-disable">' + esc(t("twoFactorDisable")) + "</button>";
+  return '<p class="muted small">' + esc(t("twoFactorDesc")) + '</p>' +
+    '<button class="btn-ghost" id="tfa-setup">' + esc(t("twoFactorSetup")) + "</button>";
+}
+function portfolioEditorHtml(pf) {
+  var skills = pf.skills || [], expList = pf.experience || [], projList = pf.projects || [];
+  return '<div class="group-title">' + esc(t("skills")) + ' <span class="muted small">(' + skills.length + "/20)</span></div>" +
+    '<div class="skill-chips">' + skills.map(function (s) {
+      return '<span class="skill-chip">' + esc(s.skill) + '<button data-skill-rm="' + s.id + '">✕</button></span>';
+    }).join("") + "</div>" +
+    '<div style="display:flex;gap:8px;margin-top:8px"><input id="pf-skill-in" type="text" placeholder="' + escAttr(t("skillPh")) + '" style="flex:1"><button class="btn-accent" id="pf-skill-add">' + esc(t("addSkill")) + "</button></div>" +
+    '<div class="group-title" style="margin-top:16px">' + esc(t("experience")) + "</div>" +
+    expList.map(function (x) {
+      return '<div class="exp-item"><div class="exp-title">' + esc(x.title) + " — " + esc(x.company) + '</div>' +
+        '<div class="muted small">' + fmtDate(x.start_date) + " – " + (x.end_date ? fmtDate(x.end_date) : esc(t("expPresent"))) + '</div>' +
+        '<button class="btn-ghost" data-exp-rm="' + x.id + '" style="margin-top:4px">✕</button></div>';
+    }).join("") +
+    '<div style="margin-top:8px"><input id="pf-exp-title" type="text" placeholder="' + escAttr(t("expTitle")) + '">' +
+    '<input id="pf-exp-company" type="text" placeholder="' + escAttr(t("expCompany")) + '" style="margin-top:6px">' +
+    '<div style="display:flex;gap:8px;margin-top:6px"><input id="pf-exp-start" type="date" style="flex:1"><input id="pf-exp-end" type="date" style="flex:1"></div>' +
+    '<textarea id="pf-exp-desc" placeholder="' + escAttr(t("expDesc")) + '" style="margin-top:6px"></textarea>' +
+    '<button class="btn-accent" id="pf-exp-add" style="margin-top:6px">' + esc(t("addExperience")) + "</button></div>" +
+    '<div class="group-title" style="margin-top:16px">' + esc(t("projects")) + "</div>" +
+    projList.map(function (pr) {
+      return '<div class="proj-card"><div class="proj-title">' + esc(pr.title) + "</div>" +
+        (pr.url ? '<a href="' + escAttr(pr.url) + '" target="_blank" rel="noopener" class="small">' + esc(pr.url) + "</a>" : "") +
+        '<div><button class="btn-ghost" data-proj-rm="' + pr.id + '" style="margin-top:4px">✕</button></div></div>';
+    }).join("") +
+    '<div style="margin-top:8px"><input id="pf-proj-title" type="text" placeholder="' + escAttr(t("projTitle")) + '">' +
+    '<textarea id="pf-proj-desc" placeholder="' + escAttr(t("projDesc")) + '" style="margin-top:6px"></textarea>' +
+    '<input id="pf-proj-url" type="text" dir="ltr" style="text-align:left;margin-top:6px" placeholder="' + escAttr(t("projUrl")) + '">' +
+    '<button class="btn-accent" id="pf-proj-add" style="margin-top:6px">' + esc(t("addProject")) + "</button></div>";
+}
 async function renderSettings() {
   var links = [];
   try { var ld = await api("/api/profile/links"); links = ld.links || []; } catch (e) {}
+  var portfolio = { skills: [], experience: [], projects: [] };
+  try { portfolio = await api("/api/profile/" + encodeURIComponent(state.user.handle) + "/portfolio"); } catch (e) {}
   layout('<div class="topbar"><h1>' + esc(t("settings")) + '</h1></div><div class="page">' +
     '<h2 style="font-size:18px">' + esc(t("theme")) + '</h2><div class="type-switch"><button class="' + (state.theme === "dark" ? "on" : "") + '" id="set-dark">' + esc(t("dark")) + '</button><button class="' + (state.theme === "light" ? "on" : "") + '" id="set-light">' + esc(t("light")) + "</button></div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("language")) + '</h2><div class="type-switch"><button class="' + (state.lang === "ar" ? "on" : "") + '" id="set-ar">' + esc(t("arabic")) + '</button><button class="' + (state.lang === "en" ? "on" : "") + '" id="set-en">' + esc(t("english")) + "</button></div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("security")) + '</h2><div id="tfa-box">' + tfaBoxHtml() + "</div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("portfolio")) + '</h2><div id="pf-editor"></div>' +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("changeCover")) + '</h2>' +
     '<div id="set-cover-preview">' + (state.user && state.user.cover ? '<img src="' + escAttr(state.user.cover) + '" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px">' : '<div class="cover" style="border-radius:12px;height:120px"></div>') + "</div>" +
     '<input type="file" id="set-cover-file" accept="image/*" class="hidden">' +
@@ -1832,6 +1974,88 @@ async function renderSettings() {
     var clean = curLinks.filter(function (l) { return l.url && l.url.trim(); }).map(function (l) { return { platform: l.platform, url: l.url.trim() }; });
     api("/api/profile/links", { method: "POST", body: { links: clean } }).then(function () { $("#links-msg").textContent = t("linksSaved"); }).catch(function (e) { toast(e.message); });
   };
+  /* ---- 2FA box (Security section) ---- */
+  function bindTfaBox() {
+    var setupBtn = $("#tfa-setup");
+    if (setupBtn) setupBtn.onclick = function () {
+      api("/api/auth/2fa/setup", { method: "POST", body: {} }).then(function (d) {
+        var box = $("#tfa-box");
+        box.innerHTML = '<p class="small">' + esc(t("twoFactorSetupHint")) + '</p>' +
+          '<label>' + esc(t("twoFactorSecret")) + '</label><div class="tfa-secret"><input id="tfa-secret" type="text" readonly value="' + escAttr(d.secret) + '"><button class="btn-ghost" id="tfa-copy-secret">' + esc(t("copied")) + "</button></div>" +
+          '<a class="btn-ghost" id="tfa-open-app" href="' + escAttr(d.otpauth_url) + '" style="display:block;text-align:center;margin-top:8px;text-decoration:none">' + esc(t("twoFactorOpenApp")) + "</a>" +
+          '<label style="margin-top:10px">' + esc(t("twoFactorCode")) + '</label><input id="tfa-enable-code" type="text" inputmode="numeric" maxlength="6" dir="ltr" style="text-align:center;font-size:20px;letter-spacing:6px" placeholder="••••••">' +
+          '<div id="tfa-enable-err" class="err-msg" style="margin-top:8px"></div>' +
+          '<button class="btn-accent" id="tfa-enable" style="width:100%;margin-top:10px">' + esc(t("twoFactorConfirm")) + "</button>";
+        $("#tfa-copy-secret").onclick = function () {
+          var inp = $("#tfa-secret"); inp.select();
+          try { document.execCommand("copy"); } catch (e) {}
+          if (navigator.clipboard) navigator.clipboard.writeText(d.secret).catch(function () {});
+          toast(t("copied"));
+        };
+        $("#tfa-enable").onclick = function () {
+          var code = $("#tfa-enable-code").value.trim();
+          api("/api/auth/2fa/enable", { method: "POST", body: { code: code } }).then(function (dd) {
+            state.user = dd.user;
+            var codes = dd.backup_codes || [];
+            box.innerHTML = '<p class="ok-msg">✓ ' + esc(t("twoFactorEnabled")) + '</p>' +
+              '<p class="small">' + esc(t("twoFactorBackupHint")) + '</p>' +
+              '<div class="tfa-codes">' + codes.map(function (c) { return "<code>" + esc(c) + "</code>"; }).join("") + "</div>" +
+              '<div style="display:flex;gap:8px"><button class="btn-ghost" id="tfa-copy-codes" style="flex:1">' + esc(t("twoFactorCopyCodes")) + '</button><button class="btn-accent" id="tfa-done" style="flex:1">' + esc(t("save")) + "</button></div>";
+            $("#tfa-copy-codes").onclick = function () {
+              if (navigator.clipboard) navigator.clipboard.writeText(codes.join("\n")).then(function () { toast(t("copied")); }).catch(function () { toast(t("errorGeneric")); });
+              else toast(t("errorGeneric"));
+            };
+            $("#tfa-done").onclick = function () { render(); };
+          }).catch(function (e) { var el = $("#tfa-enable-err"); if (el) el.textContent = t("twoFactorWrongCode"); });
+        };
+      }).catch(function (e) { toast(e.message); });
+    };
+    var disBtn = $("#tfa-disable");
+    if (disBtn) disBtn.onclick = function () {
+      var box = $("#tfa-box");
+      var hasPw = !!(state.user && state.user.has_password);
+      box.innerHTML = '<p class="small">' + esc(t("twoFactorDisable")) + '</p>' +
+        (hasPw
+          ? '<label>' + esc(t("password")) + '</label><input id="tfa-disable-pw" type="password" autocomplete="current-password">'
+          : '<label>' + esc(t("twoFactorCode")) + '</label><input id="tfa-disable-code" type="text" inputmode="numeric" maxlength="6" dir="ltr" style="text-align:center;font-size:20px;letter-spacing:6px" placeholder="••••••">') +
+        '<div id="tfa-disable-err" class="err-msg" style="margin-top:8px"></div>' +
+        '<button class="btn-accent" id="tfa-disable-confirm" style="width:100%;margin-top:10px">' + esc(t("twoFactorDisable")) + "</button>";
+      $("#tfa-disable-confirm").onclick = function () {
+        var body = {};
+        if (hasPw) body.password = $("#tfa-disable-pw").value;
+        else body.code = $("#tfa-disable-code").value.trim();
+        api("/api/auth/2fa/disable", { method: "POST", body: body }).then(function (dd) {
+          state.user = dd.user; toast(t("twoFactorDisabled")); render();
+        }).catch(function (e) { var el = $("#tfa-disable-err"); if (el) el.textContent = e.status === 401 ? t("wrongPassword") : t("twoFactorWrongCode"); });
+      };
+    };
+  }
+  bindTfaBox();
+  /* ---- portfolio editor ---- */
+  var curPf = portfolio;
+  function repaintPf() { $("#pf-editor").innerHTML = portfolioEditorHtml(curPf); bindPfEditor(); }
+  function bindPfEditor() {
+    $$("[data-skill-rm]").forEach(function (b) { b.onclick = function () { api("/api/profile/skills/" + b.getAttribute("data-skill-rm"), { method: "DELETE" }).then(function () { curPf.skills = curPf.skills.filter(function (s) { return String(s.id) !== b.getAttribute("data-skill-rm"); }); repaintPf(); }).catch(function (e) { toast(e.message); }); }; });
+    var sa = $("#pf-skill-add");
+    if (sa) sa.onclick = function () {
+      var inp = $("#pf-skill-in"); var v = inp.value.trim();
+      if (!v) return;
+      api("/api/profile/skills", { method: "POST", body: { skill: v } }).then(function (d) { curPf.skills.push(d.skill); repaintPf(); }).catch(function (e) { toast(e.status === 400 && (e.message || "").indexOf("20") >= 0 ? t("maxSkills") : e.message); });
+    };
+    $$("[data-exp-rm]").forEach(function (b) { b.onclick = function () { api("/api/profile/experience/" + b.getAttribute("data-exp-rm"), { method: "DELETE" }).then(function () { curPf.experience = curPf.experience.filter(function (x) { return String(x.id) !== b.getAttribute("data-exp-rm"); }); repaintPf(); }).catch(function (e) { toast(e.message); }); }; });
+    var ea = $("#pf-exp-add");
+    if (ea) ea.onclick = function () {
+      var body = { title: $("#pf-exp-title").value.trim(), company: $("#pf-exp-company").value.trim(), start_date: $("#pf-exp-start").value, end_date: $("#pf-exp-end").value || null, description: $("#pf-exp-desc").value.trim() };
+      api("/api/profile/experience", { method: "POST", body: body }).then(function (d) { curPf.experience.unshift(d.experience); repaintPf(); }).catch(function (e) { toast(e.message); });
+    };
+    $$("[data-proj-rm]").forEach(function (b) { b.onclick = function () { api("/api/profile/projects/" + b.getAttribute("data-proj-rm"), { method: "DELETE" }).then(function () { curPf.projects = curPf.projects.filter(function (x) { return String(x.id) !== b.getAttribute("data-proj-rm"); }); repaintPf(); }).catch(function (e) { toast(e.message); }); }; });
+    var pa2 = $("#pf-proj-add");
+    if (pa2) pa2.onclick = function () {
+      var body = { title: $("#pf-proj-title").value.trim(), description: $("#pf-proj-desc").value.trim(), url: $("#pf-proj-url").value.trim() || null };
+      api("/api/profile/projects", { method: "POST", body: body }).then(function (d) { curPf.projects.unshift(d.project); repaintPf(); }).catch(function (e) { toast(e.message); });
+    };
+  }
+  repaintPf();
   $("#set-edit").onclick = function () {
     api("/api/profile/" + encodeURIComponent(state.user.handle)).then(function (d) {
       state.modal = { type: "editProfile", user: d.profile }; render();
@@ -2200,7 +2424,7 @@ function render() {
   if (state.view !== "home") stopFeedPoll();
   if (state.view !== "chat") stopDmPoll();
   var oldModal = document.getElementById("compose-modal-root"); if (oldModal) oldModal.remove();
-  if (!state.user) { state.composeOpen = false; renderSignin(); return; }
+  if (!state.user) { state.composeOpen = false; if (state.view === "2fa" && state.twoFaChallenge) renderTwoFactor(state.twoFaChallenge); else renderSignin(); return; }
   if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
   if (state.view === "wizard") { renderWizard(); return; }
   /* Legacy "compose" view (e.g. a stale in-memory state): the full-page

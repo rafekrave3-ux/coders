@@ -13,6 +13,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createState } from '../lib/google.js';
+import { totpCode, verifyTotp } from '../lib/totp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -440,6 +441,9 @@ async function main() {
     check('client: quote posts — repost chooser + compose preview + nested quote card', appJs.text.includes('data-repost-btn') && appJs.text.includes('data-quote') && appJs.text.includes('function openQuote') && appJs.text.includes('quoteCardHtml') && appJs.text.includes('quote_id') && appJs.text.includes('cp-quote-rm') && appJs.text.includes('notifQuote'));
     check('quote card + repost menu styles exist', css.text.includes('.repost-menu') && css.text.includes('.quote-card') && css.text.includes('.quote-preview'));
     check('cover menu: small lines button on the cover opens change/remove menu (no big buttons on the cover)', appJs.text.includes('id="pf-cover-menu"') && appJs.text.includes('id="pf-cover-menu-list"') && css.text.includes('.cover-menu-btn') && css.text.includes('.cover-menu{') && !css.text.includes('.cover-actions'));
+    check('client: 2FA code screen + settings security section', appJs.text.includes('function renderTwoFactor') && appJs.text.includes('twoFaChallenge') && appJs.text.includes('/api/auth/2fa/setup') && appJs.text.includes('/api/auth/2fa/enable') && appJs.text.includes('/api/auth/2fa/disable') && appJs.text.includes('/api/auth/2fa/verify') && appJs.text.includes('needs2fa') && appJs.text.includes('tfaBoxHtml'));
+    check('client: profile shows portfolio sections + settings portfolio editor', appJs.text.includes('pf-section') && appJs.text.includes('/portfolio') && appJs.text.includes('skill-chip') && appJs.text.includes('pf-editor') && appJs.text.includes('/api/profile/skills') && appJs.text.includes('/api/profile/experience') && appJs.text.includes('/api/profile/projects'));
+    check('portfolio + 2FA styles exist', css.text.includes('.skill-chip') && css.text.includes('.pf-section') && css.text.includes('.tfa-codes') && css.text.includes('.exp-item') && css.text.includes('.proj-card'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
     check('vercel function runs in Frankfurt (fra1, next to Supabase) with rewrites intact', Array.isArray(vercelCfg?.functions?.['api/index.js']?.regions) && vercelCfg.functions['api/index.js'].regions.includes('fra1') && Array.isArray(vercelCfg?.rewrites) && vercelCfg.rewrites.some((r) => r.source === '/api/:path*'));
     const assetsJs = await api('GET', '/assets.js', null);
@@ -447,6 +451,7 @@ async function main() {
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
     check('i18n carries the new feature strings (ar + en)', i18nJs.text.includes('notifications: "الإشعارات"') && i18nJs.text.includes('notifications: "Notifications"') && i18nJs.text.includes('myAnalytics: "إحصائياتي"') && i18nJs.text.includes('createCommunity: "Create community"') && i18nJs.text.includes('quote: "اقتباس"') && i18nJs.text.includes('quote: "Quote"') && i18nJs.text.includes('notifQuote: "اقتبس منشورك"') && i18nJs.text.includes('notifQuote: "quoted your post"'));
+    check('i18n carries 2FA + portfolio strings (ar + en)', i18nJs.text.includes('twoFactorSetup: "تفعيل التحقق بخطوتين"') && i18nJs.text.includes('twoFactorSetup: "Turn on two-factor authentication"') && i18nJs.text.includes('portfolio: "البورتفوليو"') && i18nJs.text.includes('portfolio: "Portfolio"') && i18nJs.text.includes('twoFactorWrongCode: "الرمز غير صحيح، حاول مرة أخرى"') && i18nJs.text.includes('twoFactorWrongCode: "Wrong code, try again"'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -516,6 +521,129 @@ async function main() {
     check('plain repost toggles on', rp1.status === 200 && rp1.json?.reposted === true && rp1.json?.repostsCount === 1, JSON.stringify(rp1.json));
     const rp2 = await api('POST', `/api/posts/${origId}/repost`, laylaToken, {});
     check('plain repost toggles off', rp2.status === 200 && rp2.json?.reposted === false && rp2.json?.repostsCount === 0, JSON.stringify(rp2.json));
+
+    // --- TOTP (RFC 6238 vectors, SHA-1, secret "12345678901234567890") ---
+    // 8-digit RFC values: 94287082, 07081804, 14050471, 89005924, 69279037,
+    // 65353130 — the 6-digit codes are the same numbers modulo 10^6.
+    const RFC_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+    check('TOTP matches RFC 6238 Appendix B vectors (6-digit)',
+      totpCode(RFC_SECRET, 59 * 1000) === '287082'
+      && totpCode(RFC_SECRET, 1111111109 * 1000) === '081804'
+      && totpCode(RFC_SECRET, 1111111111 * 1000) === '050471'
+      && totpCode(RFC_SECRET, 1234567890 * 1000) === '005924'
+      && totpCode(RFC_SECRET, 2000000000 * 1000) === '279037'
+      && totpCode(RFC_SECRET, 20000000000 * 1000) === '353130');
+    check('TOTP verify accepts ±1 step of clock skew, rejects other codes',
+      verifyTotp(RFC_SECRET, '287082', 59 * 1000)
+      && verifyTotp(RFC_SECRET, '287082', 89 * 1000)
+      && !verifyTotp(RFC_SECRET, '287082', 90 * 1000)
+      && !verifyTotp(RFC_SECRET, '123456', 59 * 1000));
+
+    // --- 2FA (TOTP, strictly optional) on the admin account ---
+    const sessAdmin0 = await api('GET', '/api/session', adminToken);
+    check('2FA off by default (enabled=false, secret never leaks)', sessAdmin0.json?.user?.two_factor_enabled === false && sessAdmin0.json?.user?.two_factor_secret === undefined, JSON.stringify(sessAdmin0.json?.user));
+    const setupNoAuth = await api('POST', '/api/auth/2fa/setup', null, {});
+    check('2FA setup requires auth (401)', setupNoAuth.status === 401);
+    const setup1 = await api('POST', '/api/auth/2fa/setup', adminToken, {});
+    check('2FA setup returns a secret + otpauth URL', setup1.status === 200 && /^[A-Z2-7]{32}$/.test(setup1.json?.secret || '') && (setup1.json?.otpauth_url || '').startsWith('otpauth://totp/Coders:'), JSON.stringify(setup1.json));
+    const secret1 = setup1.json.secret;
+    const setup2 = await api('POST', '/api/auth/2fa/setup', adminToken, {});
+    check('setup generates a fresh secret each time', setup2.status === 200 && setup2.json?.secret && setup2.json.secret !== secret1);
+    const secret = setup2.json.secret;
+    const sessAdmin1 = await api('GET', '/api/session', adminToken);
+    check('setup alone does not enable 2FA (secret still hidden)', sessAdmin1.json?.user?.two_factor_enabled === false && sessAdmin1.json?.user?.two_factor_secret === undefined);
+    const enWrong = await api('POST', '/api/auth/2fa/enable', adminToken, { code: '123456' });
+    check('enable with a wrong code is rejected (400)', enWrong.status === 400);
+    const enOk = await api('POST', '/api/auth/2fa/enable', adminToken, { code: totpCode(secret) });
+    check('enable with the right code returns 10 backup codes', enOk.status === 200 && enOk.json?.enabled === true && Array.isArray(enOk.json?.backup_codes) && enOk.json.backup_codes.length === 10 && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(enOk.json.backup_codes[0]), JSON.stringify(enOk.json?.backup_codes));
+    const backupCodes = enOk.json.backup_codes;
+    const sessAdmin2 = await api('GET', '/api/session', adminToken);
+    check('2FA enabled on the account', sessAdmin2.json?.user?.two_factor_enabled === true);
+    const enAgain = await api('POST', '/api/auth/2fa/enable', adminToken, { code: totpCode(secret) });
+    check('enable twice is rejected (400)', enAgain.status === 400);
+    const s1fa = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    check('sign-in with 2FA on returns needs2fa + challenge (no token)', s1fa.status === 200 && s1fa.json?.needs2fa === true && typeof s1fa.json?.challenge === 'string' && !s1fa.json?.token, JSON.stringify(s1fa.json));
+    const challenge = s1fa.json.challenge;
+    const chAsToken = await api('GET', '/api/session', challenge);
+    check('a 2FA challenge cannot be used as a session token (401)', chAsToken.status === 401);
+    const vWrong = await api('POST', '/api/auth/2fa/verify', null, { challenge, code: '123456' });
+    check('verify with a wrong code is rejected (400)', vWrong.status === 400);
+    const vOk = await api('POST', '/api/auth/2fa/verify', null, { challenge, code: totpCode(secret) });
+    check('verify with the right TOTP code returns a session token', vOk.status === 200 && !!vOk.json?.token && vOk.json?.onboarded === true, JSON.stringify(vOk.json));
+    const vSess = await api('GET', '/api/session', vOk.json.token);
+    check('the verified token opens a session', vSess.status === 200 && vSess.json?.user?.handle === 'admin');
+    const s1fa2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const ch2 = s1fa2.json.challenge;
+    const vBackup = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch2, code: backupCodes[0] });
+    check('a backup code verifies (once)', vBackup.status === 200 && !!vBackup.json?.token, JSON.stringify(vBackup.json));
+    const s1fa3 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const ch3 = s1fa3.json.challenge;
+    const vBackupAgain = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch3, code: backupCodes[0] });
+    check('a spent backup code is rejected', vBackupAgain.status === 400);
+    const s1fa4 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const ch4 = s1fa4.json.challenge;
+    for (let i = 0; i < 5; i++) await api('POST', '/api/auth/2fa/verify', null, { challenge: ch4, code: '123456' });
+    const vAfterLock = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch4, code: totpCode(secret) });
+    check('5 failed attempts lock the challenge (even the right code fails)', vAfterLock.status === 400 && (vAfterLock.json?.error || '').includes('too many'), JSON.stringify(vAfterLock.json));
+    const s1fa5 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    check('a fresh sign-in issues a fresh challenge after lockout', s1fa5.json?.needs2fa === true && s1fa5.json?.challenge !== ch4);
+    const disWrong = await api('POST', '/api/auth/2fa/disable', adminToken, { password: 'wrong-pass' });
+    check('disable with a wrong password is rejected (401)', disWrong.status === 401);
+    const disOk = await api('POST', '/api/auth/2fa/disable', adminToken, { password: 'secret123' });
+    check('disable clears 2FA', disOk.status === 200 && disOk.json?.enabled === false && disOk.json?.user?.two_factor_enabled === false, JSON.stringify(disOk.json));
+    const s1c2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    check('sign-in is back to normal after disabling 2FA', s1c2.status === 200 && !!s1c2.json?.token && !s1c2.json?.needs2fa);
+    const sLayla2fa = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', provider: 'google' });
+    check('accounts without 2FA sign in unchanged (no needs2fa)', sLayla2fa.status === 200 && !!sLayla2fa.json?.token && !sLayla2fa.json?.needs2fa);
+
+    // --- portfolio (CV) ---
+    const pfEmpty = await api('GET', '/api/profile/layla_dev/portfolio');
+    check('public portfolio read starts empty', pfEmpty.status === 200 && Array.isArray(pfEmpty.json?.skills) && pfEmpty.json.skills.length === 0 && Array.isArray(pfEmpty.json?.experience) && Array.isArray(pfEmpty.json?.projects), JSON.stringify(pfEmpty.json));
+    const pfMissing = await api('GET', '/api/profile/no_such_user/portfolio');
+    check('portfolio of a missing user (404)', pfMissing.status === 404);
+    const skBad = await api('POST', '/api/profile/skills', laylaToken, { skill: '' });
+    check('empty skill rejected (400)', skBad.status === 400);
+    const skLong = await api('POST', '/api/profile/skills', laylaToken, { skill: 'x'.repeat(51) });
+    check('skill over 50 chars rejected (400)', skLong.status === 400);
+    const sk1 = await api('POST', '/api/profile/skills', laylaToken, { skill: 'JavaScript' });
+    check('skill added', sk1.status === 201 && sk1.json?.skill?.skill === 'JavaScript', JSON.stringify(sk1.json));
+    const skDup = await api('POST', '/api/profile/skills', laylaToken, { skill: 'javascript' });
+    check('duplicate skill rejected case-insensitively (400)', skDup.status === 400);
+    const sk2 = await api('POST', '/api/profile/skills', laylaToken, { skill: 'Python' });
+    check('second skill added', sk2.status === 201);
+    const skDelOther = await api('DELETE', `/api/profile/skills/${sk1.json.skill.id}`, adminToken);
+    check('cannot delete someone else\'s skill (404)', skDelOther.status === 404);
+    const skDel = await api('DELETE', `/api/profile/skills/${sk1.json.skill.id}`, laylaToken);
+    check('owner deletes a skill', skDel.status === 200);
+    const skDelGone = await api('DELETE', `/api/profile/skills/${sk1.json.skill.id}`, laylaToken);
+    check('deleting a missing skill (404)', skDelGone.status === 404);
+    for (let i = 0; i < 19; i++) await api('POST', '/api/profile/skills', laylaToken, { skill: `Skill${i}` });
+    const skCap = await api('POST', '/api/profile/skills', laylaToken, { skill: 'OneTooMany' });
+    check('21st skill rejected (max 20)', skCap.status === 400);
+    const exBad = await api('POST', '/api/profile/experience', laylaToken, { title: 'Dev', company: 'Acme', start_date: 'not-a-date' });
+    check('experience with a bad start date rejected (400)', exBad.status === 400);
+    const exBad2 = await api('POST', '/api/profile/experience', laylaToken, { title: 'Dev', company: 'Acme', start_date: '2024-01-01', end_date: '2023-01-01' });
+    check('experience with end before start rejected (400)', exBad2.status === 400);
+    const exLong = await api('POST', '/api/profile/experience', laylaToken, { title: 'Dev', company: 'Acme', start_date: '2024-01-01', description: 'x'.repeat(501) });
+    check('experience description over 500 rejected (400)', exLong.status === 400);
+    const ex1 = await api('POST', '/api/profile/experience', laylaToken, { title: 'Frontend Developer', company: 'Acme', start_date: '2022-03-01', end_date: null, description: 'Building UIs' });
+    check('experience added (present role, no end date)', ex1.status === 201 && ex1.json?.experience?.end_date === null, JSON.stringify(ex1.json));
+    const exDelOther = await api('DELETE', `/api/profile/experience/${ex1.json.experience.id}`, adminToken);
+    check('cannot delete someone else\'s experience (404)', exDelOther.status === 404);
+    const exDel = await api('DELETE', `/api/profile/experience/${ex1.json.experience.id}`, laylaToken);
+    check('owner deletes experience', exDel.status === 200);
+    const prBad = await api('POST', '/api/profile/projects', laylaToken, { title: 'My App', url: 'ftp://example.com/x' });
+    check('project with a non-http(s) URL rejected (400)', prBad.status === 400);
+    const prBad2 = await api('POST', '/api/profile/projects', laylaToken, { title: 'x'.repeat(101) });
+    check('project title over 100 rejected (400)', prBad2.status === 400);
+    const pr1 = await api('POST', '/api/profile/projects', laylaToken, { title: 'Mirsal', description: 'Fast image sharing', url: 'https://mirsal-umber.vercel.app/' });
+    check('project added', pr1.status === 201 && pr1.json?.project?.url === 'https://mirsal-umber.vercel.app/', JSON.stringify(pr1.json));
+    const prDelOther = await api('DELETE', `/api/profile/projects/${pr1.json.project.id}`, adminToken);
+    check('cannot delete someone else\'s project (404)', prDelOther.status === 404);
+    const prDel = await api('DELETE', `/api/profile/projects/${pr1.json.project.id}`, laylaToken);
+    check('owner deletes a project', prDel.status === 200);
+    const pfAfter = await api('GET', '/api/profile/layla_dev/portfolio', adminToken);
+    check('portfolio read shows the skills (20, capped)', pfAfter.status === 200 && pfAfter.json?.skills?.length === 20 && pfAfter.json?.skills?.some((s) => s.skill === 'Python'), JSON.stringify(pfAfter.json?.skills?.length));
 
     // --- features batch: direct messages ---
     const convBad = await api('POST', '/api/conversations', laylaToken, { userId: 999999 });
@@ -713,6 +841,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
+    check('index.html references the new asset versions (?v=5)', home.text.includes('/style.css?v=5') && home.text.includes('/app.js?v=5'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {
@@ -770,6 +899,23 @@ async function main() {
     const gToken2 = fragToken(cb2.headers.get('location'));
     const gSess2 = await api('GET', '/api/session', gToken2);
     check('second Google login signs into the SAME account (no duplicate)', gSess2.json?.user?.id === gUserId, JSON.stringify(gSess2.json));
+
+    // 2FA on a Google account: enable it, then the callback must redirect
+    // to #/2fa= instead of issuing a session.
+    const gOnb = await api('POST', '/api/onboarding/complete', gToken2, { birthDate: '1996-05-05', gender: 'female', name: 'Google User', handle: 'guser_dev' });
+    check('google user completes onboarding (2FA setup)', gOnb.status === 200 && gOnb.json?.user?.onboarded === true, JSON.stringify(gOnb.json));
+    const gSetup = await api('POST', '/api/auth/2fa/setup', gToken2, {});
+    check('2FA setup works for a Google account', gSetup.status === 200 && !!gSetup.json?.secret);
+    const gEnable = await api('POST', '/api/auth/2fa/enable', gToken2, { code: totpCode(gSetup.json.secret) });
+    check('2FA enabled on the Google account', gEnable.status === 200 && gEnable.json?.enabled === true);
+    const gStart5 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
+    const state5 = locState(gStart5.headers.get('location'));
+    const cb2fa = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-2fa&state=${state5}`, { redirect: 'manual' });
+    const loc2fa = cb2fa.headers.get('location') || '';
+    check('Google callback for a 2FA account redirects to #/2fa= (no token)', cb2fa.status === 302 && loc2fa.startsWith('/#2fa=') && !loc2fa.includes('google='), `${cb2fa.status} ${loc2fa}`);
+    const ch2fa = decodeURIComponent((loc2fa.match(/2fa=([^&]+)/) || [])[1] || '');
+    const v2fa = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch2fa, code: totpCode(gSetup.json.secret) });
+    check('the #/2fa= challenge verifies into a session', v2fa.status === 200 && !!v2fa.json?.token && v2fa.json?.user?.email === 'guser@gmail.com', JSON.stringify(v2fa.json));
 
     // tokeninfo rejections
     const gStart3 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });

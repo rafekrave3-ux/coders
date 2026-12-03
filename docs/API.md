@@ -25,6 +25,33 @@ unset), the start route redirects back to `/#google-error=not-configured`
 and the sign-in screen shows a friendly message; the email form still works.
 See "Google OAuth 2.0" below for the setup and security rules.
 
+**Two-factor authentication (TOTP, strictly optional):** off by default
+and never forced. `POST /api/auth/2fa/setup` (authed) generates a fresh
+secret and returns `{ secret, otpauth_url }` (no QR service — the secret
+is shown as copyable text plus an `otpauth://` link that opens the
+authenticator app). `POST /api/auth/2fa/enable { code }` verifies a
+6-digit code and returns the 10 single-use backup codes (shown once;
+only SHA-256 hashes are stored). `POST /api/auth/2fa/disable
+{ password }` turns it off (a Google account with no password proves
+ownership with a current TOTP code instead). When a 2FA-enabled account
+signs in, `POST /api/auth/signin` returns `{ needs2fa: true, challenge }`
+instead of a token, and the Google callback redirects to
+`/#2fa=<challenge>`; `POST /api/auth/2fa/verify { challenge, code }`
+exchanges the challenge for a normal session token. The challenge is a
+10-minute HMAC token (`2fa.<userId>.<exp>.<sig>`) that can never be used
+as a session token; 5 failed verify attempts kill it (in-memory guard).
+The TOTP secret is stripped from every user object the API returns.
+
+**Portfolio (CV):** `GET /api/profile/:handle/portfolio` returns
+`{ skills, experience, projects }` (public). Writes are owner-only:
+`POST /api/profile/skills { skill }` (1–50 chars, max 20 per user),
+`DELETE /api/profile/skills/:id`, `POST /api/profile/experience
+{ title, company, start_date, end_date?, description? }` (title/company
+1–100, description ≤500, end ≥ start), `DELETE
+/api/profile/experience/:id`, `POST /api/profile/projects
+{ title, description?, url? }` (url must be http(s)),
+`DELETE /api/profile/projects/:id`.
+
 **Password on sign-in:** the sign-in form sends `password` when typed.
 An account that set a password during onboarding (email signups) is
 rejected with `401` without it; a Google account (no password) signs in

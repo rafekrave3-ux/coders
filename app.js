@@ -13,7 +13,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDb, publicUser, privateUser, userRole, ROLES } from './lib/db.js';
-import { hashPassword, checkPassword, issueToken, verifyToken, getSecret } from './lib/auth.js';
+import { hashPassword, checkPassword, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge } from './lib/auth.js';
+import { generateTotpSecret, verifyTotp, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
 import { seedIfEmpty } from './lib/seed.js';
 import {
   getGoogleConfig, getRedirectUri, createState, verifyState,
@@ -341,6 +342,7 @@ async function createNewUser({ name, email, authProvider }) {
     bio: '', location: '', website: '', avatar: null, cover: null,
     verified: false, is_admin: isAdmin, role: isAdmin ? 'admin' : 'user',
     suspended: false, onboarded: false, discoverable_by_email: true,
+    two_factor_secret: null, two_factor_enabled: false,
   });
 }
 
@@ -364,6 +366,13 @@ app.post('/api/auth/signin', async (req, res) => {
     } else {
       user = await createNewUser({ name: String(name).trim(), email: cleanEmail, authProvider: cleanProvider });
     }
+    // 2FA (opt-in only): a 2FA-enabled account gets a short-lived
+    // challenge instead of a session token — the client shows the code
+    // screen and exchanges it at /api/auth/2fa/verify. Accounts without
+    // 2FA sign in exactly as before.
+    if (user.two_factor_enabled) {
+      return res.json({ needs2fa: true, challenge: issue2faChallenge(user.id, SECRET) });
+    }
     const token = issueToken(user.id, SECRET);
     res.json({ token, user: privateUser(user), onboarded: !!user.onboarded });
   } catch (e) { console.error(e); bad(res, 500, 'sign in failed'); }
@@ -371,6 +380,105 @@ app.post('/api/auth/signin', async (req, res) => {
 
 app.post('/api/auth/signout', (req, res) => res.json({ ok: true }));
 // (Tokens are stateless — the client drops its copy. Kept for API parity.)
+
+// ---- two-factor authentication (TOTP, strictly optional) ----
+// 2FA is opt-in only: accounts without it sign in exactly as before.
+// When a 2FA-enabled account signs in with the right password, the
+// server returns { needs2fa: true, challenge } instead of a session
+// token; the challenge is exchanged for a token by /api/auth/2fa/verify.
+// Brute-force guard: 5 failed verify attempts per challenge, then the
+// challenge is dead (the user signs in again for a fresh one). The
+// counter lives in memory — on Vercel serverless each function instance
+// tracks its own attempts, so this is a best-effort guard, not a global
+// lockout; the challenge itself still expires after 10 minutes.
+const twoFaAttempts = new Map(); // challenge -> { count, exp }
+const TWO_FA_MAX_ATTEMPTS = 5;
+function twoFaAttemptsLeft(challenge) {
+  const entry = twoFaAttempts.get(challenge);
+  if (!entry) return TWO_FA_MAX_ATTEMPTS;
+  if (entry.exp * 1000 < Date.now()) { twoFaAttempts.delete(challenge); return TWO_FA_MAX_ATTEMPTS; }
+  return Math.max(0, TWO_FA_MAX_ATTEMPTS - entry.count);
+}
+function twoFaRecordFailure(challenge, exp) {
+  const entry = twoFaAttempts.get(challenge) || { count: 0, exp };
+  entry.count += 1;
+  twoFaAttempts.set(challenge, entry);
+}
+
+// Setup: generates a fresh secret and stores it (still disabled until
+// the user proves they have it by entering a code in /enable). No QR
+// image service is used — the secret would leak to a third party — the
+// client shows the secret as copyable text plus an otpauth:// link that
+// opens the authenticator app on the phone.
+app.post('/api/auth/2fa/setup', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    if (req.user.two_factor_enabled) return bad(res, 400, 'two-factor authentication is already enabled');
+    const secret = generateTotpSecret();
+    await db.updateUser(req.user.id, { two_factor_secret: secret, two_factor_enabled: false });
+    await db.replaceBackupCodes(req.user.id, []);
+    const otpauth = `otpauth://totp/Coders:${encodeURIComponent(req.user.email)}?secret=${secret}&issuer=Coders&algorithm=SHA1&digits=6&period=30`;
+    res.json({ secret, otpauth_url: otpauth });
+  } catch (e) { console.error(e); bad(res, 500, 'two-factor setup failed'); }
+});
+
+// Enable: proves the user set up the authenticator, then issues the 10
+// backup codes (shown once — the plaintext is never stored or returned
+// again).
+app.post('/api/auth/2fa/enable', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { code } = req.body || {};
+    if (req.user.two_factor_enabled) return bad(res, 400, 'two-factor authentication is already enabled');
+    if (!req.user.two_factor_secret) return bad(res, 400, 'run setup first');
+    if (!verifyTotp(req.user.two_factor_secret, code)) return bad(res, 400, 'invalid code');
+    const { codes, hashes } = generateBackupCodes(10);
+    await db.replaceBackupCodes(req.user.id, hashes);
+    const user = await db.updateUser(req.user.id, { two_factor_enabled: true });
+    res.json({ enabled: true, backup_codes: codes, user: privateUser(user) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not enable two-factor authentication'); }
+});
+
+// Disable: password when the account has one (email signups); a Google
+// account without a password proves ownership with a current TOTP code
+// instead — otherwise it could never turn 2FA off again.
+app.post('/api/auth/2fa/disable', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { password, code } = req.body || {};
+    if (!req.user.two_factor_enabled) return bad(res, 400, 'two-factor authentication is not enabled');
+    if (req.user.password_hash) {
+      if (!password || !checkPassword(String(password), req.user.password_hash)) return bad(res, 401, 'wrong password');
+    } else if (!verifyTotp(req.user.two_factor_secret, code)) {
+      return bad(res, 400, 'a valid authenticator code is required');
+    }
+    await db.replaceBackupCodes(req.user.id, []);
+    const user = await db.updateUser(req.user.id, { two_factor_secret: null, two_factor_enabled: false });
+    res.json({ enabled: false, user: privateUser(user) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not disable two-factor authentication'); }
+});
+
+// Verify: exchanges a challenge for a session token. Accepts a 6-digit
+// TOTP code, or a single-use backup code (XXXX-XXXX, case-insensitive).
+app.post('/api/auth/2fa/verify', async (req, res) => {
+  try {
+    const { challenge, code } = req.body || {};
+    const userId = verify2faChallenge(challenge, SECRET);
+    if (!userId) return bad(res, 400, 'invalid or expired challenge');
+    const exp = Number(String(challenge).split('.')[2]);
+    if (twoFaAttemptsLeft(challenge) <= 0) return bad(res, 400, 'too many attempts, sign in again');
+    const user = await db.getUserById(userId);
+    if (!user || !user.two_factor_enabled || !user.two_factor_secret) return bad(res, 400, 'invalid or expired challenge');
+    const clean = normalizeBackupCode(code);
+    let ok = false;
+    if (/^\d{6}$/.test(clean)) ok = verifyTotp(user.two_factor_secret, clean);
+    else if (/^[A-Z0-9]{8}$/.test(clean)) ok = await db.useBackupCode(user.id, hashBackupCode(clean));
+    if (!ok) {
+      twoFaRecordFailure(challenge, exp);
+      return bad(res, 400, 'invalid code');
+    }
+    twoFaAttempts.delete(challenge);
+    const token = issueToken(user.id, SECRET);
+    res.json({ token, user: privateUser(user), onboarded: !!user.onboarded });
+  } catch (e) { console.error(e); bad(res, 500, 'two-factor verification failed'); }
+});
 
 // ---- Google OAuth 2.0 (real authorization code flow) ----
 // GET /api/auth/google starts the flow (302 to accounts.google.com);
@@ -420,6 +528,13 @@ app.get('/api/auth/google/callback', async (req, res) => {
     } else {
       const displayName = profile.name || profile.email.split('@')[0];
       user = await createNewUser({ name: displayName, email: profile.email, authProvider: 'google' });
+    }
+    // 2FA (opt-in only): a 2FA-enabled account gets a challenge in the
+    // fragment instead of a session token — the client shows the same
+    // code screen as the email flow (#/2fa=<challenge>).
+    if (user.two_factor_enabled) {
+      const challenge = issue2faChallenge(user.id, SECRET);
+      return res.redirect(`/#2fa=${encodeURIComponent(challenge)}`);
     }
     const token = issueToken(user.id, SECRET);
     // Token goes in the URL fragment (#...), never in the query string, so
@@ -873,6 +988,76 @@ app.post('/api/profile/links', requireAuth, requireOnboarded, async (req, res) =
   }
   await db.replaceLinks(req.user.id, links);
   res.json({ links: await db.listLinks(req.user.id) });
+});
+
+// ---- portfolio (CV): skills / experience / projects ----
+// Public read by handle; writes are owner-only (the delete methods are
+// scoped to req.user.id, so deleting someone else's row is a 404).
+// The profile page loads this separately from GET /api/profile/:handle
+// (one parallel fetch) so the profile response stays unchanged.
+function validHttpUrl(u) {
+  return /^https?:\/\/\S{1,300}$/.test(String(u || ''));
+}
+app.get('/api/profile/:handle/portfolio', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const user = await db.getUserByHandle(req.params.handle);
+  if (!user || user.suspended) return bad(res, 404, 'user not found');
+  res.json(await db.getPortfolio(user.id));
+});
+app.post('/api/profile/skills', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const skill = String(req.body?.skill || '').trim();
+    if (!skill || skill.length > 50) return bad(res, 400, 'skill is required (1-50 characters)');
+    if ((await db.countSkills(req.user.id)) >= 20) return bad(res, 400, 'at most 20 skills');
+    const row = await db.addSkill(req.user.id, skill);
+    if (!row) return bad(res, 400, 'skill already added');
+    res.status(201).json({ skill: row });
+  } catch (e) { console.error(e); bad(res, 500, 'could not add skill'); }
+});
+app.delete('/api/profile/skills/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const ok = await db.deleteSkill(req.user.id, req.params.id);
+  if (!ok) return bad(res, 404, 'skill not found');
+  res.json({ ok: true });
+});
+app.post('/api/profile/experience', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { title, company, start_date, end_date = null, description = '' } = req.body || {};
+    if (!title || String(title).trim().length < 1 || String(title).length > 100) return bad(res, 400, 'title is required (1-100 characters)');
+    if (!company || String(company).trim().length < 1 || String(company).length > 100) return bad(res, 400, 'company is required (1-100 characters)');
+    if (!start_date || Number.isNaN(Date.parse(start_date))) return bad(res, 400, 'a valid start date is required');
+    if (end_date && Number.isNaN(Date.parse(end_date))) return bad(res, 400, 'end date is invalid');
+    if (end_date && new Date(end_date) < new Date(start_date)) return bad(res, 400, 'end date cannot be before the start date');
+    if (String(description).length > 500) return bad(res, 400, 'description is limited to 500 characters');
+    const row = await db.addExperience(req.user.id, {
+      title: String(title).trim(), company: String(company).trim(),
+      start_date: String(start_date).slice(0, 10),
+      end_date: end_date ? String(end_date).slice(0, 10) : null,
+      description: String(description).trim(),
+    });
+    res.status(201).json({ experience: row });
+  } catch (e) { console.error(e); bad(res, 500, 'could not add experience'); }
+});
+app.delete('/api/profile/experience/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const ok = await db.deleteExperience(req.user.id, req.params.id);
+  if (!ok) return bad(res, 404, 'experience not found');
+  res.json({ ok: true });
+});
+app.post('/api/profile/projects', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { title, description = '', url = null } = req.body || {};
+    if (!title || String(title).trim().length < 1 || String(title).length > 100) return bad(res, 400, 'title is required (1-100 characters)');
+    if (String(description).length > 500) return bad(res, 400, 'description is limited to 500 characters');
+    if (url && !validHttpUrl(url)) return bad(res, 400, 'url must be a valid http(s) URL');
+    const row = await db.addProject(req.user.id, {
+      title: String(title).trim(), description: String(description).trim(),
+      url: url ? String(url).trim() : null,
+    });
+    res.status(201).json({ project: row });
+  } catch (e) { console.error(e); bad(res, 500, 'could not add project'); }
+});
+app.delete('/api/profile/projects/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const ok = await db.deleteProject(req.user.id, req.params.id);
+  if (!ok) return bad(res, 404, 'project not found');
+  res.json({ ok: true });
 });
 
 // ---- people / suggestions / follow ----

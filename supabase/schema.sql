@@ -28,6 +28,8 @@ create table if not exists users (
   suspended boolean not null default false,
   onboarded boolean not null default false,
   discoverable_by_email boolean not null default true,
+  two_factor_secret text,
+  two_factor_enabled boolean not null default false,
   created_at timestamptz not null default now()
 );
 
@@ -269,3 +271,46 @@ create table if not exists profile_views (
   created_at timestamptz not null default now()
 );
 create index if not exists profile_views_profile_user_id_idx on profile_views (profile_user_id, created_at desc);
+
+-- 2FA + portfolio (2026-12-04): TOTP secrets, single-use backup codes
+-- (SHA-256 hashes only), and the CV tables. See
+-- supabase/migration-2026-12-04-2fa-portfolio.sql.
+create table if not exists user_backup_codes (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  code_hash text not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists user_backup_codes_user_id_idx on user_backup_codes (user_id);
+
+create table if not exists user_skills (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  skill text not null,
+  created_at timestamptz not null default now(),
+  unique (user_id, skill)
+);
+create index if not exists user_skills_user_id_idx on user_skills (user_id);
+
+create table if not exists user_experience (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  title text not null,
+  company text not null,
+  start_date date not null,
+  end_date date,
+  description text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists user_experience_user_id_idx on user_experience (user_id);
+
+create table if not exists user_projects (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  title text not null,
+  description text not null default '',
+  url text,
+  created_at timestamptz not null default now()
+);
+create index if not exists user_projects_user_id_idx on user_projects (user_id);

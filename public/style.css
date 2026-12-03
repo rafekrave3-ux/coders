@@ -227,6 +227,22 @@ img{max-width:100%}
 .cover-menu button{display:block;width:100%;text-align:start;background:none;border:0;color:var(--text);padding:12px 14px;font-size:14px;cursor:pointer}
 .cover-menu button:hover{background:var(--surface3)}
 .cover-menu button.danger{color:var(--red)}
+/* Portfolio (CV) sections on the profile + the Settings editor. */
+.pf-section{margin-top:18px;border-top:1px solid var(--border);padding-top:14px}
+.pf-section-head{display:flex;justify-content:space-between;align-items:center}
+.pf-section-head h3{margin:0;font-size:16px}
+.skill-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.skill-chip{border:1px solid var(--border2);border-radius:999px;padding:6px 12px;font-size:14px;display:inline-flex;align-items:center;gap:6px}
+.skill-chip button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:14px;padding:0}
+.exp-item{margin-top:10px}
+.exp-title{font-weight:700}
+.proj-card{margin-top:10px;border:1px solid var(--border);border-radius:12px;padding:10px 12px}
+.proj-title{font-weight:700}
+/* 2FA setup: secret + backup codes (shown once). */
+.tfa-secret{display:flex;gap:8px}
+.tfa-secret input{flex:1;direction:ltr;text-align:center;font-size:15px;letter-spacing:2px}
+.tfa-codes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.tfa-codes code{background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:8px;text-align:center;direction:ltr;font-size:15px}
 .profile-head{padding:0 16px 16px}
 .profile-head .av-row{display:flex;justify-content:space-between;align-items:flex-end;margin-top:-20px;position:relative;z-index:1}
 .profile-head .avatar-lg{border:4px solid var(--bg)}
