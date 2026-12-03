@@ -312,6 +312,36 @@ async function main() {
     check('admin can remove admin role', rmAdmin.status === 200 && rmAdmin.json?.user?.is_admin === false);
     const laylaNoMore = await api('GET', '/api/admin/overview', laylaToken);
     check('removed admin loses overview access (403)', laylaNoMore.status === 403);
+    // --- admin upgrade: roles, analytics, audit log ---
+    const badRole = await api('POST', `/api/admin/users/${s2.json.user.id}/role`, adminToken, { role: 'superuser' });
+    check('invalid role rejected (400)', badRole.status === 400);
+    const selfRole = await api('POST', `/api/admin/users/${s1.json.user.id}/role`, adminToken, { role: 'moderator' });
+    check('admin cannot change own role (400)', selfRole.status === 400);
+    const mkMod = await api('POST', `/api/admin/users/${s2.json.user.id}/role`, adminToken, { role: 'moderator' });
+    check('admin can make a moderator', mkMod.status === 200 && mkMod.json?.user?.role === 'moderator' && mkMod.json?.user?.is_admin === false, JSON.stringify(mkMod.json));
+    const modOv = await api('GET', '/api/admin/overview', laylaToken);
+    check('moderator can open overview', modOv.status === 200);
+    const modRep = await api('GET', '/api/admin/reports', laylaToken);
+    check('moderator can list reports', modRep.status === 200);
+    const modPosts = await api('GET', '/api/admin/posts', laylaToken);
+    check('moderator can list posts', modPosts.status === 200);
+    const modUsers = await api('GET', '/api/admin/users', laylaToken);
+    check('moderator cannot list users (403)', modUsers.status === 403);
+    const modVerif = await api('GET', '/api/admin/verifications', laylaToken);
+    check('moderator cannot list verifications (403)', modVerif.status === 403);
+    const modAn = await api('GET', '/api/admin/analytics', laylaToken);
+    check('moderator cannot open analytics (403)', modAn.status === 403);
+    const modAudit = await api('GET', '/api/admin/audit-log', laylaToken);
+    check('moderator cannot open audit log (403)', modAudit.status === 403);
+    const analytics = await api('GET', '/api/admin/analytics?days=30', adminToken);
+    check('analytics returns 30 days + totals', analytics.status === 200 && analytics.json?.days?.length === 30 && typeof analytics.json?.totals?.users === 'number', JSON.stringify(analytics.json?.totals));
+    check('analytics today counts the test users', analytics.json?.days?.some((d) => d.users >= 2));
+    const auditLog = await api('GET', '/api/admin/audit-log', adminToken);
+    check('audit log records the role change', auditLog.status === 200 && auditLog.json?.entries?.some((e) => e.action === 'role_change' && e.target_id === s2.json.user.id), JSON.stringify(auditLog.json?.entries?.slice(0, 3)));
+    const rmMod = await api('POST', `/api/admin/users/${s2.json.user.id}/role`, adminToken, { role: 'user' });
+    check('admin can demote a moderator to user', rmMod.status === 200 && rmMod.json?.user?.role === 'user');
+    const laylaNoMod = await api('GET', '/api/admin/overview', laylaToken);
+    check('demoted moderator loses overview access (403)', laylaNoMod.status === 403);
     // main site serves zero admin UI
     const appJs = await api('GET', '/app.js', null);
     check('main site JS has no admin API calls', appJs.status === 200 && !appJs.text.includes('/api/admin'));

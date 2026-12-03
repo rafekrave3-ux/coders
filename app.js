@@ -12,7 +12,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb, publicUser, privateUser } from './lib/db.js';
+import { createDb, publicUser, privateUser, userRole, ROLES } from './lib/db.js';
 import { hashPassword, checkPassword, issueToken, verifyToken, getSecret } from './lib/auth.js';
 import { seedIfEmpty } from './lib/seed.js';
 import {
@@ -86,6 +86,21 @@ async function requireAuth(req, res, next) {
 function requireAdmin(req, res, next) {
   if (!req.user.is_admin) return bad(res, 403, 'admin only');
   next();
+}
+// Moderators may do content moderation (reports, posts, overview stats)
+// but not user management, verifications, analytics or the audit log.
+function requireModerator(req, res, next) {
+  if (userRole(req.user) === 'user') return bad(res, 403, 'admin or moderator only');
+  next();
+}
+// Admin audit log: fire-and-forget — a logging failure must never break
+// the admin action itself.
+function audit(req, action, targetType, targetId, details) {
+  db.logAdminAction({
+    admin_id: req.user.id, action, target_type: targetType || null,
+    target_id: targetId == null ? null : targetId,
+    details: details ? JSON.stringify(details) : null,
+  }).catch((e) => console.error('[audit]', e.message));
 }
 const optionalAuth = async (req, res, next) => {
   const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
@@ -260,11 +275,12 @@ async function createNewUser({ name, email, authProvider }) {
   const all = await db.listUsers({ limit: 1000 });
   const anyAdmin = all.users.some((u) => u.is_admin);
   const isFirstHuman = stats.users === 0 || !anyAdmin;
+  const isAdmin = email === ADMIN_EMAIL || isFirstHuman;
   return db.createUser({
     name: String(name).trim(), handle, email,
     auth_provider: authProvider, password_hash: null,
     bio: '', location: '', website: '', avatar: null, cover: null,
-    verified: false, is_admin: email === ADMIN_EMAIL || isFirstHuman,
+    verified: false, is_admin: isAdmin, role: isAdmin ? 'admin' : 'user',
     suspended: false, onboarded: false, discoverable_by_email: true,
   });
 }
@@ -285,7 +301,7 @@ app.post('/api/auth/signin', async (req, res) => {
         }
       }
       if (String(name).trim() !== user.name) user = await db.updateUser(user.id, { name: String(name).trim() });
-      if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true });
+      if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true, role: 'admin' });
     } else {
       user = await createNewUser({ name: String(name).trim(), email: cleanEmail, authProvider: cleanProvider });
     }
@@ -338,7 +354,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
     let user = await db.getUserByEmail(profile.email);
     if (user) {
       if (user.suspended) return bad(res, 403, 'this account is suspended');
-      if (profile.email === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true });
+      if (profile.email === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true, role: 'admin' });
       // NOTE: auth_provider and password_hash are deliberately NOT touched —
       // an email-registered account keeps its password and can still sign in
       // with it; a Google-registered account stays password-less.
@@ -477,8 +493,10 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
 app.delete('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
-  if (post.user_id !== req.user.id && !req.user.is_admin) return bad(res, 403, 'not allowed');
+  // Owners delete their own posts; admins and moderators delete anyone's.
+  if (post.user_id !== req.user.id && userRole(req.user) === 'user') return bad(res, 403, 'not allowed');
   await db.deletePost(post.id);
+  if (post.user_id !== req.user.id) audit(req, 'post_delete', 'post', post.id, { author_id: post.user_id });
   res.json({ ok: true });
 });
 
@@ -762,8 +780,24 @@ app.post('/api/verification/request', requireAuth, requireOnboarded, async (req,
 });
 
 // ---- admin ----
-app.get('/api/admin/overview', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+app.get('/api/admin/overview', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
   res.json({ stats: await db.stats() });
+});
+
+// Analytics: per-day new users / posts / reactions / comments (admin only).
+app.get('/api/admin/analytics', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const days = Math.min(Math.max(Number(req.query.days) || 30, 7), 90);
+  res.json(await db.analytics(days));
+});
+
+// Audit log: every admin action, newest first (admin only).
+app.get('/api/admin/audit-log', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const entries = await db.listAuditLog({ limit, offset });
+  const admins = await db.getUsersByIds([...new Set(entries.map((e) => e.admin_id).filter(Boolean))]);
+  const map = new Map(admins.map((u) => [u.id, publicUser(u)]));
+  res.json({ entries: entries.map((e) => ({ ...e, admin: map.get(e.admin_id) || null })) });
 });
 
 app.get('/api/admin/users', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
@@ -778,14 +812,14 @@ app.get('/api/admin/users', requireAuth, requireOnboarded, requireAdmin, async (
   res.json({ users: enriched, total });
 });
 
-app.get('/api/admin/posts', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+app.get('/api/admin/posts', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const posts = await db.listAdminPosts({ limit, offset });
   res.json({ posts: await enrichPosts(posts, req.user) });
 });
 
-app.get('/api/admin/reports', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+app.get('/api/admin/reports', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
   const reports = await db.listReports({ status: req.query.status || null });
   const userIds = [...new Set(reports.flatMap((r) => [r.reporter_id, r.reported_user_id]).filter(Boolean))];
   const postIds = [...new Set(reports.map((r) => r.post_id).filter(Boolean))];
@@ -796,11 +830,12 @@ app.get('/api/admin/reports', requireAuth, requireOnboarded, requireAdmin, async
   res.json({ reports: reports.map((r) => ({ ...r, reporter: userMap.get(r.reporter_id) || null, reportedUser: userMap.get(r.reported_user_id) || null, post: postMap.get(r.post_id) || null })) });
 });
 
-app.post('/api/admin/reports/:id/resolve', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+app.post('/api/admin/reports/:id/resolve', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
   const { action } = req.body || {};
   if (!['dismiss', 'delete_post'].includes(action)) return bad(res, 400, 'action must be dismiss or delete_post');
   const report = await db.resolveReport(req.params.id, action);
   if (!report) return bad(res, 404, 'report not found');
+  audit(req, action === 'delete_post' ? 'report_delete_post' : 'report_dismiss', 'report', report.id, { post_id: report.post_id });
   res.json({ report });
 });
 
@@ -809,6 +844,7 @@ app.post('/api/admin/users/:id/suspend', requireAuth, requireOnboarded, requireA
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot suspend yourself');
   const user = await db.setSuspended(target.id, !!req.body?.suspended);
+  audit(req, user.suspended ? 'suspend' : 'unsuspend', 'user', user.id);
   res.json({ user: publicUser(user) });
 });
 
@@ -816,6 +852,7 @@ app.post('/api/admin/users/:id/verify', requireAuth, requireOnboarded, requireAd
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   const user = await db.setVerified(target.id, !!req.body?.verified);
+  audit(req, user.verified ? 'verify' : 'unverify', 'user', user.id);
   res.json({ user: publicUser(user) });
 });
 
@@ -823,7 +860,24 @@ app.post('/api/admin/users/:id/admin', requireAuth, requireOnboarded, requireAdm
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot change your own admin role');
-  const user = await db.setAdmin(target.id, !!req.body?.is_admin);
+  // Legacy endpoint (kept for compatibility): maps onto roles so the old
+  // flag and the role never drift apart.
+  const user = await db.setRole(target.id, req.body?.is_admin ? 'admin' : 'user');
+  audit(req, 'role_change', 'user', user.id, { role: userRole(user), via: 'admin_flag' });
+  res.json({ user: publicUser(user) });
+});
+
+// Roles: set a user's role (admin / moderator / user). Admins only, and
+// never your own role. 'admin' sets is_admin too (the old flag stays in
+// sync); 'moderator'/'user' clear it.
+app.post('/api/admin/users/:id/role', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  if (target.id === req.user.id) return bad(res, 400, 'you cannot change your own role');
+  const role = String(req.body?.role || '');
+  if (!ROLES.includes(role)) return bad(res, 400, 'role must be admin, moderator or user');
+  const user = await db.setRole(target.id, role);
+  audit(req, 'role_change', 'user', user.id, { role, from: userRole(target) });
   res.json({ user: publicUser(user) });
 });
 
@@ -841,6 +895,7 @@ app.post('/api/admin/users/:id/reset-password', requireAuth, requireOnboarded, r
   const { password } = req.body || {};
   if (!password || String(password).length < 8) return bad(res, 400, 'password is required (at least 8 characters)');
   const user = await db.updateUser(target.id, { password_hash: hashPassword(String(password)) });
+  audit(req, 'password_reset', 'user', user.id);
   res.json({ user: publicUser(user) });
 });
 
@@ -856,6 +911,7 @@ app.post('/api/admin/verifications/:id/decide', requireAuth, requireOnboarded, r
   if (!['approve', 'reject'].includes(decision)) return bad(res, 400, 'decision must be approve or reject');
   const request = await db.decideVerification(req.params.id, decision);
   if (!request) return bad(res, 404, 'request not found');
+  audit(req, decision === 'approve' ? 'verification_approve' : 'verification_reject', 'verification', request.id, { user_id: request.user_id });
   res.json({ request });
 });
 

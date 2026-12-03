@@ -151,3 +151,22 @@ create table if not exists preferences (
   lang text not null default 'ar' check (lang in ('ar', 'en')),
   theme text not null default 'dark' check (theme in ('dark', 'light'))
 );
+
+-- Admin upgrade (2026-12-03): roles + audit log.
+-- Roles: 'admin' (everything), 'moderator' (content moderation: reports,
+-- posts, overview stats), 'user' (no panel access). is_admin stays the
+-- source of truth for admins; role is kept in sync by the API.
+alter table users add column if not exists role text not null default 'user'
+  check (role in ('admin', 'moderator', 'user'));
+update users set role = 'admin' where is_admin = true;
+
+create table if not exists admin_audit_log (
+  id bigint generated always as identity primary key,
+  admin_id bigint references users(id) on delete set null,
+  action text not null,
+  target_type text,
+  target_id bigint,
+  details text,
+  created_at timestamptz not null default now()
+);
+create index if not exists admin_audit_log_created_at_idx on admin_audit_log (created_at desc);
