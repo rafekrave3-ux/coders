@@ -196,6 +196,23 @@ async function main() {
     });
     const cBlocked = await api('POST', `/api/posts/${pLocked.json.post.id}/comments`, laylaToken, { content: 'hello?' });
     check('reply policy enforced server-side (403)', cBlocked.status === 403, JSON.stringify(cBlocked.json));
+
+    // --- reply policy: 'following' — stored, canReply=false, comment refused ---
+    const pFollow = await api('POST', '/api/posts', adminToken, {
+      type: 'text', content: 'followers only', replyPolicy: 'following',
+    });
+    check('reply policy stored on the post', pFollow.status === 201 && pFollow.json?.post?.reply_policy === 'following', JSON.stringify(pFollow.json));
+    const gFollow = await api('GET', `/api/posts/${pFollow.json.post.id}`, laylaToken);
+    check('non-follower sees canReply=false', gFollow.json?.post?.canReply === false, JSON.stringify(gFollow.json));
+    const cFollow = await api('POST', `/api/posts/${pFollow.json.post.id}/comments`, laylaToken, { content: 'can I?' });
+    check('non-follower comment refused (403)', cFollow.status === 403, JSON.stringify(cFollow.json));
+    // positive control: once the author follows the viewer, replies open up
+    const folBack = await api('POST', `/api/users/${s2.json.user.id}/follow`, adminToken);
+    check('author follows viewer', folBack.status === 200 && folBack.json?.following === true, JSON.stringify(folBack.json));
+    const gFollow2 = await api('GET', `/api/posts/${pFollow.json.post.id}`, laylaToken);
+    check('followed viewer sees canReply=true', gFollow2.json?.post?.canReply === true, JSON.stringify(gFollow2.json));
+    const cFollow2 = await api('POST', `/api/posts/${pFollow.json.post.id}/comments`, laylaToken, { content: 'now I can!' });
+    check('followed viewer comment works', cFollow2.status === 201, JSON.stringify(cFollow2.json));
     const c1 = await api('POST', `/api/posts/${postId}/comments`, laylaToken, { content: 'Great post!' });
     check('comment on open post works', c1.status === 201 && c1.json?.comment?.content === 'Great post!');
 

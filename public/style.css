@@ -204,7 +204,21 @@ img{max-width:100%}
 .compose-tools{display:flex;gap:6px;align-items:center;margin-top:12px;flex-wrap:wrap}
 .tool-btn{background:none;border:0;color:var(--accent);font-size:15px;padding:8px;border-radius:50%}
 .tool-btn:disabled{color:var(--muted);opacity:.6;cursor:not-allowed}
+.tool-btn.on{background:var(--accent-soft)}
 .tool-btn svg{width:20px;height:20px;vertical-align:middle}
+
+/* ---------- emoji picker (inside the compose modal) ---------- */
+.emoji-picker{border:1px solid var(--border);border-radius:12px;margin:8px 0 4px;background:var(--surface2);padding:8px}
+.emoji-search{width:100%;border:0;background:var(--surface3);color:var(--text);border-radius:999px;padding:8px 14px;font-size:14px;margin-bottom:8px;box-sizing:border-box}
+.emoji-search:focus{outline:2px solid var(--accent)}
+.emoji-tabs{display:flex;gap:2px;flex-wrap:wrap;margin-bottom:4px}
+.emoji-tab{background:none;border:0;font-size:18px;line-height:1;padding:6px 8px;border-radius:8px;cursor:pointer}
+.emoji-tab:hover{background:var(--surface3)}
+.emoji-tab.on{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
+.emoji-cat-title{font-size:13px;font-weight:700;color:var(--muted);padding:2px 4px 6px}
+.emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,28px);gap:2px;max-height:180px;overflow-y:auto}
+.emoji-btn{width:28px;height:28px;font-size:21px;line-height:28px;text-align:center;background:none;border:0;border-radius:8px;padding:0;cursor:pointer}
+.emoji-btn:hover{background:var(--surface3);transform:scale(1.15)}
 .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .thumbs .th{position:relative;width:90px;height:90px}
 .thumbs img{width:100%;height:100%;object-fit:cover;border-radius:10px}
@@ -261,21 +275,21 @@ img{max-width:100%}
 body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 .compose-modal{background:var(--bg);color:var(--text);width:600px;max-width:100%;border-radius:16px;
   box-shadow:var(--shadow);max-height:90vh;display:flex;flex-direction:column;overflow:hidden}
-.compose-modal-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px 4px}
+.compose-modal-head{display:flex;justify-content:space-between;align-items:center;padding:10px 16px 2px}
 .modal-x{width:34px;height:34px;border-radius:50%;border:0;background:none;color:var(--text);font-size:18px;line-height:1;flex:none}
 .modal-x:hover{background:var(--surface3)}
-.compose-modal-body{overflow-y:auto;padding:8px 16px}
+.compose-modal-body{overflow-y:auto;padding:6px 16px}
 .compose-row{display:flex;gap:12px}
 .compose-main{flex:1;min-width:0}
 .compose-modal .type-switch{margin:0 0 4px}
-.compose-modal textarea#cp-content{border:0;background:none;padding:12px 0;font-size:20px;min-height:100px}
+.compose-modal textarea#cp-content{border:0;background:none;padding:8px 0;font-size:20px;min-height:60px}
 .compose-modal textarea#cp-content:focus{outline:none;border:0}
 .compose-modal textarea#cp-code{min-height:120px}
 .reply-line{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--accent);
-  font-weight:700;font-size:14px;padding:10px 0}
+  font-weight:700;font-size:14px;padding:6px 0}
 .reply-line svg{width:16px;height:16px;flex:none}
 .compose-modal-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;
-  padding:10px 16px;border-top:1px solid var(--border)}
+  padding:8px 16px;border-top:1px solid var(--border)}
 .compose-modal-foot .compose-tools{margin-top:0}
 /* Publish button: same black pill as the sidebar نشر منشور (white pill in dark mode). */
 .btn-post{background:var(--text);color:var(--bg);border:0;border-radius:999px;padding:8px 20px;font-weight:700;font-size:15px}

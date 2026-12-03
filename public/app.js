@@ -155,6 +155,148 @@ var REACTIONS = [
   { kind: "angry", img: "reactionAngry", label: "rAngry", anim: "anim-angry" }
 ];
 function reactionMeta(kind) { for (var i = 0; i < REACTIONS.length; i++) if (REACTIONS[i].kind === kind) return REACTIONS[i]; return null; }
+/* ---------- emoji picker (composer) ----------
+   Curated Unicode emoji only — they travel as plain text inside the post,
+   so no server change is needed. Each item: [character, "english keywords",
+   "arabic word"] for search. 148 emoji across 8 categories, including a
+   dedicated code & design category for developers and designers. */
+var EMOJI_CATS = [
+  { id: "smileys", icon: "😀", label: "emojiCatSmileys", items: [
+    ["😀", "grinning face happy smile", "سعيد"], ["😁", "beaming face grin teeth happy", "مبسوط"],
+    ["😂", "face tears joy laugh", "ضحك"], ["🤣", "rolling floor laughing", "ضحك"],
+    ["😊", "smiling face blush happy", "ابتسامة"], ["😍", "heart eyes love", "حب"],
+    ["😘", "blowing kiss love", "قبلة"], ["😎", "sunglasses cool awesome", "رائع"],
+    ["🤔", "thinking face", "تفكير"], ["🤨", "raised eyebrow suspicious", "شك"],
+    ["😐", "neutral face", "عادي"], ["😑", "expressionless face", "لامبالاة"],
+    ["🙄", "rolling eyes annoyed", "ملل"], ["😴", "sleepy face sleep", "نوم"],
+    ["🤤", "drooling face hungry", "اشتهاء"], ["😷", "medical mask sick", "مرض"],
+    ["🤒", "thermometer sick fever", "مريض"], ["😱", "screaming fear shock", "خوف"],
+    ["😭", "loudly crying tears sad", "بكاء"], ["😡", "pouting angry rage", "غضب"],
+    ["🥺", "pleading face puppy eyes", "رجاء"], ["😇", "angel halo innocent", "ملاك"],
+    ["🤠", "cowboy hat face", "كاوبوي"], ["🥳", "partying face celebration", "احتفال"],
+    ["😌", "relieved face calm peace", "راحة"], ["😜", "winking tongue crazy joke", "مزاح"],
+    ["🤪", "zany face crazy", "جنون"], ["😅", "grinning sweat nervous", "توتر"]
+  ] },
+  { id: "people", icon: "👋", label: "emojiCatPeople", items: [
+    ["👋", "waving hand hello hi", "سلام"], ["🙏", "folded hands please thanks pray", "شكرا"],
+    ["👍", "thumbs up like good", "اعجاب"], ["👎", "thumbs down bad dislike", "رفض"],
+    ["👏", "clapping hands applause", "تصفيق"], ["🙌", "raising hands celebration hooray", "فرحة"],
+    ["🤝", "handshake deal agree", "اتفاق"], ["💪", "flexed biceps strong muscle", "قوة"],
+    ["🙋", "raising hand question", "سؤال"], ["🤷", "shrug i don't know", "مش عارف"],
+    ["✌️", "victory peace hand", "سلام"], ["🤞", "crossed fingers luck hope", "حظ"],
+    ["👌", "ok hand perfect", "تمام"], ["👨", "man", "رجل"],
+    ["👩", "woman", "امرأة"], ["👧", "girl", "بنت"],
+    ["👦", "boy", "ولد"], ["👶", "baby", "طفل"],
+    ["🫶", "heart hands love", "حب"], ["🙈", "see no evil monkey shy", "خجل"]
+  ] },
+  { id: "animals", icon: "🐶", label: "emojiCatAnimals", items: [
+    ["🐶", "dog face", "كلب"], ["🐱", "cat face", "قطة"],
+    ["🐭", "mouse face", "فأر"], ["🐹", "hamster", "هامستر"],
+    ["🐰", "rabbit bunny", "أرنب"], ["🦊", "fox", "ثعلب"],
+    ["🐻", "bear", "دب"], ["🐼", "panda", "باندا"],
+    ["🐨", "koala", "كوالا"], ["🐯", "tiger", "نمر"],
+    ["🦁", "lion", "أسد"], ["🐷", "pig", "خنزير"],
+    ["🐸", "frog", "ضفدع"], ["🐵", "monkey", "قرد"],
+    ["🐧", "penguin", "بطريق"], ["🦄", "unicorn", "وحيد القرن"]
+  ] },
+  { id: "food", icon: "🍕", label: "emojiCatFood", items: [
+    ["🍕", "pizza slice", "بيتزا"], ["🍔", "hamburger burger", "برجر"],
+    ["🍟", "french fries", "بطاطس"], ["🌭", "hot dog", "هوت دوج"],
+    ["🍿", "popcorn", "فشار"], ["🍩", "doughnut donut", "دونات"],
+    ["🍪", "cookie", "كوكيز"], ["🎂", "birthday cake", "كيك"],
+    ["🍫", "chocolate bar", "شوكولاتة"], ["🍦", "ice cream", "آيسكريم"],
+    ["☕", "coffee hot drink", "قهوة"], ["🍎", "red apple fruit", "تفاح"],
+    ["🍌", "banana fruit", "موز"], ["🍓", "strawberry fruit", "فراولة"]
+  ] },
+  { id: "activities", icon: "⚽", label: "emojiCatActivities", items: [
+    ["⚽", "soccer ball football", "كرة"], ["🏀", "basketball", "سلة"],
+    ["🎮", "video game controller", "لعبة"], ["🎲", "dice game", "نرد"],
+    ["🎯", "target bullseye goal", "هدف"], ["🎸", "guitar music", "جيتار"],
+    ["🎵", "musical note song", "موسيقى"], ["🎤", "microphone sing", "ميكروفون"],
+    ["🏆", "trophy win champion", "كأس"], ["🥇", "gold medal first place", "ميدالية"],
+    ["🎬", "clapper board movie cinema", "سينما"], ["🎢", "roller coaster amusement", "ملاهي"],
+    ["🏊", "swimmer swimming", "سباحة"], ["🚴", "cyclist biking bicycle", "دراجة"]
+  ] },
+  { id: "objects", icon: "💡", label: "emojiCatObjects", items: [
+    ["💡", "light bulb idea", "فكرة"], ["🔋", "battery", "بطارية"],
+    ["🔑", "key", "مفتاح"], ["✂️", "scissors cut", "مقص"],
+    ["📚", "books library", "كتب"], ["🎁", "gift present", "هدية"],
+    ["💰", "money bag", "فلوس"], ["💎", "gem diamond", "ماسة"],
+    ["🔔", "bell notification", "جرس"], ["🧲", "magnet", "مغناطيس"],
+    ["🕯️", "candle", "شمعة"], ["🪑", "chair", "كرسي"],
+    ["🚪", "door", "باب"], ["🛏️", "bed sleep", "سرير"],
+    ["🚗", "car", "سيارة"], ["✈️", "airplane travel flight", "طيارة"]
+  ] },
+  { id: "symbols", icon: "❤️", label: "emojiCatSymbols", items: [
+    ["❤️", "red heart love", "قلب حب"], ["🧡", "orange heart love", "قلب حب"],
+    ["💛", "yellow heart love", "قلب حب"], ["💚", "green heart love", "قلب حب"],
+    ["💙", "blue heart love", "قلب حب"], ["💜", "purple heart love", "قلب حب"],
+    ["🖤", "black heart love", "قلب حب"], ["💔", "broken heart sad", "قلب مكسور"],
+    ["💯", "hundred points perfect", "مئة"], ["✨", "sparkles magic", "لمعان"],
+    ["🔥", "fire flame hot", "نار"], ["⭐", "star", "نجمة"],
+    ["🌟", "glowing star", "نجمة"], ["✅", "check mark button correct", "صح"],
+    ["❌", "cross mark wrong", "خطأ"], ["⚠️", "warning sign", "تحذير"]
+  ] },
+  { id: "code", icon: "💻", label: "emojiCatCode", items: [
+    ["💻", "laptop computer code", "لابتوب كمبيوتر"], ["⌨️", "keyboard typing", "لوحة مفاتيح"],
+    ["🖥️", "desktop computer monitor", "حاسوب كمبيوتر"], ["🖱️", "computer mouse", "فأرة"],
+    ["📱", "mobile phone", "موبايل"], ["🔌", "electric plug power", "قابس"],
+    ["💾", "floppy disk save", "قرص"], ["🐛", "bug insect error debug", "خلل"],
+    ["🚀", "rocket launch ship", "صاروخ"], ["🎨", "artist palette design color", "تصميم"],
+    ["🖌️", "paintbrush art design", "فرشاة"], ["✏️", "pencil write draw", "قلم"],
+    ["📏", "ruler measure design", "مسطرة"], ["🔧", "wrench tool fix", "مفتاح ربط"],
+    ["⚙️", "gear settings", "ترس"], ["🧑‍💻", "technologist coder programmer developer", "مبرمج"],
+    ["📊", "bar chart data", "رسم بياني"], ["📈", "chart increasing growth", "نمو"],
+    ["🗂️", "card index dividers folders", "ملفات"], ["📁", "file folder", "مجلد"],
+    ["🔍", "magnifying glass search", "بحث"], ["🧪", "test tube experiment", "تجربة"],
+    ["⚡", "lightning bolt fast", "برق"], ["🌐", "globe internet web", "إنترنت"]
+  ] }
+];
+function emojiCatById(id) { for (var i = 0; i < EMOJI_CATS.length; i++) if (EMOJI_CATS[i].id === id) return EMOJI_CATS[i]; return EMOJI_CATS[0]; }
+function emojiFiltered(c) {
+  var q = (c.emojiQuery || "").trim().toLowerCase();
+  if (!q) return emojiCatById(c.emojiCat || "smileys").items;
+  var out = [];
+  EMOJI_CATS.forEach(function (cat) {
+    cat.items.forEach(function (it) {
+      if (((it[1] + " " + (it[2] || "") + " " + it[0]).toLowerCase().indexOf(q) !== -1)) out.push(it);
+    });
+  });
+  return out;
+}
+function emojiTitleText(c) {
+  var q = (c.emojiQuery || "").trim();
+  if (q) return t("search") + ' "' + q + '" (' + emojiFiltered(c).length + ")";
+  return t(emojiCatById(c.emojiCat || "smileys").label);
+}
+function emojiGridHtml(c) {
+  var items = emojiFiltered(c);
+  if (!items.length) return '<div class="muted small">' + esc(t("noResults")) + "</div>";
+  return items.map(function (it) {
+    return '<button type="button" class="emoji-btn" data-emoji="' + escAttr(it[0]) + '" title="' + escAttr(it[1]) + '">' + it[0] + "</button>";
+  }).join("");
+}
+function refreshEmojiGrid(c) {
+  var g = $("#cp-emoji-grid"); if (g) g.innerHTML = emojiGridHtml(c);
+  var tt = $("#cp-emoji-title"); if (tt) tt.textContent = emojiTitleText(c);
+  bindEmojiGrid();
+}
+function bindEmojiGrid() {
+  $$(".emoji-btn").forEach(function (b) {
+    b.onclick = function () {
+      var ta = $("#cp-content"); if (!ta) return;
+      var ch = b.getAttribute("data-emoji") || "";
+      var start = (ta.selectionStart == null) ? ta.value.length : ta.selectionStart;
+      var end = (ta.selectionEnd == null) ? ta.value.length : ta.selectionEnd;
+      ta.value = ta.value.slice(0, start) + ch + ta.value.slice(end);
+      if (state.compose) state.compose.content = ta.value;
+      ta.focus();
+      var pos = start + ch.length;
+      try { ta.setSelectionRange(pos, pos); } catch (e) {}
+      updatePostBtn();
+    };
+  });
+}
 /* The icon inside the react button: the robot image for a set reaction,
    the outline thumbs-up when there is none. One source of truth — used
    both when a card is first rendered and when a like is applied
@@ -195,9 +337,13 @@ function parseHash() {
 window.addEventListener("hashchange", function () {
   var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
 });
-/* Escape closes the compose modal (asks first if the draft has content). */
+/* Escape closes the compose modal (asks first if the draft has content) —
+   but if the emoji picker is open, Escape closes the picker first. */
 document.addEventListener("keydown", function (ev) {
-  if (ev.key === "Escape" && state.composeOpen) closeCompose();
+  if (ev.key === "Escape" && state.composeOpen) {
+    if (state.compose && state.compose.emojiOpen) { state.compose.emojiOpen = false; rerenderModal(); return; }
+    closeCompose();
+  }
 });
 
 /* ---------- auth ---------- */
@@ -863,7 +1009,7 @@ async function renderHome() {
 
 /* ---------- compose (X-style floating modal) ---------- */
 function freshCompose() {
-  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false };
+  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "smileys", emojiQuery: "" };
 }
 /* The composer is a centered floating modal over the current view (like X
    on the web) — it never navigates away from the feed. state.composeOpen
@@ -933,6 +1079,14 @@ function renderComposeModal() {
   }
   html += '<div class="reply-menu"><button class="reply-line" id="cp-rp-btn">' + ICONS.globe + " " + esc(rpLabels[c.replyPolicy]) + " ▾</button>" +
     (c.replyMenu ? '<div class="menu">' + Object.keys(rpLabels).map(function (k) { return '<button data-rp="' + k + '" class="' + (c.replyPolicy === k ? "on" : "") + '">' + esc(rpLabels[k]) + "</button>"; }).join("") + "</div>" : "") + "</div>" +
+    (c.emojiOpen ? '<div class="emoji-picker" id="cp-emoji-picker">' +
+      '<input type="text" id="cp-emoji-search" class="emoji-search" placeholder="' + escAttr(t("emojiSearch")) + '" value="' + escAttr(c.emojiQuery || "") + '">' +
+      '<div class="emoji-tabs">' + EMOJI_CATS.map(function (cat) {
+        return '<button type="button" class="emoji-tab' + (c.emojiCat === cat.id ? " on" : "") + '" data-ecat="' + cat.id + '" title="' + escAttr(t(cat.label)) + '">' + cat.icon + "</button>";
+      }).join("") + "</div>" +
+      '<div class="emoji-cat-title" id="cp-emoji-title">' + esc(emojiTitleText(c)) + "</div>" +
+      '<div class="emoji-grid" id="cp-emoji-grid">' + emojiGridHtml(c) + "</div>" +
+      "</div>" : "") +
     '<div class="toggle-row"><span>' + esc(t("schedule")) + '</span><input type="checkbox" id="cp-sched-on" ' + (c.scheduledDate || c.scheduledTime ? "checked" : "") + "></div>" +
     '<div id="cp-sched" class="' + ((c.scheduledDate || c.scheduledTime) ? "" : "hidden") + '"><div class="sched-row"><input type="date" id="cp-date" value="' + escAttr(c.scheduledDate) + '"><input type="time" id="cp-time" value="' + escAttr(c.scheduledTime) + '"></div></div>' +
     '<label>' + esc(t("disclose")) + "</label>" +
@@ -944,8 +1098,8 @@ function renderComposeModal() {
     '<input type="file" id="cp-file" accept="image/*" multiple class="hidden">' +
     '<button class="tool-btn" id="cp-img" title="' + escAttr(t("addImages")) + '">' + ICONS.image + "</button>" +
     '<button class="tool-btn" disabled title="' + escAttr(t("gifSoon")) + '">' + ICONS.gif + "</button>" +
-    '<button class="tool-btn" id="cp-poll" title="' + escAttr(t("typePoll")) + '">' + ICONS.poll + "</button>" +
-    '<button class="tool-btn" disabled title="' + escAttr(t("emojiSoon")) + '">' + ICONS.smile + "</button>" +
+    '<button class="tool-btn' + (c.type === "poll" ? " on" : "") + '" id="cp-poll" title="' + escAttr(t("typePoll")) + '">' + ICONS.poll + "</button>" +
+    '<button class="tool-btn' + (c.emojiOpen ? " on" : "") + '" id="cp-emoji" title="' + escAttr(t("emoji")) + '">' + ICONS.smile + "</button>" +
     '<button class="tool-btn" id="cp-sched-btn" title="' + escAttr(t("schedule")) + '">' + ICONS.clock + "</button>" +
     '<button class="tool-btn" disabled title="' + escAttr(t("locationSoon")) + '">' + ICONS.pin + "</button>" +
     '</div><button class="btn-post" id="cp-post">' + esc(t("post")) + "</button></div>" +
@@ -954,6 +1108,19 @@ function renderComposeModal() {
   root.id = "compose-modal-root";
   root.innerHTML = html;
   document.body.appendChild(root);
+  /* Tap outside the emoji picker (on a plain modal area) closes it.
+     Clicks on controls are ignored here — their own handlers run and the
+     picker stays put, so e.g. tapping Post can never be swallowed by a
+     stray rerender while the request is in flight. */
+  root.addEventListener("click", function (ev) {
+    var cc = state.compose;
+    if (!cc || !cc.emojiOpen) return;
+    var tg = ev.target;
+    if (!tg || !tg.closest) return;
+    if (tg.closest("#cp-emoji-picker") || tg.closest("#cp-emoji")) return;
+    if (tg.closest("button, input, textarea, select, a, label")) return;
+    cc.emojiOpen = false; rerenderModal();
+  });
   var back = $("#compose-modal-back");
   back.onclick = function (ev) { if (ev.target === back) closeCompose(); };
   $("#cp-close").onclick = function () { closeCompose(); };
@@ -976,7 +1143,20 @@ function renderComposeModal() {
   var schedOn = $("#cp-sched-on");
   schedOn.addEventListener("change", function () { $("#cp-sched").classList.toggle("hidden", !schedOn.checked); if (!schedOn.checked) { c.scheduledDate = ""; c.scheduledTime = ""; } });
   $("#cp-sched-btn").onclick = function () { schedOn.checked = !schedOn.checked; schedOn.dispatchEvent(new Event("change")); };
-  $("#cp-poll").onclick = function () { c.type = "poll"; c.content = $("#cp-content").value; rerenderModal(); };
+  $("#cp-poll").onclick = function () { c.type = c.type === "poll" ? "text" : "poll"; c.content = $("#cp-content").value; rerenderModal(); };
+  var emBtn = $("#cp-emoji");
+  if (emBtn) emBtn.onclick = function () { c.content = $("#cp-content").value; c.emojiOpen = !c.emojiOpen; rerenderModal(); };
+  var emSearch = $("#cp-emoji-search");
+  if (emSearch) emSearch.addEventListener("input", function (ev) { c.emojiQuery = ev.target.value; refreshEmojiGrid(c); });
+  $$("[data-ecat]").forEach(function (b) {
+    b.onclick = function () {
+      c.emojiCat = b.getAttribute("data-ecat"); c.emojiQuery = "";
+      var s = $("#cp-emoji-search"); if (s) s.value = "";
+      $$(".emoji-tab").forEach(function (tb) { tb.classList.toggle("on", tb === b); });
+      refreshEmojiGrid(c);
+    };
+  });
+  bindEmojiGrid();
   $("#cp-paid").addEventListener("change", function (ev) { c.disclosePaid = ev.target.checked; });
   $("#cp-ai").addEventListener("change", function (ev) { c.discloseAi = ev.target.checked; });
   var rpBtn = $("#cp-rp-btn");
