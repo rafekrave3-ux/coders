@@ -40,6 +40,9 @@ export const VERIFY_MIN_FOLLOWERS = 100;
 export const VERIFY_MIN_POSTS = 10;
 export const VERIFY_MIN_ACCOUNT_AGE_DAYS = 30;
 const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
+const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // after client-side compression
 
@@ -191,6 +194,36 @@ async function maybeAutoVerify(userId) {
     for (const r of mine) await db.decideVerification(r.id, 'approve');
   }
   return true;
+}
+
+// ---- notifications (fire-and-forget: they must never fail the action) ----
+const MENTION_RE = /@([a-z0-9_]{3,24})/g;
+async function notifyUser(userId, actorId, type, extra = {}) {
+  if (!userId || !actorId || Number(userId) === Number(actorId)) return;
+  if (!NOTIFICATION_TYPES.includes(type)) return;
+  try {
+    await db.createNotification({
+      user_id: Number(userId), actor_id: Number(actorId), type,
+      post_id: extra.postId ?? null, comment_id: extra.commentId ?? null,
+    });
+  } catch (e) { console.error('[notify] failed:', e.message); }
+}
+// @mentions in a post/comment body: notify each mentioned user once.
+// skipUserIds already holds everyone notified for this same action
+// (author / parent author), so nobody gets two notifications for it.
+async function notifyMentions(text, actorId, extra = {}, skipUserIds = new Set()) {
+  const handles = [...new Set([...String(text || '').matchAll(MENTION_RE)].map((m) => m[1]))];
+  for (const h of handles) {
+    try {
+      const u = await db.getUserByHandle(h);
+      if (!u || u.id === actorId || skipUserIds.has(u.id)) continue;
+      skipUserIds.add(u.id);
+      await db.createNotification({
+        user_id: u.id, actor_id: actorId, type: 'mention',
+        post_id: extra.postId ?? null, comment_id: extra.commentId ?? null,
+      });
+    } catch (e) { console.error('[notify] mention failed:', e.message); }
+  }
 }
 
 // ---- feed composition (bulk fetches, few queries per feed load) ----
@@ -439,7 +472,7 @@ app.get('/api/feed', optionalAuth, requireOnboardedOrGuest, async (req, res) => 
     const tab = req.query.tab === 'following' ? 'following' : 'foryou';
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
-    const posts = await db.listFeed({ tab, viewerId: req.user?.id || null, limit, offset });
+    const posts = await db.listFeed({ tab, viewerId: req.user?.id || null, limit, offset, community: req.query.community || null });
     res.json({ posts: await enrichPosts(posts, req.user || null) });
   } catch (e) { console.error(e); bad(res, 500, 'could not load feed'); }
 });
@@ -455,7 +488,7 @@ app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res
 
 app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false } = req.body || {};
+    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null } = req.body || {};
     if (!['text', 'code', 'poll'].includes(type)) return bad(res, 400, 'type must be text, code or poll');
     if (String(content).length > 500) return bad(res, 400, 'post text is limited to 500 characters');
     if (type === 'code') {
@@ -469,6 +502,12 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
     if (!Array.isArray(images) || images.length > 4) return bad(res, 400, 'at most 4 images per post');
     if (images.some((im) => !validImageDataUri(im))) return bad(res, 400, 'images must be valid images under 2MB each');
     if (!REPLY_POLICIES.includes(replyPolicy)) return bad(res, 400, 'invalid reply policy');
+    let communityId = null;
+    if (community_id != null && community_id !== '') {
+      const comm = await db.getCommunityById(community_id);
+      if (!comm) return bad(res, 400, 'community not found');
+      communityId = comm.id;
+    }
     let createdAt = new Date().toISOString();
     if (scheduledFor) {
       const when = new Date(scheduledFor);
@@ -481,11 +520,13 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
       code: type === 'code' ? String(code) : null,
       code_lang: type === 'code' ? (codeLang ? String(codeLang) : null) : null,
       reply_policy: replyPolicy, disclose_paid: !!disclosePaid, disclose_ai: !!discloseAi,
+      community_id: communityId,
       created_at: createdAt,
     });
     if (type === 'poll') await db.addPollOptions(post.id, pollOptions.map(String));
     if (images.length) await db.addPostImages(post.id, images);
     await maybeAutoVerify(req.user.id);
+    await notifyMentions(content, req.user.id, { postId: post.id }, new Set([req.user.id]));
     res.status(201).json({ post: (await enrichPosts([post], req.user))[0] });
   } catch (e) { console.error(e); bad(res, 500, 'could not create post'); }
 });
@@ -550,6 +591,21 @@ app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, r
       return bad(res, 403, 'the author limited who can reply to this post');
     }
     const comment = await db.addComment(post.id, req.user.id, String(content).trim(), parentId);
+    // Notify: the post author gets 'comment' — unless they are the one
+    // being replied to, in which case 'reply' covers it (one per user).
+    const notified = new Set([req.user.id]);
+    if (parentId) {
+      const parent = await db.getCommentById(parentId);
+      if (parent && parent.user_id !== req.user.id) {
+        await notifyUser(parent.user_id, req.user.id, 'reply', { postId: post.id, commentId: comment.id });
+        notified.add(parent.user_id);
+      }
+    }
+    if (post.user_id !== req.user.id && !notified.has(post.user_id)) {
+      await notifyUser(post.user_id, req.user.id, 'comment', { postId: post.id, commentId: comment.id });
+      notified.add(post.user_id);
+    }
+    await notifyMentions(content, req.user.id, { postId: post.id, commentId: comment.id }, notified);
     res.status(201).json({ comment: { ...comment, author: publicUser(req.user), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, 0])), myReaction: null } });
   } catch (e) { console.error(e); bad(res, 500, 'could not add comment'); }
 });
@@ -578,6 +634,7 @@ app.post('/api/comments/:id/react', requireAuth, requireOnboarded, async (req, r
   const { kind } = req.body || {};
   if (kind !== null && !REACTION_KINDS.includes(kind)) return bad(res, 400, 'invalid reaction');
   await db.setCommentReaction(comment.id, req.user.id, kind ?? null);
+  if (kind) await notifyUser(comment.user_id, req.user.id, kind === 'like' ? 'like' : 'reaction', { postId: comment.post_id, commentId: comment.id });
   const counts = (await db.countCommentReactionsBulk([comment.id]))[comment.id] || {};
   res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
 });
@@ -589,6 +646,7 @@ app.post('/api/posts/:id/react', requireAuth, requireOnboarded, async (req, res)
   const { kind } = req.body || {};
   if (kind !== null && !REACTION_KINDS.includes(kind)) return bad(res, 400, 'invalid reaction');
   await db.setReaction(post.id, req.user.id, kind ?? null);
+  if (kind) await notifyUser(post.user_id, req.user.id, kind === 'like' ? 'like' : 'reaction', { postId: post.id });
   const counts = (await db.countReactionsBulk([post.id]))[post.id] || {};
   res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
 });
@@ -650,7 +708,8 @@ app.post('/api/users/:id/report', requireAuth, requireOnboarded, async (req, res
 });
 
 // ---- trends & search ----
-app.get('/api/trends', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+// Shared by /api/trends and /api/explore.
+async function computeTrends() {
   const contents = await db.listRecentContents(200);
   const counts = new Map();
   for (const text of contents) {
@@ -658,11 +717,13 @@ app.get('/api/trends', optionalAuth, requireOnboardedOrGuest, async (req, res) =
       counts.set(m, (counts.get(m) || 0) + 1);
     }
   }
-  const trends = [...counts.entries()]
+  return [...counts.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([tag, count]) => ({ tag, count }));
-  res.json({ trends });
+}
+app.get('/api/trends', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  res.json({ trends: await computeTrends() });
 });
 
 app.get('/api/search', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
@@ -683,6 +744,11 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
   const user = await db.getUserByHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const isOwner = !!req.user && req.user.id === user.id;
+  // Profile views: one per viewer per day, never for your own profile.
+  // Awaited (one cheap write) so a following analytics read sees it.
+  if (req.user && !isOwner) {
+    try { await db.recordProfileView(user.id, req.user.id); } catch (e) { console.error('[profile-view] failed:', e.message); }
+  }
   const [followers, following, postsCount, posts, links, interests, isFollowing] = await Promise.all([
     db.countFollowers(user.id),
     db.countFollowing(user.id),
@@ -788,9 +854,216 @@ app.post('/api/users/:id/follow', requireAuth, requireOnboarded, async (req, res
   if (isFollowing) await db.unfollow(req.user.id, target.id);
   else {
     await db.follow(req.user.id, target.id);
+    await notifyUser(target.id, req.user.id, 'follow');
     await maybeAutoVerify(target.id); // a new follower may complete their thresholds
   }
   res.json({ following: !isFollowing, followers: await db.countFollowers(target.id) });
+});
+
+// ---- notifications ----
+app.get('/api/notifications', requireAuth, requireOnboarded, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const rows = await db.listNotifications(req.user.id, { limit });
+  const actors = await db.getUsersByIds([...new Set(rows.map((n) => n.actor_id))]);
+  const map = new Map(actors.map((a) => [a.id, publicUser(a)]));
+  res.json({ notifications: rows.map((n) => ({ ...n, actor: map.get(n.actor_id) || null })), unreadCount: await db.countUnreadNotifications(req.user.id) });
+});
+app.post('/api/notifications/read', requireAuth, requireOnboarded, async (req, res) => {
+  const { id } = req.body || {};
+  await db.markNotificationsRead(req.user.id, id ?? null);
+  res.json({ unreadCount: await db.countUnreadNotifications(req.user.id) });
+});
+
+// ---- direct messages ----
+app.get('/api/conversations', requireAuth, requireOnboarded, async (req, res) => {
+  const convs = await db.listConversations(req.user.id);
+  const others = await db.getUsersByIds([...new Set(convs.map((c) => c.other_id).filter(Boolean))]);
+  const map = new Map(others.map((u) => [u.id, publicUser(u)]));
+  res.json({ conversations: convs.map((c) => ({ ...c, other: map.get(c.other_id) || null })), unreadTotal: convs.reduce((s, c) => s + (c.unread || 0), 0) });
+});
+app.post('/api/conversations', requireAuth, requireOnboarded, async (req, res) => {
+  const { userId } = req.body || {};
+  const target = await db.getUserById(userId);
+  if (!target) return bad(res, 404, 'user not found');
+  if (target.id === req.user.id) return bad(res, 400, 'you cannot message yourself');
+  const existing = await db.findConversation(req.user.id, target.id);
+  const conv = existing || await db.createConversation(req.user.id, target.id);
+  res.status(existing ? 200 : 201).json({ conversation: { ...conv, other: publicUser(target), last_message: null, unread: 0 } });
+});
+app.get('/api/conversations/:id/messages', requireAuth, requireOnboarded, async (req, res) => {
+  const conv = await db.getConversationById(req.params.id);
+  if (!conv) return bad(res, 404, 'conversation not found');
+  if (!(await db.isConversationMember(conv.id, req.user.id))) return bad(res, 403, 'not a member of this conversation');
+  const messages = await db.listMessages(conv.id, { limit: 100 });
+  await db.markConversationRead(conv.id, req.user.id);
+  res.json({ messages });
+});
+app.post('/api/conversations/:id/messages', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const conv = await db.getConversationById(req.params.id);
+    if (!conv) return bad(res, 404, 'conversation not found');
+    if (!(await db.isConversationMember(conv.id, req.user.id))) return bad(res, 403, 'not a member of this conversation');
+    const { content } = req.body || {};
+    if (!content || !String(content).trim() || String(content).length > 2000) return bad(res, 400, 'message must be 1-2000 characters');
+    const message = await db.addMessage(conv.id, req.user.id, String(content).trim());
+    res.status(201).json({ message });
+  } catch (e) { console.error(e); bad(res, 500, 'could not send message'); }
+});
+
+// ---- explore (trends + popular posts + suggestions) ----
+app.get('/api/explore', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const [trends, popular, suggestions] = await Promise.all([
+    computeTrends(),
+    db.listPopularPosts(10).then((posts) => enrichPosts(posts, req.user || null)),
+    (async () => {
+      if (!req.user) return [];
+      const people = await db.listPeople(req.user.id, 100);
+      const following = new Set(await db.getFollowingIds(req.user.id));
+      return people.filter((u) => !following.has(u.id)).slice(0, 8).map(publicUser);
+    })(),
+  ]);
+  res.json({ trends, popularPosts: popular, suggestions });
+});
+
+// ---- communities ----
+app.get('/api/communities', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const rows = await db.listCommunities();
+  const memberSet = new Set();
+  if (req.user) {
+    const checks = await Promise.all(rows.map((c) => db.isCommunityMember(c.id, req.user.id)));
+    rows.forEach((c, i) => { if (checks[i]) memberSet.add(c.id); });
+  }
+  res.json({ communities: rows.map((c) => ({ ...c, isMember: memberSet.has(c.id) })) });
+});
+app.post('/api/communities', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { name, handle, description = '' } = req.body || {};
+    if (!name || String(name).trim().length < 2 || String(name).length > 60) return bad(res, 400, 'name is required (2-60 characters)');
+    const cleanHandle = String(handle || '').toLowerCase();
+    if (!COMMUNITY_HANDLE_RE.test(cleanHandle)) return bad(res, 400, 'handle must be 3-24 lowercase letters, digits or _');
+    if (String(description).length > 300) return bad(res, 400, 'description is limited to 300 characters');
+    const taken = await db.getCommunityByHandle(cleanHandle);
+    if (taken) return bad(res, 400, 'handle is taken');
+    const community = await db.createCommunity({ name: String(name).trim(), handle: cleanHandle, description: String(description).trim(), creator_id: req.user.id });
+    await db.joinCommunity(community.id, req.user.id); // the creator is the first member
+    res.status(201).json({ community: { ...community, member_count: 1, isMember: true } });
+  } catch (e) { console.error(e); bad(res, 500, 'could not create community'); }
+});
+app.get('/api/communities/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const community = await db.getCommunityByHandle(String(req.params.handle).toLowerCase());
+  if (!community) return bad(res, 404, 'community not found');
+  const [posts, memberCount, isMember] = await Promise.all([
+    db.listCommunityPosts(community.id, { limit: 50 }),
+    db.countCommunityMembers(community.id),
+    req.user ? db.isCommunityMember(community.id, req.user.id) : Promise.resolve(false),
+  ]);
+  res.json({ community: { ...community, member_count: memberCount, isMember }, posts: await enrichPosts(posts, req.user || null) });
+});
+app.post('/api/communities/:handle/join', requireAuth, requireOnboarded, async (req, res) => {
+  const community = await db.getCommunityByHandle(String(req.params.handle).toLowerCase());
+  if (!community) return bad(res, 404, 'community not found');
+  await db.joinCommunity(community.id, req.user.id);
+  res.json({ joined: true, members: await db.countCommunityMembers(community.id) });
+});
+app.post('/api/communities/:handle/leave', requireAuth, requireOnboarded, async (req, res) => {
+  const community = await db.getCommunityByHandle(String(req.params.handle).toLowerCase());
+  if (!community) return bad(res, 404, 'community not found');
+  await db.leaveCommunity(community.id, req.user.id);
+  res.json({ joined: false, members: await db.countCommunityMembers(community.id) });
+});
+
+// ---- jobs (free to post) ----
+app.get('/api/jobs', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const jobs = await db.listJobs({ limit: 50 });
+  const authors = await db.getUsersByIds([...new Set(jobs.map((j) => j.user_id))]);
+  const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  res.json({ jobs: jobs.map((j) => ({ ...j, author: map.get(j.user_id) || null })) });
+});
+app.post('/api/jobs', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { title, company, location = '', job_type, salary = null, description, apply_url = null } = req.body || {};
+    if (!title || String(title).trim().length < 2 || String(title).length > 120) return bad(res, 400, 'title is required (2-120 characters)');
+    if (!company || String(company).trim().length < 2 || String(company).length > 120) return bad(res, 400, 'company is required (2-120 characters)');
+    if (String(location).length > 120) return bad(res, 400, 'location is limited to 120 characters');
+    if (!JOB_TYPES.includes(job_type)) return bad(res, 400, 'job_type must be full-time, part-time, remote or freelance');
+    if (salary != null && String(salary).length > 100) return bad(res, 400, 'salary is limited to 100 characters');
+    if (!description || !String(description).trim() || String(description).length > 2000) return bad(res, 400, 'description is required (max 2000 characters)');
+    if (apply_url && (!/^https?:\/\//.test(String(apply_url)) || String(apply_url).length > 300)) return bad(res, 400, 'apply_url must be a valid http(s) URL');
+    const job = await db.createJob({
+      user_id: req.user.id, title: String(title).trim(), company: String(company).trim(),
+      location: String(location).trim(), job_type, salary: salary ? String(salary).trim() : null,
+      description: String(description).trim(), apply_url: apply_url ? String(apply_url).trim() : null, is_open: true,
+    });
+    res.status(201).json({ job: { ...job, author: publicUser(req.user) } });
+  } catch (e) { console.error(e); bad(res, 500, 'could not post job'); }
+});
+app.get('/api/jobs/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const job = await db.getJobById(req.params.id);
+  if (!job) return bad(res, 404, 'job not found');
+  const author = await db.getUserById(job.user_id);
+  res.json({ job: { ...job, author: publicUser(author) } });
+});
+app.post('/api/jobs/:id/close', requireAuth, requireOnboarded, async (req, res) => {
+  const job = await db.getJobById(req.params.id);
+  if (!job) return bad(res, 404, 'job not found');
+  if (job.user_id !== req.user.id) return bad(res, 403, 'only the job poster can close it');
+  const closed = await db.closeJob(job.id);
+  res.json({ job: { ...closed, author: publicUser(req.user) } });
+});
+
+// ---- articles (long-form) ----
+app.get('/api/articles', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const articles = await db.listArticles({ limit: 50 });
+  const authors = await db.getUsersByIds([...new Set(articles.map((a) => a.user_id))]);
+  const map = new Map(authors.map((u) => [u.id, publicUser(u)]));
+  res.json({ articles: articles.map((a) => ({ ...a, author: map.get(a.user_id) || null })) });
+});
+app.post('/api/articles', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { title, body } = req.body || {};
+    if (!title || !String(title).trim() || String(title).length > 200) return bad(res, 400, 'title is required (max 200 characters)');
+    if (!body || !String(body).trim() || String(body).length > 20000) return bad(res, 400, 'body is required (max 20000 characters)');
+    const article = await db.createArticle({ user_id: req.user.id, title: String(title).trim(), body: String(body).trim() });
+    res.status(201).json({ article: { ...article, author: publicUser(req.user) } });
+  } catch (e) { console.error(e); bad(res, 500, 'could not create article'); }
+});
+app.get('/api/articles/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const article = await db.getArticleById(req.params.id);
+  if (!article) return bad(res, 404, 'article not found');
+  const author = await db.getUserById(article.user_id);
+  res.json({ article: { ...article, author: publicUser(author) } });
+});
+app.patch('/api/articles/:id', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const article = await db.getArticleById(req.params.id);
+    if (!article) return bad(res, 404, 'article not found');
+    if (article.user_id !== req.user.id) return bad(res, 403, 'you can only edit your own article');
+    const { title, body } = req.body || {};
+    const patch = {};
+    if (title !== undefined) {
+      if (!String(title).trim() || String(title).length > 200) return bad(res, 400, 'title is required (max 200 characters)');
+      patch.title = String(title).trim();
+    }
+    if (body !== undefined) {
+      if (!String(body).trim() || String(body).length > 20000) return bad(res, 400, 'body is required (max 20000 characters)');
+      patch.body = String(body).trim();
+    }
+    const updated = await db.updateArticle(article.id, req.user.id, patch);
+    const author = await db.getUserById(updated.user_id);
+    res.json({ article: { ...updated, author: publicUser(author) } });
+  } catch (e) { console.error(e); bad(res, 500, 'could not edit article'); }
+});
+app.delete('/api/articles/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const article = await db.getArticleById(req.params.id);
+  if (!article) return bad(res, 404, 'article not found');
+  if (article.user_id !== req.user.id) return bad(res, 403, 'you can only delete your own article');
+  await db.deleteArticle(article.id, req.user.id);
+  res.json({ ok: true });
+});
+
+// ---- my analytics (own profile stats, last 14 days) ----
+app.get('/api/analytics/me', requireAuth, requireOnboarded, async (req, res) => {
+  res.json(await db.myAnalytics(req.user.id));
 });
 
 // ---- verification (hidden from the UI, working in the background) ----

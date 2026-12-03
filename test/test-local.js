@@ -387,10 +387,21 @@ async function main() {
     const css = await api('GET', '/style.css', null);
     check('mobile FAB sits above the bottom nav (safe-area aware, higher z-index)', css.status === 200 && css.text.includes('bottom:calc(76px + env(safe-area-inset-bottom))') && css.text.includes('z-index:60'));
     check('client: Koby custom emoji in the picker + :koby: renders inline', appJs.text.includes('id: "koby"') && appJs.text.includes('data-emoji=":koby: "') && appJs.text.includes('inline-emoji') && appJs.text.includes('A.kobyEmoji'));
+    check('client: notifications view + bell nav + unread badge', appJs.text.includes('renderNotifications') && appJs.text.includes('/api/notifications') && appJs.text.includes('badge: "notif"') && appJs.text.includes('markAllRead'));
+    check('client: DMs list + chat view polling every 10s', appJs.text.includes('renderMessages') && appJs.text.includes('renderChat') && appJs.text.includes('/api/conversations/') && appJs.text.includes('loadChatMessages') && appJs.text.includes('setInterval(function () { loadChatMessages(convId, true); }, 10000)'));
+    check('client: explore view with trends + popular posts', appJs.text.includes('renderExplore') && appJs.text.includes('/api/explore') && appJs.text.includes('popularPosts'));
+    check('client: communities list + page + join/leave', appJs.text.includes('renderCommunities') && appJs.text.includes('renderCommunity') && appJs.text.includes('/api/communities/') && appJs.text.includes('data-comm-join'));
+    check('client: jobs list + detail + post-a-job form', appJs.text.includes('renderJobs') && appJs.text.includes('renderJob') && appJs.text.includes('/api/jobs') && appJs.text.includes('jobCardHtml'));
+    check('client: articles list + read + write views', appJs.text.includes('renderArticles') && appJs.text.includes('renderArticle') && appJs.text.includes('renderWriteArticle') && appJs.text.includes('/api/articles'));
+    check('client: my analytics view + daily chart', appJs.text.includes('renderMyAnalytics') && appJs.text.includes('/api/analytics/me') && appJs.text.includes('profileViews30d'));
+    check('client: profile has a message button + my-analytics link', appJs.text.includes('id="pf-msg"') && appJs.text.includes('id="pf-analytics"') && appJs.text.includes('/api/conversations", { method: "POST"'));
+    check('client: compose modal can post into a community', appJs.text.includes('cp-community') && appJs.text.includes('community_id'));
+    check('client: single-post view for notification clicks', appJs.text.includes('renderPost') && appJs.text.includes('data-notif-post'));
     const assetsJs = await api('GET', '/assets.js', null);
     check('client assets carry the Koby emoji image', assetsJs.status === 200 && assetsJs.text.includes('kobyEmoji: "data:image/webp;base64,'));
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
+    check('i18n carries the new feature strings (ar + en)', i18nJs.text.includes('notifications: "الإشعارات"') && i18nJs.text.includes('notifications: "Notifications"') && i18nJs.text.includes('myAnalytics: "إحصائياتي"') && i18nJs.text.includes('createCommunity: "Create community"'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -399,6 +410,148 @@ async function main() {
     check('search finds users', search.json?.users?.some((u) => u.handle === 'layla_dev'));
     const people = await api('GET', '/api/people', laylaToken);
     check('people directory lists registered users', people.json?.people?.length >= 2);
+
+    // --- features batch: notifications ---
+    const notifAdmin0 = await api('GET', '/api/notifications?limit=1', adminToken);
+    const unread0 = notifAdmin0.json?.unreadCount || 0;
+    await api('POST', `/api/posts/${postId}/react`, laylaToken, { kind: null });
+    const reactN = await api('POST', `/api/posts/${postId}/react`, laylaToken, { kind: 'like' });
+    check('reaction still works (notifications wired)', reactN.status === 200);
+    const notifAdmin1 = await api('GET', '/api/notifications', adminToken);
+    check('post reaction notifies the author (like, not self)', notifAdmin1.json?.unreadCount === unread0 + 1
+      && notifAdmin1.json?.notifications?.some((n) => n.type === 'like' && n.actor?.handle === 'layla_dev' && n.post_id === postId), JSON.stringify(notifAdmin1.json?.notifications?.slice(0, 3)));
+    const selfReact = await api('POST', `/api/posts/${postId}/react`, adminToken, { kind: 'love' });
+    check('self reaction recorded', selfReact.status === 200);
+    const notifAdmin2 = await api('GET', '/api/notifications?limit=1', adminToken);
+    check('reacting to your own post sends no notification', notifAdmin2.json?.unreadCount === unread0 + 1, JSON.stringify(notifAdmin2.json));
+    const mentionPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'hey @layla_dev check this out #test' });
+    check('mention post created', mentionPost.status === 201);
+    const notifLayla = await api('GET', '/api/notifications', laylaToken);
+    check('mention notifies the mentioned user', notifLayla.json?.notifications?.some((n) => n.type === 'mention' && n.actor?.handle === 'admin' && n.post_id === mentionPost.json.post.id), JSON.stringify(notifLayla.json?.notifications?.slice(0, 3)));
+    const cN = await api('POST', `/api/posts/${postId}/comments`, laylaToken, { content: 'another comment for notifications' });
+    check('comment created (notification path)', cN.status === 201);
+    const notifAdmin3 = await api('GET', '/api/notifications', adminToken);
+    check('comment notifies the post author', notifAdmin3.json?.notifications?.some((n) => n.type === 'comment' && n.actor?.handle === 'layla_dev' && n.comment_id === cN.json.comment.id));
+    const replyN = await api('POST', `/api/posts/${postId}/comments`, adminToken, { content: 'replying to you', parent_id: cN.json.comment.id });
+    check('reply created', replyN.status === 201);
+    const notifLayla2 = await api('GET', '/api/notifications', laylaToken);
+    check('reply notifies the parent comment author (once, not the post author twice)', notifLayla2.json?.notifications?.some((n) => n.type === 'reply' && n.actor?.handle === 'admin' && n.comment_id === replyN.json.comment.id));
+    const readAll = await api('POST', '/api/notifications/read', adminToken, {});
+    check('mark-all-read drops the unread count to zero', readAll.status === 200 && readAll.json?.unreadCount === 0, JSON.stringify(readAll.json));
+    const readOne = await api('POST', '/api/notifications/read', laylaToken, { id: notifLayla2.json.notifications[0].id });
+    check('mark-one-read works', readOne.status === 200 && readOne.json?.unreadCount < (notifLayla2.json?.unreadCount || 99), JSON.stringify(readOne.json));
+    const unf = await api('POST', `/api/users/${s1.json.user.id}/follow`, omarToken);
+    check('omar unfollows admin (follow-notification setup)', unf.status === 200 && unf.json?.following === false);
+    const fol2 = await api('POST', `/api/users/${s1.json.user.id}/follow`, omarToken);
+    check('omar follows admin again', fol2.status === 200 && fol2.json?.following === true);
+    const notifAfter = await api('GET', '/api/notifications', adminToken);
+    check('follow notifies the followed user', notifAfter.json?.notifications?.some((n) => n.type === 'follow' && n.actor?.handle === 'omar_dev'));
+
+    // --- features batch: direct messages ---
+    const convBad = await api('POST', '/api/conversations', laylaToken, { userId: 999999 });
+    check('cannot message a missing user (404)', convBad.status === 404);
+    const convSelf = await api('POST', '/api/conversations', laylaToken, { userId: s2.json.user.id });
+    check('cannot message yourself (400)', convSelf.status === 400);
+    const conv1 = await api('POST', '/api/conversations', laylaToken, { userId: s1.json.user.id });
+    check('conversation created with admin', (conv1.status === 201 || conv1.status === 200) && conv1.json?.conversation?.id, JSON.stringify(conv1.json));
+    const convId = conv1.json.conversation.id;
+    const convAgain = await api('POST', '/api/conversations', adminToken, { userId: s2.json.user.id });
+    check('second create finds the same conversation (1:1)', convAgain.status === 200 && convAgain.json?.conversation?.id === convId, JSON.stringify(convAgain.json));
+    const msg1 = await api('POST', `/api/conversations/${convId}/messages`, laylaToken, { content: 'hello admin!' });
+    check('message sent', msg1.status === 201 && msg1.json?.message?.content === 'hello admin!');
+    const msgEmpty = await api('POST', `/api/conversations/${convId}/messages`, laylaToken, { content: '   ' });
+    check('empty message rejected (400)', msgEmpty.status === 400);
+    const convsAdmin = await api('GET', '/api/conversations', adminToken);
+    const mine = (convsAdmin.json?.conversations || []).find((c) => c.id === convId);
+    check('conversation list shows the other user + last message + unread', mine?.other?.handle === 'layla_dev' && mine?.last_message?.content === 'hello admin!' && mine?.unread === 1, JSON.stringify(mine));
+    const msgsAdmin = await api('GET', `/api/conversations/${convId}/messages`, adminToken);
+    check('messages listed oldest-first', msgsAdmin.status === 200 && msgsAdmin.json?.messages?.length === 1 && msgsAdmin.json?.messages[0]?.content === 'hello admin!');
+    const convsAdmin2 = await api('GET', '/api/conversations', adminToken);
+    check('reading the messages clears the unread count', (convsAdmin2.json?.conversations || []).find((c) => c.id === convId)?.unread === 0);
+    const msgForbidden = await api('GET', `/api/conversations/${convId}/messages`, omarToken);
+    check('non-member cannot read the conversation (403)', msgForbidden.status === 403);
+    const msgMissing = await api('GET', '/api/conversations/999999/messages', adminToken);
+    check('missing conversation (404)', msgMissing.status === 404);
+
+    // --- features batch: explore ---
+    const explore = await api('GET', '/api/explore', laylaToken);
+    check('explore returns trends + popular posts + suggestions', explore.status === 200 && Array.isArray(explore.json?.trends) && Array.isArray(explore.json?.popularPosts) && Array.isArray(explore.json?.suggestions), JSON.stringify(Object.keys(explore.json || {})));
+    check('explore popular posts include the reacted post', (explore.json?.popularPosts || []).some((p) => p.id === postId));
+    check('explore trends include #test', (explore.json?.trends || []).some((x) => x.tag === '#test'));
+
+    // --- features batch: communities ---
+    const commBad = await api('POST', '/api/communities', adminToken, { name: 'x', handle: 'bad handle!', description: '' });
+    check('community with an invalid handle is rejected (400)', commBad.status === 400);
+    const comm1 = await api('POST', '/api/communities', adminToken, { name: 'JavaScript', handle: 'javascript', description: 'All about JS' });
+    check('community created (creator is the first member)', comm1.status === 201 && comm1.json?.community?.handle === 'javascript' && comm1.json?.community?.member_count === 1, JSON.stringify(comm1.json));
+    const commDup = await api('POST', '/api/communities', laylaToken, { name: 'JS again', handle: 'javascript', description: '' });
+    check('duplicate community handle rejected (400)', commDup.status === 400);
+    const joinMissing = await api('POST', '/api/communities/nope/join', laylaToken);
+    check('cannot join a missing community (404)', joinMissing.status === 404);
+    const join = await api('POST', '/api/communities/javascript/join', laylaToken);
+    check('join works', join.status === 200 && join.json?.joined === true && join.json?.members === 2, JSON.stringify(join.json));
+    const commPost = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'hello JS community', community_id: comm1.json.community.id });
+    check('post inside a community', commPost.status === 201 && commPost.json?.post?.community_id === comm1.json.community.id, JSON.stringify(commPost.json));
+    const commGet = await api('GET', '/api/communities/javascript', laylaToken);
+    check('community page carries posts + member count + isMember', commGet.status === 200 && commGet.json?.community?.member_count === 2 && commGet.json?.community?.isMember === true && (commGet.json?.posts || []).some((p) => p.id === commPost.json.post.id), JSON.stringify(commGet.json?.community));
+    const feedComm = await api('GET', `/api/feed?community=${comm1.json.community.id}`, laylaToken);
+    check('feed ?community= filters to community posts', feedComm.status === 200 && (feedComm.json?.posts || []).length >= 1 && (feedComm.json?.posts || []).every((p) => p.community_id === comm1.json.community.id), JSON.stringify((feedComm.json?.posts || []).map((p) => p.id)));
+    const leave = await api('POST', '/api/communities/javascript/leave', laylaToken);
+    check('leave works', leave.status === 200 && leave.json?.joined === false && leave.json?.members === 1);
+    const commList = await api('GET', '/api/communities', laylaToken);
+    check('communities list carries member counts', (commList.json?.communities || []).some((c) => c.handle === 'javascript' && c.member_count === 1));
+
+    // --- features batch: jobs ---
+    const jobBad = await api('POST', '/api/jobs', adminToken, { title: 'Dev', company: 'Acme', job_type: 'contract', description: 'x' });
+    check('job with a bad job_type is rejected (400)', jobBad.status === 400);
+    const job1 = await api('POST', '/api/jobs', adminToken, { title: 'Frontend Developer', company: 'Acme', location: 'Cairo', job_type: 'remote', salary: '20k EGP', description: 'Build cool UIs', apply_url: 'https://example.com/apply' });
+    check('job posted (free)', job1.status === 201 && job1.json?.job?.is_open === true, JSON.stringify(job1.json));
+    const jobId = job1.json.job.id;
+    const jobsList = await api('GET', '/api/jobs', laylaToken);
+    check('jobs list has the new job with its author', (jobsList.json?.jobs || []).some((j) => j.id === jobId && j.author?.handle === 'admin'));
+    const jobGet = await api('GET', `/api/jobs/${jobId}`, laylaToken);
+    check('job detail loads', jobGet.status === 200 && jobGet.json?.job?.title === 'Frontend Developer');
+    const jobCloseOther = await api('POST', `/api/jobs/${jobId}/close`, laylaToken, {});
+    check('only the poster can close a job (403)', jobCloseOther.status === 403);
+    const jobClose = await api('POST', `/api/jobs/${jobId}/close`, adminToken, {});
+    check('poster closes the job', jobClose.status === 200 && jobClose.json?.job?.is_open === false);
+    const jobMissing = await api('GET', '/api/jobs/999999', laylaToken);
+    check('missing job (404)', jobMissing.status === 404);
+
+    // --- features batch: articles ---
+    const art1 = await api('POST', '/api/articles', laylaToken, { title: 'My first article', body: 'Hello world, this is a long article body.' });
+    check('article created', art1.status === 201 && art1.json?.article?.title === 'My first article', JSON.stringify(art1.json));
+    const artId = art1.json.article.id;
+    const artsList = await api('GET', '/api/articles', adminToken);
+    check('articles list has it with its author', (artsList.json?.articles || []).some((a) => a.id === artId && a.author?.handle === 'layla_dev'));
+    const artGet = await api('GET', `/api/articles/${artId}`, adminToken);
+    check('article detail loads', artGet.status === 200 && artGet.json?.article?.body?.includes('long article'));
+    const artEditOther = await api('PATCH', `/api/articles/${artId}`, adminToken, { title: 'hacked' });
+    check('cannot edit someone else\'s article (403)', artEditOther.status === 403);
+    const artEdit = await api('PATCH', `/api/articles/${artId}`, laylaToken, { title: 'My first article (edited)' });
+    check('owner edits the article', artEdit.status === 200 && artEdit.json?.article?.title === 'My first article (edited)' && !!artEdit.json?.article?.updated_at);
+    const artDelOther = await api('DELETE', `/api/articles/${artId}`, adminToken);
+    check('cannot delete someone else\'s article (403)', artDelOther.status === 403);
+    const artDel = await api('DELETE', `/api/articles/${artId}`, laylaToken);
+    check('owner deletes the article', artDel.status === 200);
+    const artGone = await api('GET', `/api/articles/${artId}`, adminToken);
+    check('deleted article is gone (404)', artGone.status === 404);
+
+    // --- features batch: my analytics ---
+    const meAdmin0 = await api('GET', '/api/analytics/me', adminToken);
+    const views0 = meAdmin0.json?.profileViews30d || 0;
+    check('my analytics returns the 14-day shape', meAdmin0.status === 200 && Array.isArray(meAdmin0.json?.daily) && meAdmin0.json?.daily?.length === 14 && typeof meAdmin0.json?.followers === 'number', JSON.stringify(meAdmin0.json));
+    const viewAdmin = await api('GET', '/api/profile/admin', laylaToken);
+    check('layla views admin profile', viewAdmin.status === 200);
+    const meAdmin1 = await api('GET', '/api/analytics/me', adminToken);
+    check('a profile view is recorded (30d count +1)', meAdmin1.json?.profileViews30d === views0 + 1, JSON.stringify({ views0, views1: meAdmin1.json?.profileViews30d }));
+    await api('GET', '/api/profile/admin', laylaToken);
+    const meAdmin2 = await api('GET', '/api/analytics/me', adminToken);
+    check('same viewer twice in one day counts once', meAdmin2.json?.profileViews30d === views0 + 1, JSON.stringify({ views1: meAdmin1.json?.profileViews30d, views2: meAdmin2.json?.profileViews30d }));
+    await api('GET', '/api/profile/admin', adminToken);
+    const meAdmin3 = await api('GET', '/api/analytics/me', adminToken);
+    check('viewing your own profile does not count', meAdmin3.json?.profileViews30d === views0 + 1);
+    check('likes received counted (layla reacted to admin posts)', meAdmin3.json?.likesReceived30d >= 1, JSON.stringify(meAdmin3.json));
 
     // --- audit regressions: D1 profile links endpoint reachable ---
     const linksSave = await api('POST', '/api/profile/links', laylaToken, { links: [
