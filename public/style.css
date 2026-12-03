@@ -115,7 +115,7 @@ img{max-width:100%}
 .post-images.cols-1{grid-template-columns:1fr}
 .post-images.cols-2{grid-template-columns:1fr 1fr}
 .post-images.cols-1 img{width:100%;height:auto;max-height:none;object-fit:contain;display:block}
-.post-images.cols-2 img{width:100%;height:100%;max-height:420px;object-fit:contain;background:var(--surface3);display:block}
+.post-images.cols-2 img{width:100%;aspect-ratio:1/1;height:auto;object-fit:cover;display:block}
 .badge{display:inline-block;font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px;margin:2px 4px 2px 0}
 .badge-paid{background:rgba(255,214,0,.15);color:#ffd600;border:1px solid rgba(255,214,0,.4)}
 .badge-ai{background:var(--accent-soft);color:var(--accent);border:1px solid rgba(29,155,240,.4)}
