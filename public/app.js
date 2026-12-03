@@ -1118,8 +1118,10 @@ async function toggleComments(postId) {
   var chipCancel = box.querySelector("[data-reply-cancel]");
   if (chipCancel) chipCancel.onclick = function () { box._replyTo = null; var chip = box.querySelector("[data-reply-chip]"); if (chip) chip.classList.add("hidden"); };
   /* Cache first: a reopened box shows the last loaded list at once;
-     the background fetch below refreshes it. */
-  var cachedComments = readCommentsCache(postId);
+     the background fetch below refreshes it. commentsData is the list
+     on screen — the submit handler appends to it instantly. */
+  var commentsData = readCommentsCache(postId) || [];
+  var cachedComments = commentsData.length ? commentsData : null;
   if (cachedComments) {
     var cachedList = box.querySelector(".comments-list");
     if (cachedList) { cachedList.innerHTML = commentsListHtml(cachedComments); bindComments(box, postId); }
@@ -1129,19 +1131,20 @@ async function toggleComments(postId) {
     ev.preventDefault();
     var inp = form.querySelector("input"); var val = inp.value.trim(); if (!val) return;
     api("/api/posts/" + postId + "/comments", { method: "POST", body: { content: val, parent_id: box._replyTo || null } })
-      .then(function () {
-        /* The cached list is stale now (it lacks the new comment) —
-           drop it so the re-opened box shows the fresh list. */
-        try { localStorage.removeItem(commentsCacheKey(postId)); } catch (e) {}
-        /* No full render: refresh the card in place (comment count),
-           then re-open the comments on the fresh card so the new
-           comment is visible and the user stays exactly where he was.
-           If the card refresh fails the old card is still there, so
-           fall back to hide-then-toggle on it. */
-        refreshPostCard(postId).then(function (ok) {
-          if (ok) toggleComments(postId);
-          else { box.classList.add("hidden"); toggleComments(postId); }
-        });
+      .then(function (r) {
+        /* Instant: append the new comment/reply to the list right here
+           — no card refresh, no re-open, no "جارٍ التحميل" wait. The
+           server already returned the saved comment with its author. */
+        inp.value = "";
+        box._replyTo = null;
+        var chip = box.querySelector("[data-reply-chip]"); if (chip) chip.classList.add("hidden");
+        if (r.comment) commentsData.push(r.comment);
+        writeCommentsCache(postId, commentsData);
+        var list = box.querySelector(".comments-list");
+        if (list) { list.innerHTML = commentsListHtml(commentsData); bindComments(box, postId); }
+        /* Bump the comment count on the post card in place. */
+        var cbtn2 = document.querySelector('[data-comments="' + postId + '"]');
+        if (cbtn2) { var span = cbtn2.querySelector("span"); if (span) span.textContent = String((parseInt(span.textContent, 10) || 0) + 1); }
       })
       .catch(function (e) { toast(e.message); });
   });
@@ -1150,6 +1153,7 @@ async function toggleComments(postId) {
     var list = box.querySelector(".comments-list");
     if (!list) return;
     var comments = c.comments || [];
+    commentsData = comments;
     writeCommentsCache(postId, comments);
     list.innerHTML = commentsListHtml(comments);
     bindComments(box, postId);

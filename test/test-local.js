@@ -376,6 +376,7 @@ async function main() {
     check('main site JS has no admin view', appJs.status === 200 && !appJs.text.includes('renderAdmin') && !appJs.text.includes('is_admin'));
     check('client: comments have reactions + edit + reply', appJs.text.includes('data-creact-btn') && appJs.text.includes('data-cedit') && appJs.text.includes('data-creply') && appJs.text.includes('/api/comments/') && appJs.text.includes('method: "PATCH"'));
     check('client: feed polls every 10s with a new-posts pill', appJs.text.includes('FEED_POLL_MS = 10000') && appJs.text.includes('new-posts-pill') && appJs.text.includes('setInterval'));
+    check('client: posting a comment appends instantly (no card refresh + reopen)', appJs.text.includes('commentsData.push(r.comment)') && appJs.text.includes('writeCommentsCache(postId, commentsData)'));
     const i18nJs = await api('GET', '/i18n.js', null);
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
 
