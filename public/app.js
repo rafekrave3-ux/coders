@@ -353,7 +353,27 @@ async function loadServerPrefs() {
 }
 
 /* ---------- routing ---------- */
-function go(view, param) { state.view = view; state.viewParam = param || null; state.drawer = false; state.modal = null; window.scrollTo(0, 0); render(); }
+/* go() also keeps location.hash in sync with the view, so the browser
+   back/refresh and profile links always land on the right page. Before
+   this, go() never touched the hash: tapping a profile link whose hash
+   was already in the URL fired no hashchange (nothing happened), and
+   refreshing a profile fell back to the logged-in user's own profile
+   (boot called go(view) without the param). Setting the hash fires a
+   hashchange event — the _skipHash flag tells that handler the render
+   already happened in this go() call. */
+function go(view, param) {
+  state.view = view; state.viewParam = param || null; state.drawer = false; state.modal = null; window.scrollTo(0, 0);
+  var h = "";
+  if (view === "profile" && param) h = "#/profile/" + param;
+  else if (view === "community" && param) h = "#/community/" + param;
+  else if (view === "job" && param) h = "#/job/" + param;
+  else if (view === "article" && param) h = "#/article/" + param;
+  else if (view === "chat" && param) h = "#/chat/" + param;
+  else if (view === "post" && param) h = "#/post/" + param;
+  else if (view === "search") h = "#/search?q=" + encodeURIComponent(param || "");
+  if (h !== (location.hash || "")) { state._skipHash = true; location.hash = h; }
+  render();
+}
 function parseHash() {
   var h = location.hash || "";
   var m = h.match(/^#\/profile\/([a-z0-9_]+)/i); if (m) return { view: "profile", param: m[1] };
@@ -366,6 +386,7 @@ function parseHash() {
   return null;
 }
 window.addEventListener("hashchange", function () {
+  if (state._skipHash) { state._skipHash = false; return; }
   var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
 });
 /* Escape closes the compose modal (asks first if the draft has content) —
@@ -407,7 +428,7 @@ async function boot() {
       var s = await api("/api/session"); state.user = s.user;
       await loadServerPrefs();
       if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
-      else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home"); }
+      else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); }
       return;
     } catch (e) { state.token = null; localStorage.removeItem("coders_token"); }
   }

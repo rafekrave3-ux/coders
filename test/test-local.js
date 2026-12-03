@@ -397,6 +397,7 @@ async function main() {
     check('client: profile has a message button + my-analytics link', appJs.text.includes('id="pf-msg"') && appJs.text.includes('id="pf-analytics"') && appJs.text.includes('/api/conversations", { method: "POST"'));
     check('client: compose modal can post into a community', appJs.text.includes('cp-community') && appJs.text.includes('community_id'));
     check('client: single-post view for notification clicks', appJs.text.includes('renderPost') && appJs.text.includes('data-notif-post'));
+    check('client: go() syncs location.hash + boot keeps the profile param on refresh', appJs.text.includes('state._skipHash') && appJs.text.includes('h = "#/profile/" + param') && appJs.text.includes('go(state.view || "home", state.viewParam)') && appJs.text.includes('if (state._skipHash) { state._skipHash = false; return; }'));
     const assetsJs = await api('GET', '/assets.js', null);
     check('client assets carry the Koby emoji image', assetsJs.status === 200 && assetsJs.text.includes('kobyEmoji: "data:image/webp;base64,'));
     const i18nJs = await api('GET', '/i18n.js', null);
