@@ -34,7 +34,7 @@
     var d = (window.CODERS_I18N && CODERS_I18N[lang]) || {};
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
-    document.body.classList.toggle('light', (localStorage.getItem('coders_theme')||'dark') === 'light');
+    document.body.classList.toggle('dark', (localStorage.getItem('coders_theme')||'light') === 'dark');
     document.getElementById('pg-title').textContent = d['static_'+key+'_title'] || key;
     document.getElementById('pg-body').innerHTML = d['static_'+key+'_body'] || '';
     document.title = (d['static_'+key+'_title'] || key) + ' — Coders';

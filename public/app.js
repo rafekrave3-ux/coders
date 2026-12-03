@@ -11,7 +11,7 @@ function escAttr(s) { return esc(s); }
 var state = {
   token: localStorage.getItem("coders_token") || null,
   user: null, lang: localStorage.getItem("coders_lang") || "ar",
-  theme: localStorage.getItem("coders_theme") || "dark",
+  theme: localStorage.getItem("coders_theme") || "light",
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
   wiz: null, compose: null, profileData: null
@@ -140,7 +140,7 @@ function reactionMeta(kind) { for (var i = 0; i < REACTIONS.length; i++) if (REA
 function applyPrefs() {
   document.documentElement.lang = state.lang;
   document.documentElement.dir = state.lang === "ar" ? "rtl" : "ltr";
-  document.body.classList.toggle("light", state.theme === "light");
+  document.body.classList.toggle("dark", state.theme === "dark");
   localStorage.setItem("coders_lang", state.lang);
   localStorage.setItem("coders_theme", state.theme);
 }

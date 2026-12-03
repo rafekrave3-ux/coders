@@ -370,7 +370,7 @@ app.post('/api/onboarding/complete', requireAuth, async (req, res) => {
 // ---- preferences (theme + language, server-side) ----
 app.get('/api/preferences', requireAuth, async (req, res) => {
   const p = await db.getPreferences(req.user.id);
-  res.json(p ? { lang: p.lang, theme: p.theme, saved: true } : { lang: 'ar', theme: 'dark', saved: false });
+  res.json(p ? { lang: p.lang, theme: p.theme, saved: true } : { lang: 'ar', theme: 'light', saved: false });
 });
 app.post('/api/preferences', requireAuth, async (req, res) => {
   const { lang, theme } = req.body || {};

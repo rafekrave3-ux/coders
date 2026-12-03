@@ -1,19 +1,22 @@
-/* Coders — X-2027 dark-first style. System fonts only, no external assets. */
+/* Coders — X-2027 style, LIGHT first. System fonts only, no external assets. */
 :root{
-  --bg:#000; --surface:#000; --surface2:#16181c; --surface3:#1d1f24;
-  --border:#2f3336; --border2:#536471;
-  --text:#e7e9ea; --muted:#71767b; --muted2:#8b98a5;
-  --accent:#1d9bf0; --accent-hover:#1a8cd8; --accent-soft:rgba(29,155,240,.12);
-  --red:#f4212e; --red-soft:rgba(244,33,46,.12);
-  --green:#00ba7c; --green-soft:rgba(0,186,124,.12);
-  --blue-soft:rgba(29,155,240,.1);
-  --radius:16px;
-}
-body.light{
   --bg:#fff; --surface:#fff; --surface2:#f7f9f9; --surface3:#eff3f4;
   --border:#eff3f4; --border2:#cfd9de;
   --text:#0f1419; --muted:#536471; --muted2:#536471;
-  --accent-soft:rgba(29,155,240,.1);
+  --accent:#1d9bf0; --accent-hover:#1a8cd8; --accent-soft:rgba(29,155,240,.1);
+  --red:#f4212e; --red-soft:rgba(244,33,46,.12);
+  --green:#00ba7c; --green-soft:rgba(0,186,124,.12);
+  --blue-soft:rgba(29,155,240,.1);
+  --shadow:0 8px 30px rgba(101,119,134,.25);
+  --radius:16px;
+}
+/* Dark mode is opt-in only (theme toggle / saved preference). */
+body.dark{
+  --bg:#000; --surface:#000; --surface2:#16181c; --surface3:#1d1f24;
+  --border:#2f3336; --border2:#536471;
+  --text:#e7e9ea; --muted:#71767b; --muted2:#8b98a5;
+  --accent-soft:rgba(29,155,240,.12);
+  --shadow:0 8px 30px rgba(0,0,0,.5);
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
@@ -40,23 +43,29 @@ img{max-width:100%}
 .logo-row .mark{font-size:26px;font-weight:800}
 .logo-row .mark b{color:var(--accent)}
 .nav-item{display:flex;align-items:center;gap:16px;padding:12px 16px;border-radius:999px;
-  font-size:19px;font-weight:400;color:var(--text);background:none;border:0;width:100%;text-align:start}
+  font-size:20px;font-weight:400;color:var(--text);background:none;border:0;width:100%;text-align:start}
 .nav-item:hover{background:var(--surface3)}
 .nav-item.active{font-weight:800}
 .nav-item svg{width:26px;height:26px;flex:none}
 .nav-item .badge{background:var(--accent);color:#fff;font-size:11px;border-radius:999px;padding:2px 7px;font-weight:700}
-.compose-btn{margin:14px 0;background:var(--accent);color:#fff;border:0;border-radius:999px;
-  padding:14px;font-size:17px;font-weight:700}
-.compose-btn:hover{background:var(--accent-hover)}
+/* X-style Post button: black pill in light mode, white pill in dark mode.
+   The pen icon MUST be sized — an unsized SVG defaults to 300x150 and
+   blew the button up into a giant circle. */
+.compose-btn{margin:14px 0;background:var(--text);color:var(--bg);border:0;border-radius:999px;
+  padding:14px;font-size:17px;font-weight:700;width:100%;
+  display:flex;align-items:center;justify-content:center;gap:8px}
+.compose-btn:hover{opacity:.9}
+.compose-btn svg{width:24px;height:24px;flex:none}
 .side-user{margin-top:auto;display:flex;align-items:center;gap:10px;padding:10px;border-radius:999px;border:0;background:none;color:var(--text);width:100%;text-align:start}
 .side-user:hover{background:var(--surface3)}
 .main{width:600px;min-height:100vh;border-inline:1px solid var(--border)}
 .rail{width:350px;padding:8px 16px;position:sticky;top:0;height:100vh;overflow:auto}
-.rail-card{background:var(--surface2);border-radius:var(--radius);padding:14px;margin-bottom:16px}
-.rail-card h2{font-size:20px;margin:0 0 12px}
-.trend{padding:10px 0;border-bottom:1px solid var(--border)}
-.trend:last-child{border-bottom:0}
-.sugg-row{display:flex;align-items:center;gap:10px;padding:8px 0}
+.rail-card{background:var(--surface2);border-radius:var(--radius);padding:16px;margin-bottom:16px}
+.rail-card h2{font-size:20px;font-weight:800;margin:0 0 12px}
+.trend{padding:12px;border-radius:12px}
+.trend:hover{background:var(--surface3)}
+.sugg-row{display:flex;align-items:center;gap:10px;padding:10px;border-radius:12px}
+.sugg-row:hover{background:var(--surface3)}
 .sugg-row .who{flex:1;min-width:0}
 .sugg-row .who .nm{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sugg-row .who .hd{color:var(--muted);font-size:14px}
@@ -74,7 +83,7 @@ img{max-width:100%}
 .btn-ghost{background:transparent;color:var(--text);border:1px solid var(--border2);border-radius:999px;padding:8px 16px;font-weight:700}
 .link-btn{background:none;border:0;color:var(--accent);padding:0;font-size:14px}
 .topbar{position:sticky;top:0;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(12px);z-index:20;border-bottom:1px solid var(--border)}
-.topbar h1{font-size:20px;margin:0;padding:14px 16px}
+.topbar h1{font-size:20px;font-weight:800;margin:0;padding:14px 16px}
 .tabs{display:flex}
 .tab{flex:1;padding:16px;background:none;border:0;color:var(--muted);font-size:15px;font-weight:700;position:relative}
 .tab.active{color:var(--text)}
@@ -85,17 +94,23 @@ img{max-width:100%}
 
 /* ---------- posts ---------- */
 .post{border-bottom:1px solid var(--border);padding:14px 16px;display:flex;gap:12px}
+.post:hover{background:var(--surface2)}
 .post-body{flex:1;min-width:0}
 .post-head{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
 .post-head .nm{font-weight:800}
 .post-head .hd,.post-head .tm{color:var(--muted);font-size:14px}
 .post-text{white-space:pre-wrap;word-break:break-word;margin:4px 0 8px}
 .post-text a{color:var(--accent)}
-.code-block{background:var(--surface2);border:1px solid var(--border);border-radius:12px;overflow:hidden;margin:8px 0}
-.code-head{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:var(--surface3);font-size:13px;color:var(--muted)}
-.code-body{display:flex;overflow-x:auto}
-.code-lines{padding:10px 0 10px 12px;color:var(--muted);text-align:end;font-size:13px;line-height:1.6;user-select:none;flex:none}
-.code-body pre{margin:0;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;white-space:pre;flex:1}
+/* Code is always LTR, even on the RTL (Arabic) page: without direction:ltr
+   the braces and lines render jumbled. Line numbers sit in a gutter on the
+   LEFT, code exactly as written. */
+.code-block{background:var(--surface2);border:1px solid var(--border);border-radius:12px;overflow:hidden;margin:8px 0;direction:ltr;text-align:left}
+.code-head{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:var(--surface3);font-size:13px;color:var(--muted);direction:ltr}
+.code-head .link-btn{display:inline-flex;align-items:center;gap:6px}
+.code-head .link-btn svg{width:16px;height:16px;flex:none}
+.code-body{display:flex;overflow-x:auto;direction:ltr}
+.code-lines{padding:10px 0 10px 12px;color:var(--muted);text-align:right;font-size:13px;line-height:1.6;user-select:none;flex:none}
+.code-body pre{margin:0;padding:10px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;line-height:1.6;white-space:pre;flex:1;direction:ltr;text-align:left;unicode-bidi:plaintext}
 .post-images{display:grid;gap:4px;border-radius:12px;overflow:hidden;margin:8px 0}
 .post-images.cols-1{grid-template-columns:1fr}
 .post-images.cols-2{grid-template-columns:1fr 1fr}
@@ -104,7 +119,8 @@ img{max-width:100%}
 .badge-paid{background:rgba(255,214,0,.15);color:#ffd600;border:1px solid rgba(255,214,0,.4)}
 .badge-ai{background:var(--accent-soft);color:var(--accent);border:1px solid rgba(29,155,240,.4)}
 .poll{margin:8px 0}
-.poll-opt{display:block;width:100%;text-align:start;background:none;border:1px solid var(--border2);border-radius:999px;padding:10px 14px;margin:6px 0;position:relative;overflow:hidden;color:var(--text)}
+.poll-opt{display:block;width:100%;text-align:start;background:none;border:1px solid var(--border2);border-radius:999px;padding:10px 14px;margin:6px 0;position:relative;overflow:hidden;color:var(--text);font-weight:700}
+.poll-opt:hover{border-color:var(--accent)}
 .poll-opt .fill{position:absolute;inset:0;background:var(--accent-soft);z-index:0}
 .poll-opt .lbl{position:relative;z-index:1;display:flex;justify-content:space-between}
 .poll-opt.voted{border-color:var(--accent)}
@@ -117,7 +133,7 @@ img{max-width:100%}
 .act.green:hover{color:var(--green)} .act.green.on{color:var(--green)}
 .react-wrap{position:relative}
 .react-picker{position:absolute;bottom:38px;inset-inline-start:-10px;display:flex;gap:4px;background:var(--surface2);
-  border:1px solid var(--border);border-radius:999px;padding:6px;z-index:30;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+  border:1px solid var(--border);border-radius:999px;padding:6px;z-index:30;box-shadow:var(--shadow)}
 .react-picker img{width:40px;height:40px;border-radius:50%;cursor:pointer}
 .react-picker img:hover{transform:scale(1.25)}
 .react-img{width:22px;height:22px;vertical-align:-5px}
@@ -197,10 +213,14 @@ img{max-width:100%}
 .toggle-row{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid var(--border)}
 .toggle-row input{width:auto}
 .reply-menu{position:relative}
-.reply-menu .menu{position:absolute;top:40px;inset-inline-start:0;background:var(--surface2);border:1px solid var(--border);border-radius:12px;min-width:260px;z-index:40;box-shadow:0 8px 30px rgba(0,0,0,.5);overflow:hidden}
+.reply-menu .menu{position:absolute;top:40px;inset-inline-start:0;background:var(--surface2);border:1px solid var(--border);border-radius:12px;min-width:260px;z-index:40;box-shadow:var(--shadow);overflow:hidden}
 .reply-menu .menu button{display:block;width:100%;text-align:start;background:none;border:0;color:var(--text);padding:12px 14px;font-size:14px}
 .reply-menu .menu button:hover{background:var(--surface3)}
 .reply-menu .menu button.on{color:var(--accent);font-weight:700}
+
+/* X-style search: rounded-full light-grey field. */
+#search-box{border-radius:999px;background:var(--surface3);border:1px solid transparent;padding:12px 16px}
+#search-box:focus{border-color:var(--accent);outline:none}
 
 /* ---------- admin / tables ---------- */
 .stat-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:12px 0}
@@ -235,7 +255,7 @@ img{max-width:100%}
 .static-page .lang-switch{margin:12px 0}
 
 /* ---------- responsive ---------- */
-@media (max-width:1100px){.rail{display:none}.sidebar{width:90px}.sidebar .nav-label,.sidebar .mark,.compose-btn .lbl,.side-user .who{display:none}.nav-item{justify-content:center;padding:14px}.compose-btn{padding:14px 0}.side-user{justify-content:center}}
+@media (max-width:1100px){.rail{display:none}.sidebar{width:90px}.sidebar .nav-label,.sidebar .mark,.compose-btn .lbl,.side-user .who{display:none}.nav-item{justify-content:center;padding:14px}.compose-btn{width:52px;height:52px;border-radius:50%;padding:0;margin:14px auto}.side-user{justify-content:center}}
 @media (max-width:700px){
   .sidebar{display:none}
   .main{width:100%;border:0}
