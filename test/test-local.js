@@ -353,22 +353,24 @@ async function main() {
     check('reset-password is POST-only (404 on GET)', resetGone.status === 404);
 
     // --- mascot / favicon + site name (OG + JSON-LD) ---
-    const mascot = await fetch(`${BASE}/mascot.png`);
+    // Production URLs are under /api/ (Vercel only routes /api/* to the app;
+    // the bare /mascot.png and /favicon.ico paths 404 there). Test the /api/ ones.
+    const mascot = await fetch(`${BASE}/api/mascot.png`);
     const mascotBuf = Buffer.from(await mascot.arrayBuffer());
-    check('GET /mascot.png returns a real PNG', mascot.status === 200
+    check('GET /api/mascot.png returns a real PNG', mascot.status === 200
       && (mascot.headers.get('content-type') || '').includes('image/png')
       && mascotBuf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
       && (mascot.headers.get('cache-control') || '').includes('max-age=31536000'),
     `${mascot.status} ${mascot.headers.get('content-type')}`);
-    const fav = await fetch(`${BASE}/favicon.ico`);
+    const fav = await fetch(`${BASE}/api/favicon.ico`);
     const favBuf = Buffer.from(await fav.arrayBuffer());
-    check('GET /favicon.ico returns the same PNG', fav.status === 200
+    check('GET /api/favicon.ico returns the same PNG', fav.status === 200
       && (fav.headers.get('content-type') || '').includes('image/png')
       && favBuf.equals(mascotBuf));
     const home = await api('GET', '/');
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
-    check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/favicon.ico'));
+    check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {

@@ -832,6 +832,12 @@ function serveMascotPng(req, res) {
 }
 app.get('/mascot.png', serveMascotPng);
 app.get('/favicon.ico', serveMascotPng);
+// Same routes under /api/ — these are the production URLs. On Vercel only
+// /api/* reaches this app (vercel.json rewrite); /mascot.png and
+// /favicon.ico are answered by static file serving and 404, so og:image
+// and the tab icon must point at the /api/ paths (see public/index.html).
+app.get('/api/mascot.png', serveMascotPng);
+app.get('/api/favicon.ico', serveMascotPng);
 
 // ---- static site + SPA fallback ----
 // Explicit page routes (mirror the vercel.json rewrites) so local runs
