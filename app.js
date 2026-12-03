@@ -1,0 +1,732 @@
+// Coders (كودرز) — standalone Express app.
+//
+// REST port of the artifact's 42 actions (kwdrz-2), same request/response
+// shapes and validation rules, rebuilt from the spec — not a copy of the
+// artifact build. Runs as one serverless function on Vercel (api/index.js)
+// or standalone with `npm start` (server.js).
+//
+// Auth: stateless HMAC tokens (Mirsal pattern), `Authorization: Bearer`.
+// Passwords: scrypt hashes. Images: base64 data URIs (client compresses
+// before upload, like Mirsal), stored in the DB — no object storage needed.
+import express from 'express';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createDb, publicUser } from './lib/db.js';
+import { hashPassword, checkPassword, issueToken, verifyToken, getSecret } from './lib/auth.js';
+import { seedIfEmpty } from './lib/seed.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SECRET = getSecret();
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'rafekrave3@gmail.com').toLowerCase();
+const db = createDb();
+
+// ---- constants (from the artifact spec) ----
+export const REACTION_KINDS = ['like', 'love', 'sad', 'laugh', 'angry'];
+export const REPLY_POLICIES = ['everyone', 'following', 'followers_and_following', 'mentioned', 'verified'];
+export const LINK_PLATFORMS = ['github', 'x', 'linkedin', 'youtube', 'instagram', 'facebook', 'telegram', 'whatsapp', 'email', 'website'];
+export const INTERESTS = {
+  programming: ['web', 'mobile', 'backend', 'ai', 'games', 'security', 'devops', 'open-source'],
+  design: ['ui-ux', 'graphic', 'branding', 'motion', '3d'],
+  photography: ['photography', 'videography', 'photo-editing'],
+};
+export const ALL_INTERESTS = Object.values(INTERESTS).flat();
+export const VERIFY_MIN_FOLLOWERS = 100;
+export const VERIFY_MIN_POSTS = 10;
+export const VERIFY_MIN_ACCOUNT_AGE_DAYS = 30;
+const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // after client-side compression
+
+const app = express();
+app.use(express.json({ limit: '12mb' }));
+app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
+
+// ---- rate limit (Mirsal pattern: 200 req / 60 s per IP on /api) ----
+const hits = new Map();
+app.use('/api', (req, res, next) => {
+  const now = Date.now();
+  const arr = (hits.get(req.ip) || []).filter((t) => now - t < 60_000);
+  arr.push(now); hits.set(req.ip, arr);
+  if (arr.length > 200) return res.status(429).json({ error: 'too many requests, try again in a minute' });
+  next();
+});
+
+// ---- helpers ----
+function bad(res, status, error) { return res.status(status).json({ error }); }
+function dataUriSizeBytes(uri) {
+  const m = /^data:([^;]+);base64,(.+)$/.exec(uri || '');
+  if (!m) return -1;
+  return Math.floor((m[2].length * 3) / 4);
+}
+function validImageDataUri(uri, maxBytes = MAX_IMAGE_BYTES) {
+  if (typeof uri !== 'string') return false;
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(uri);
+  if (!m) return false;
+  return dataUriSizeBytes(uri) <= maxBytes && dataUriSizeBytes(uri) > 0;
+}
+
+async function requireAuth(req, res, next) {
+  try {
+    const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const userId = verifyToken(token, SECRET);
+    if (!userId) return bad(res, 401, 'sign in required');
+    const user = await db.getUserById(userId);
+    if (!user) return bad(res, 401, 'sign in required');
+    if (user.suspended) return bad(res, 403, 'this account is suspended');
+    req.user = user;
+    next();
+  } catch (e) { console.error(e); bad(res, 500, 'auth failed'); }
+}
+function requireAdmin(req, res, next) {
+  if (!req.user.is_admin) return bad(res, 403, 'admin only');
+  next();
+}
+const optionalAuth = async (req, res, next) => {
+  const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  const userId = verifyToken(token, SECRET);
+  if (userId) {
+    const user = await db.getUserById(userId);
+    if (user && !user.suspended) req.user = user;
+  }
+  next();
+};
+
+// ---- reply policy (server-side enforcement, same rules as the artifact) ----
+export async function canReplyToPost(post, viewer) {
+  if (!viewer) return false;
+  if (viewer.id === post.user_id) return true;
+  switch (post.reply_policy || 'everyone') {
+    case 'everyone': return true;
+    case 'following': return db.isFollowing(post.user_id, viewer.id);
+    case 'followers_and_following': {
+      // author follows the viewer, OR the viewer follows someone the author follows
+      if (await db.isFollowing(post.user_id, viewer.id)) return true;
+      const authorFollowing = await db.getFollowingIds(post.user_id);
+      const viewerFollowing = new Set(await db.getFollowingIds(viewer.id));
+      return authorFollowing.some((id) => viewerFollowing.has(id));
+    }
+    case 'mentioned': return (post.content || '').includes(`@${viewer.handle}`);
+    case 'verified': return !!viewer.verified;
+    default: return true;
+  }
+}
+
+// ---- verification progress / auto-verify ----
+export async function verificationProgress(userId) {
+  const user = await db.getUserById(userId);
+  const followers = await db.countFollowers(userId);
+  const posts = await db.countUserPosts(userId);
+  const ageDays = Math.floor((Date.now() - new Date(user.created_at).getTime()) / 86400000);
+  const unmet = [];
+  if (followers < VERIFY_MIN_FOLLOWERS) unmet.push(`followers:${followers}/${VERIFY_MIN_FOLLOWERS}`);
+  if (posts < VERIFY_MIN_POSTS) unmet.push(`posts:${posts}/${VERIFY_MIN_POSTS}`);
+  if (ageDays < VERIFY_MIN_ACCOUNT_AGE_DAYS) unmet.push(`account_age:${ageDays}/${VERIFY_MIN_ACCOUNT_AGE_DAYS}d`);
+  return { followers, posts, ageDays, met: unmet.length === 0, unmet };
+}
+async function maybeAutoVerify(userId) {
+  const user = await db.getUserById(userId);
+  if (!user || user.verified) return false;
+  const p = await verificationProgress(userId);
+  if (!p.met) return false;
+  await db.updateUser(userId, { verified: true });
+  const latest = await db.getLatestVerificationRequest(userId);
+  if (!latest || latest.status !== 'approved') {
+    await db.createVerificationRequest({ user_id: userId, category: 'auto', reason: 'auto-verified: thresholds met (100 followers, 10 posts, 30 days)' });
+    const reqs = await db.listVerificationRequests({ status: 'pending' });
+    const mine = reqs.filter((r) => r.user_id === userId);
+    for (const r of mine) await db.decideVerification(r.id, 'approve');
+  }
+  return true;
+}
+
+// ---- feed composition (bulk fetches, few queries per feed load) ----
+async function enrichPosts(posts, viewerId) {
+  const ids = posts.map((p) => p.id);
+  const authorIds = [...new Set(posts.map((p) => p.user_id))];
+  const [
+    authors, images, options, voteCounts, myVotes,
+    reactionCounts, myReactions, commentCounts, repostCounts, myReposts, myBookmarks,
+  ] = await Promise.all([
+    db.getUsersByIds(authorIds),
+    db.listPostImagesBulk(ids),
+    db.listPollOptionsBulk(ids),
+    db.countPollVotesBulk(ids),
+    viewerId ? db.getPollVotesBulk(ids, viewerId) : Promise.resolve({}),
+    db.countReactionsBulk(ids),
+    viewerId ? db.getReactionsBulk(ids, viewerId) : Promise.resolve({}),
+    db.countCommentsBulk(ids),
+    db.countRepostsBulk(ids),
+    viewerId ? db.getRepostsBulk(ids, viewerId) : Promise.resolve(new Set()),
+    viewerId ? db.getBookmarksBulk(ids, viewerId) : Promise.resolve(new Set()),
+  ]);
+  const authorMap = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  return Promise.all(posts.map(async (p) => {
+    const opts = (options[p.id] || []).map((o) => {
+      const votes = (voteCounts[p.id] || {})[o.id] || 0;
+      return { ...o, votes };
+    });
+    const totalVotes = opts.reduce((s, o) => s + o.votes, 0);
+    const counts = reactionCounts[p.id] || {};
+    return {
+      ...p,
+      author: authorMap.get(p.user_id) || null,
+      images: (images[p.id] || []).map((im) => im.image),
+      pollOptions: opts.map((o) => ({ ...o, percent: totalVotes ? Math.round((o.votes / totalVotes) * 100) : 0 })),
+      myVote: myVotes[p.id] ?? null,
+      totalVotes,
+      reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])),
+      myReaction: myReactions[p.id] ?? null,
+      commentsCount: commentCounts[p.id] || 0,
+      repostsCount: repostCounts[p.id] || 0,
+      reposted: myReposts.has(p.id),
+      bookmarked: myBookmarks.has(p.id),
+      canReply: viewerId ? await canReplyToPost(p, await db.getUserById(viewerId)) : false,
+    };
+  }));
+}
+
+// ---- API ----
+app.get('/api/health', (req, res) => res.json({ ok: true, db: db.kind, now: new Date().toISOString() }));
+
+// ---- auth ----
+app.post('/api/auth/signin', async (req, res) => {
+  try {
+    const { name, email, provider = 'email', password } = req.body || {};
+    if (!name || String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
+    if (!email || !GMAIL_RE.test(String(email))) return bad(res, 400, 'a Gmail address is required');
+    const cleanEmail = String(email).toLowerCase();
+    const cleanProvider = provider === 'google' ? 'google' : 'email';
+    let user = await db.getUserByEmail(cleanEmail);
+    if (user) {
+      if (user.suspended) return bad(res, 403, 'this account is suspended');
+      if (user.password_hash) {
+        if (!password || !checkPassword(String(password), user.password_hash)) {
+          return bad(res, 401, 'wrong password');
+        }
+      }
+      if (String(name).trim() !== user.name) user = await db.updateUser(user.id, { name: String(name).trim() });
+      if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true });
+    } else {
+      // New account: handle derived from the email prefix, made unique.
+      const base = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 20) || 'user';
+      let handle = base.length >= 3 ? base : `${base}01`;
+      let n = 1;
+      while (await db.getUserByHandle(handle)) { n += 1; handle = `${base}${n}`.slice(0, 24); }
+      const stats = await db.stats().catch(() => ({ users: 0 }));
+      // First human account becomes admin (artifact rule) — seeds don't
+      // count: an admin already exists once @coders or any human is admin.
+      const all = await db.listUsers({ limit: 1000 });
+      const anyAdmin = all.users.some((u) => u.is_admin);
+      const isFirstHuman = stats.users === 0 || !anyAdmin;
+      user = await db.createUser({
+        name: String(name).trim(), handle, email: cleanEmail,
+        auth_provider: cleanProvider, password_hash: null,
+        bio: '', location: '', website: '', avatar: null, cover: null,
+        verified: false, is_admin: cleanEmail === ADMIN_EMAIL || isFirstHuman,
+        suspended: false, onboarded: false, discoverable_by_email: true,
+      });
+    }
+    const token = issueToken(user.id, SECRET);
+    res.json({ token, user: publicUser(user), onboarded: !!user.onboarded });
+  } catch (e) { console.error(e); bad(res, 500, 'sign in failed'); }
+});
+
+app.post('/api/auth/signout', (req, res) => res.json({ ok: true }));
+// (Tokens are stateless — the client drops its copy. Kept for API parity.)
+
+app.get('/api/session', requireAuth, (req, res) => {
+  res.json({ user: publicUser(req.user) });
+});
+
+app.get('/api/users/check-handle', async (req, res) => {
+  const handle = String(req.query.handle || '').toLowerCase();
+  if (!HANDLE_RE.test(handle)) return res.json({ available: false, error: 'handle must be 3-24 lowercase letters, digits or _' });
+  const taken = await db.getUserByHandle(handle);
+  res.json({ available: !taken });
+});
+
+// ---- onboarding (6 steps, new accounts only) ----
+app.post('/api/onboarding/complete', requireAuth, async (req, res) => {
+  try {
+    const me = req.user;
+    if (me.onboarded) return res.json({ user: publicUser(me) });
+    const { birthDate, gender, name, handle, password, discoverableByEmail, interests, avatar } = req.body || {};
+    if (!birthDate || Number.isNaN(Date.parse(birthDate))) return bad(res, 400, 'a valid birth date is required');
+    if (!['male', 'female'].includes(gender)) return bad(res, 400, 'gender is required (male/female)');
+    if (!name || String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
+    const cleanHandle = String(handle || '').toLowerCase();
+    if (!HANDLE_RE.test(cleanHandle)) return bad(res, 400, 'handle must be 3-24 lowercase letters, digits or _');
+    const taken = await db.getUserByHandle(cleanHandle);
+    if (taken && taken.id !== me.id) return bad(res, 400, 'this handle is already taken');
+    // Password: REQUIRED for email signups, optional for Google signups.
+    let passwordHash = me.password_hash;
+    if (me.auth_provider === 'email') {
+      if (!password || String(password).length < 8) return bad(res, 400, 'password is required for email signup (at least 8 characters)');
+      passwordHash = hashPassword(String(password));
+    } else if (password) {
+      if (String(password).length < 8) return bad(res, 400, 'password must be at least 8 characters');
+      passwordHash = hashPassword(String(password));
+    }
+    if (avatar && !validImageDataUri(avatar)) return bad(res, 400, 'avatar must be an image under 2MB');
+    const patch = {
+      dob: birthDate, gender, name: String(name).trim(), handle: cleanHandle,
+      password_hash: passwordHash,
+      discoverable_by_email: discoverableByEmail !== false,
+      onboarded: true,
+    };
+    if (avatar) patch.avatar = avatar;
+    const user = await db.updateUser(me.id, patch);
+    if (Array.isArray(interests)) {
+      await db.setInterests(me.id, interests.filter((i) => ALL_INTERESTS.includes(i)));
+    }
+    res.json({ user: publicUser(user) });
+  } catch (e) { console.error(e); bad(res, 500, 'onboarding failed'); }
+});
+
+// ---- preferences (theme + language, server-side) ----
+app.get('/api/preferences', requireAuth, async (req, res) => {
+  const p = await db.getPreferences(req.user.id);
+  res.json(p ? { lang: p.lang, theme: p.theme, saved: true } : { lang: 'ar', theme: 'dark', saved: false });
+});
+app.post('/api/preferences', requireAuth, async (req, res) => {
+  const { lang, theme } = req.body || {};
+  if (lang && !['ar', 'en'].includes(lang)) return bad(res, 400, 'lang must be ar or en');
+  if (theme && !['dark', 'light'].includes(theme)) return bad(res, 400, 'theme must be dark or light');
+  const p = await db.setPreferences(req.user.id, { lang, theme });
+  res.json({ lang: p.lang, theme: p.theme, saved: true });
+});
+
+// ---- feed / posts ----
+app.get('/api/feed', optionalAuth, async (req, res) => {
+  try {
+    const tab = req.query.tab === 'following' ? 'following' : 'foryou';
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const posts = await db.listFeed({ tab, viewerId: req.user?.id || null, limit, offset });
+    res.json({ posts: await enrichPosts(posts, req.user?.id || null) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not load feed'); }
+});
+
+app.get('/api/posts/:id', optionalAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  if (post.created_at > new Date().toISOString() && (!req.user || req.user.id !== post.user_id)) {
+    return bad(res, 404, 'post not found');
+  }
+  res.json({ post: (await enrichPosts([post], req.user?.id || null))[0] });
+});
+
+app.post('/api/posts', requireAuth, async (req, res) => {
+  try {
+    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false } = req.body || {};
+    if (!['text', 'code', 'poll'].includes(type)) return bad(res, 400, 'type must be text, code or poll');
+    if (String(content).length > 500) return bad(res, 400, 'post text is limited to 500 characters');
+    if (type === 'code') {
+      if (!code || String(code).length > 4000) return bad(res, 400, 'code is required (max 4000 characters)');
+      if (codeLang && String(codeLang).length > 30) return bad(res, 400, 'language name is too long');
+    }
+    if (type === 'poll') {
+      if (!Array.isArray(pollOptions) || pollOptions.length < 2 || pollOptions.length > 4) return bad(res, 400, 'a poll needs 2-4 options');
+      if (pollOptions.some((o) => !o || String(o).length > 40)) return bad(res, 400, 'poll options are limited to 40 characters each');
+    }
+    if (!Array.isArray(images) || images.length > 4) return bad(res, 400, 'at most 4 images per post');
+    if (images.some((im) => !validImageDataUri(im))) return bad(res, 400, 'images must be valid images under 2MB each');
+    if (!REPLY_POLICIES.includes(replyPolicy)) return bad(res, 400, 'invalid reply policy');
+    let createdAt = new Date().toISOString();
+    if (scheduledFor) {
+      const when = new Date(scheduledFor);
+      if (Number.isNaN(when.getTime())) return bad(res, 400, 'invalid scheduled time');
+      if (when.getTime() <= Date.now()) return bad(res, 400, 'scheduled time must be in the future');
+      createdAt = when.toISOString(); // artifact rule: created_at is the scheduled instant
+    }
+    const post = await db.createPost({
+      user_id: req.user.id, type, content: String(content),
+      code: type === 'code' ? String(code) : null,
+      code_lang: type === 'code' ? (codeLang ? String(codeLang) : null) : null,
+      reply_policy: replyPolicy, disclose_paid: !!disclosePaid, disclose_ai: !!discloseAi,
+      created_at: createdAt,
+    });
+    if (type === 'poll') await db.addPollOptions(post.id, pollOptions.map(String));
+    if (images.length) await db.addPostImages(post.id, images);
+    await maybeAutoVerify(req.user.id);
+    res.status(201).json({ post: (await enrichPosts([post], req.user.id))[0] });
+  } catch (e) { console.error(e); bad(res, 500, 'could not create post'); }
+});
+
+app.delete('/api/posts/:id', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  if (post.user_id !== req.user.id && !req.user.is_admin) return bad(res, 403, 'not allowed');
+  await db.deletePost(post.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/scheduled', requireAuth, async (req, res) => {
+  const posts = await db.listScheduledPosts(req.user.id);
+  res.json({ posts: await enrichPosts(posts, req.user.id) });
+});
+app.delete('/api/scheduled/:id', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  if (post.user_id !== req.user.id) return bad(res, 403, 'not allowed');
+  if (post.created_at <= new Date().toISOString()) return bad(res, 400, 'this post is already published');
+  await db.deletePost(post.id);
+  res.json({ ok: true });
+});
+
+// ---- comments (reply policy enforced server-side) ----
+app.get('/api/posts/:id/comments', optionalAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  const comments = await db.listComments(post.id);
+  const authors = await db.getUsersByIds([...new Set(comments.map((c) => c.user_id))]);
+  const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  res.json({ comments: comments.map((c) => ({ ...c, author: map.get(c.user_id) || null })) });
+});
+
+app.post('/api/posts/:id/comments', requireAuth, async (req, res) => {
+  try {
+    const post = await db.getPostById(req.params.id);
+    if (!post) return bad(res, 404, 'post not found');
+    if (post.created_at > new Date().toISOString()) return bad(res, 404, 'post not found');
+    const { content } = req.body || {};
+    if (!content || !String(content).trim()) return bad(res, 400, 'comment is required');
+    if (String(content).length > 500) return bad(res, 400, 'comment is limited to 500 characters');
+    if (!(await canReplyToPost(post, req.user))) {
+      return bad(res, 403, 'the author limited who can reply to this post');
+    }
+    const comment = await db.addComment(post.id, req.user.id, String(content).trim());
+    res.status(201).json({ comment: { ...comment, author: publicUser(req.user) } });
+  } catch (e) { console.error(e); bad(res, 500, 'could not add comment'); }
+});
+
+// ---- reactions / polls / reposts / bookmarks ----
+app.post('/api/posts/:id/react', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  const { kind } = req.body || {};
+  if (kind !== null && !REACTION_KINDS.includes(kind)) return bad(res, 400, 'invalid reaction');
+  await db.setReaction(post.id, req.user.id, kind ?? null);
+  const counts = (await db.countReactionsBulk([post.id]))[post.id] || {};
+  res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
+});
+
+app.post('/api/posts/:id/vote', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  if (post.type !== 'poll') return bad(res, 400, 'this post has no poll');
+  const { optionId } = req.body || {};
+  const options = (await db.listPollOptionsBulk([post.id]))[post.id] || [];
+  if (!options.some((o) => o.id === Number(optionId))) return bad(res, 400, 'invalid poll option');
+  await db.setPollVote(post.id, req.user.id, Number(optionId));
+  const counts = (await db.countPollVotesBulk([post.id]))[post.id] || {};
+  const total = options.reduce((s, o) => s + (counts[o.id] || 0), 0);
+  res.json({
+    pollOptions: options.map((o) => ({ ...o, votes: counts[o.id] || 0, percent: total ? Math.round(((counts[o.id] || 0) / total) * 100) : 0 })),
+    myVote: Number(optionId), totalVotes: total,
+  });
+});
+
+app.post('/api/posts/:id/repost', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  const reposted = await db.toggleRepost(req.user.id, post.id);
+  const counts = (await db.countRepostsBulk([post.id]))[post.id] || 0;
+  res.json({ reposted, repostsCount: counts });
+});
+
+app.post('/api/posts/:id/bookmark', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  const bookmarked = await db.toggleBookmark(req.user.id, post.id);
+  res.json({ bookmarked });
+});
+
+app.get('/api/bookmarks', requireAuth, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const posts = await db.listBookmarks(req.user.id, { limit, offset });
+  res.json({ posts: await enrichPosts(posts, req.user.id) });
+});
+
+app.post('/api/posts/:id/report', requireAuth, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  const { reason } = req.body || {};
+  if (!reason || String(reason).trim().length < 3) return bad(res, 400, 'a reason is required');
+  const report = await db.createReport({ reporter_id: req.user.id, post_id: post.id, reason: String(reason).trim() });
+  res.status(201).json({ report });
+});
+
+app.post('/api/users/:id/report', requireAuth, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  const { reason } = req.body || {};
+  if (!reason || String(reason).trim().length < 3) return bad(res, 400, 'a reason is required');
+  const report = await db.createReport({ reporter_id: req.user.id, reported_user_id: target.id, reason: String(reason).trim() });
+  res.status(201).json({ report });
+});
+
+// ---- trends & search ----
+app.get('/api/trends', async (req, res) => {
+  const contents = await db.listRecentContents(200);
+  const counts = new Map();
+  for (const text of contents) {
+    for (const m of text.match(/#[\p{L}\p{N}_]+/gu) || []) {
+      counts.set(m, (counts.get(m) || 0) + 1);
+    }
+  }
+  const trends = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([tag, count]) => ({ tag, count }));
+  res.json({ trends });
+});
+
+app.get('/api/search', optionalAuth, async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json({ users: [], posts: [] });
+  const [users, posts] = await Promise.all([
+    db.searchUsers(q, { limit: 20 }),
+    db.searchPosts(q, { limit: 30 }),
+  ]);
+  res.json({ users: users.map(publicUser), posts: await enrichPosts(posts, req.user?.id || null) });
+});
+
+// ---- profiles ----
+app.get('/api/profile/:handle', optionalAuth, async (req, res) => {
+  const user = await db.getUserByHandle(req.params.handle);
+  if (!user || user.suspended) return bad(res, 404, 'user not found');
+  const isOwner = !!req.user && req.user.id === user.id;
+  const [followers, following, postsCount, posts, links, interests, isFollowing] = await Promise.all([
+    db.countFollowers(user.id),
+    db.countFollowing(user.id),
+    db.countUserPosts(user.id),
+    db.listUserPosts(user.id, { viewerId: req.user?.id || null, limit: 50, includeScheduled: isOwner }),
+    db.listLinks(user.id),
+    isOwner ? db.listInterests(user.id) : Promise.resolve([]),
+    req.user ? db.isFollowing(req.user.id, user.id) : Promise.resolve(false),
+  ]);
+  const profile = publicUser(user);
+  if (!isOwner) { delete profile.dob; delete profile.gender; delete profile.discoverable_by_email; }
+  res.json({
+    profile,
+    stats: { followers, following, posts: postsCount },
+    posts: await enrichPosts(posts, req.user?.id || null),
+    links, interests, isFollowing,
+  });
+});
+
+app.post('/api/profile', requireAuth, async (req, res) => {
+  try {
+    const { name, bio, location, website, birthDate, gender, discoverableByEmail } = req.body || {};
+    const patch = {};
+    if (name !== undefined) {
+      if (String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
+      patch.name = String(name).trim();
+    }
+    if (bio !== undefined) {
+      if (String(bio).length > 160) return bad(res, 400, 'bio is limited to 160 characters');
+      patch.bio = String(bio);
+    }
+    if (location !== undefined) {
+      if (String(location).length > 60) return bad(res, 400, 'location is limited to 60 characters');
+      patch.location = String(location);
+    }
+    if (website !== undefined) {
+      if (String(website).length > 120) return bad(res, 400, 'website is limited to 120 characters');
+      patch.website = String(website);
+    }
+    if (birthDate !== undefined) {
+      if (birthDate && Number.isNaN(Date.parse(birthDate))) return bad(res, 400, 'invalid birth date');
+      patch.dob = birthDate || null;
+    }
+    if (gender !== undefined) {
+      if (gender && !['male', 'female'].includes(gender)) return bad(res, 400, 'gender must be male or female');
+      patch.gender = gender || null;
+    }
+    if (discoverableByEmail !== undefined) patch.discoverable_by_email = !!discoverableByEmail;
+    const user = await db.updateUser(req.user.id, patch);
+    res.json({ user: publicUser(user) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not update profile'); }
+});
+
+app.post('/api/profile/avatar', requireAuth, async (req, res) => {
+  const { image } = req.body || {};
+  if (!validImageDataUri(image)) return bad(res, 400, 'avatar must be an image under 2MB');
+  const user = await db.updateUser(req.user.id, { avatar: image });
+  res.json({ user: publicUser(user) });
+});
+
+app.post('/api/profile/cover', requireAuth, async (req, res) => {
+  const { image } = req.body || {};
+  if (!validImageDataUri(image)) return bad(res, 400, 'cover photo must be an image under 2MB');
+  const user = await db.updateUser(req.user.id, { cover: image });
+  res.json({ user: publicUser(user) });
+});
+
+app.delete('/api/profile/cover', requireAuth, async (req, res) => {
+  const user = await db.updateUser(req.user.id, { cover: null });
+  res.json({ user: publicUser(user) });
+});
+
+app.get('/api/profile/links', requireAuth, async (req, res) => {
+  res.json({ links: await db.listLinks(req.user.id) });
+});
+app.post('/api/profile/links', requireAuth, async (req, res) => {
+  const { links } = req.body || {};
+  if (!Array.isArray(links) || links.length > 12) return bad(res, 400, 'at most 12 links');
+  for (const l of links) {
+    if (!LINK_PLATFORMS.includes(l.platform)) return bad(res, 400, `unknown platform: ${l.platform}`);
+    if (!l.url || String(l.url).length > 300) return bad(res, 400, 'each link needs a URL');
+  }
+  await db.replaceLinks(req.user.id, links);
+  res.json({ links: await db.listLinks(req.user.id) });
+});
+
+// ---- people / suggestions / follow ----
+app.get('/api/people', requireAuth, async (req, res) => {
+  const people = await db.listPeople(req.user.id, 100);
+  const following = new Set(await db.getFollowingIds(req.user.id));
+  res.json({ people: people.map((u) => ({ ...publicUser(u), isFollowing: following.has(u.id) })) });
+});
+
+app.get('/api/suggestions', requireAuth, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 8, 1), 20);
+  const people = await db.listPeople(req.user.id, 100);
+  const following = new Set(await db.getFollowingIds(req.user.id));
+  const suggestions = people.filter((u) => !following.has(u.id)).slice(0, limit);
+  res.json({ suggestions: suggestions.map(publicUser) });
+});
+
+app.post('/api/users/:id/follow', requireAuth, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  if (target.id === req.user.id) return bad(res, 400, 'you cannot follow yourself');
+  const isFollowing = await db.isFollowing(req.user.id, target.id);
+  if (isFollowing) await db.unfollow(req.user.id, target.id);
+  else {
+    await db.follow(req.user.id, target.id);
+    await maybeAutoVerify(target.id); // a new follower may complete their thresholds
+  }
+  res.json({ following: !isFollowing, followers: await db.countFollowers(target.id) });
+});
+
+// ---- verification (hidden from the UI, working in the background) ----
+app.get('/api/verification/me', requireAuth, async (req, res) => {
+  const progress = await verificationProgress(req.user.id);
+  const request = await db.getLatestVerificationRequest(req.user.id);
+  res.json({ verified: !!req.user.verified, progress, request });
+});
+
+app.post('/api/verification/request', requireAuth, async (req, res) => {
+  try {
+    if (req.user.verified) return res.json({ approved: true, message: 'already verified' });
+    const { category, reason } = req.body || {};
+    if (!category || String(category).length < 2 || String(category).length > 40) {
+      return bad(res, 400, 'category is required (2-40 characters)');
+    }
+    if (!reason || String(reason).length < 10 || String(reason).length > 500) {
+      return bad(res, 400, 'reason is required (10-500 characters)');
+    }
+    const progress = await verificationProgress(req.user.id);
+    if (progress.met) {
+      const r = await db.createVerificationRequest({ user_id: req.user.id, category: String(category), reason: String(reason) });
+      await db.decideVerification(r.id, 'approve');
+      return res.json({ approved: true, progress });
+    }
+    const r = await db.createVerificationRequest({ user_id: req.user.id, category: String(category), reason: String(reason) });
+    await db.decideVerification(r.id, 'reject');
+    res.json({ approved: false, progress, unmet: progress.unmet });
+  } catch (e) { console.error(e); bad(res, 500, 'verification request failed'); }
+});
+
+// ---- admin ----
+app.get('/api/admin/overview', requireAuth, requireAdmin, async (req, res) => {
+  res.json({ stats: await db.stats() });
+});
+
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const { users, total } = await db.listUsers({ limit, offset, query: String(req.query.q || '') });
+  const enriched = await Promise.all(users.map(async (u) => ({
+    ...publicUser(u),
+    followers: await db.countFollowers(u.id),
+    posts: await db.countUserPosts(u.id),
+  })));
+  res.json({ users: enriched, total });
+});
+
+app.get('/api/admin/posts', requireAuth, requireAdmin, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const posts = await db.listAdminPosts({ limit, offset });
+  res.json({ posts: await enrichPosts(posts, req.user.id) });
+});
+
+app.get('/api/admin/reports', requireAuth, requireAdmin, async (req, res) => {
+  const reports = await db.listReports({ status: req.query.status || null });
+  const userIds = [...new Set(reports.flatMap((r) => [r.reporter_id, r.reported_user_id]).filter(Boolean))];
+  const postIds = [...new Set(reports.map((r) => r.post_id).filter(Boolean))];
+  const users = await db.getUsersByIds(userIds);
+  const userMap = new Map(users.map((u) => [u.id, publicUser(u)]));
+  const posts = postIds.length ? await Promise.all(postIds.map((id) => db.getPostById(id))) : [];
+  const postMap = new Map(posts.filter(Boolean).map((p) => [p.id, p]));
+  res.json({ reports: reports.map((r) => ({ ...r, reporter: userMap.get(r.reporter_id) || null, reportedUser: userMap.get(r.reported_user_id) || null, post: postMap.get(r.post_id) || null })) });
+});
+
+app.post('/api/admin/reports/:id/resolve', requireAuth, requireAdmin, async (req, res) => {
+  const { action } = req.body || {};
+  if (!['dismiss', 'delete_post'].includes(action)) return bad(res, 400, 'action must be dismiss or delete_post');
+  const report = await db.resolveReport(req.params.id, action);
+  if (!report) return bad(res, 404, 'report not found');
+  res.json({ report });
+});
+
+app.post('/api/admin/users/:id/suspend', requireAuth, requireAdmin, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  if (target.id === req.user.id) return bad(res, 400, 'you cannot suspend yourself');
+  const user = await db.setSuspended(target.id, !!req.body?.suspended);
+  res.json({ user: publicUser(user) });
+});
+
+app.post('/api/admin/users/:id/verify', requireAuth, requireAdmin, async (req, res) => {
+  const target = await db.getUserById(req.params.id);
+  if (!target) return bad(res, 404, 'user not found');
+  const user = await db.setVerified(target.id, !!req.body?.verified);
+  res.json({ user: publicUser(user) });
+});
+
+app.get('/api/admin/verifications', requireAuth, requireAdmin, async (req, res) => {
+  const requests = await db.listVerificationRequests({ status: req.query.status || null });
+  const users = await db.getUsersByIds([...new Set(requests.map((r) => r.user_id))]);
+  const map = new Map(users.map((u) => [u.id, publicUser(u)]));
+  res.json({ requests: requests.map((r) => ({ ...r, user: map.get(r.user_id) || null })) });
+});
+
+app.post('/api/admin/verifications/:id/decide', requireAuth, requireAdmin, async (req, res) => {
+  const { decision } = req.body || {};
+  if (!['approve', 'reject'].includes(decision)) return bad(res, 400, 'decision must be approve or reject');
+  const request = await db.decideVerification(req.params.id, decision);
+  if (!request) return bad(res, 404, 'request not found');
+  res.json({ request });
+});
+
+// ---- static site + SPA fallback ----
+// Explicit page routes (mirror the vercel.json rewrites) so local runs
+// behave exactly like production, where the rewrites do this mapping.
+for (const page of ['about', 'faq', 'privacy', 'terms', 'contact', 'ads']) {
+  app.get(`/${page}`, (req, res) => res.sendFile(path.join(__dirname, 'public', `${page}.html`)));
+}
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+
+// ---- seed once on first boot (never blocks startup) ----
+// Exported so server.js can wait for it before listening — otherwise the
+// first request can race the seed on a fresh database (flaky empty feed).
+export const ready = seedIfEmpty(db).catch((e) => console.error('[seed] failed:', e.message));
+
+export default app;

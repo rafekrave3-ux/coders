@@ -1,0 +1,1089 @@
+/* Coders (كودرز) — vanilla SPA. No framework, no build step, no external CDN/fonts. */
+(function () {
+"use strict";
+var A = window.CODERS_ASSETS || {};
+var I18N = window.CODERS_I18N || { ar: {}, en: {} };
+var $ = function (s, r) { return (r || document).querySelector(s); };
+var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function escAttr(s) { return esc(s); }
+
+var state = {
+  token: localStorage.getItem("coders_token") || null,
+  user: null, lang: localStorage.getItem("coders_lang") || "ar",
+  theme: localStorage.getItem("coders_theme") || "dark",
+  view: "home", viewParam: null, feedTab: "foryou",
+  drawer: false, modal: null, toast: null,
+  wiz: null, compose: null, profileData: null, adminTab: "overview"
+};
+function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
+function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
+
+async function api(path, opts) {
+  opts = opts || {};
+  var headers = { "Content-Type": "application/json" };
+  if (state.token) headers.Authorization = "Bearer " + state.token;
+  var res = await fetch(path, { method: opts.method || "GET", headers: headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  var data = null; try { data = await res.json(); } catch (e) {}
+  if (!res.ok) { var err = new Error((data && data.error) || t("errorGeneric")); err.status = res.status; err.data = data; throw err; }
+  return data;
+}
+function toast(msg) {
+  var old = $(".toast"); if (old) old.remove();
+  var el = document.createElement("div"); el.className = "toast"; el.textContent = msg;
+  document.body.appendChild(el); setTimeout(function () { el.remove(); }, 3200);
+}
+function fmtTime(iso) {
+  try { var d = new Date(iso); var now = Date.now(); var diff = now - d.getTime();
+    if (diff < 60000) return "•";
+    if (diff < 3600000) return Math.floor(diff / 60000) + "m";
+    if (diff < 86400000) return Math.floor(diff / 3600000) + "h";
+    return d.toLocaleDateString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "short" });
+  } catch (e) { return ""; }
+}
+function fmtDate(iso) { try { return new Date(iso).toLocaleDateString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return ""; } }
+function fmtDateTime(iso) { try { return new Date(iso).toLocaleString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (e) { return ""; } }
+function avatarHtml(user, cls) {
+  if (user && user.avatar) return '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
+  var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
+  return '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
+}
+function linkify(text) {
+  var e = esc(text);
+  e = e.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  e = e.replace(/#([\p{L}\p{N}_]+)/gu, '<a href="#/search?q=%23$1">#$1</a>');
+  e = e.replace(/@([a-z0-9_]{3,24})/g, '<a href="#/profile/$1">@$1</a>');
+  return e;
+}
+function compressImage(file) {
+  return new Promise(function (resolve, reject) {
+    var img = new Image();
+    var url = URL.createObjectURL(file);
+    img.onload = function () {
+      var w = img.naturalWidth, h = img.naturalHeight, max = 1200;
+      if (w > max || h > max) { var r = Math.min(max / w, max / h); w = Math.round(w * r); h = Math.round(h * r); }
+      var c = document.createElement("canvas"); c.width = w; c.height = h;
+      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      var out = c.toDataURL("image/jpeg", 0.8);
+      if (out.length > 2 * 1024 * 1024) out = c.toDataURL("image/jpeg", 0.6);
+      resolve(out);
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); reject(new Error(t("errorGeneric"))); };
+    img.src = url;
+  });
+}
+function fileToDataURI(file) { return compressImage(file); }
+async function handleImageFiles(files, current, max) {
+  var list = current.slice();
+  for (var i = 0; i < files.length; i++) {
+    if (list.length >= max) { toast(t("errImages4")); break; }
+    if (!files[i].type || files[i].type.indexOf("image/") !== 0) continue;
+    try { var uri = await compressImage(files[i]); if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); continue; } list.push(uri); }
+    catch (e) { toast(t("errorGeneric")); }
+  }
+  return list;
+}
+var ICONS = {
+  home: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
+  bookmark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  users: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11a4 4 0 10-4-4 4 4 0 004 4zm-8 0a4 4 0 10-4-4 4 4 0 004 4zm0 2c-2.7 0-8 1.3-8 4v3h10v-3c0-.6.1-1.1.4-1.6A11 11 0 008 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.9v3h7v-3c0-2.7-5.3-4-8-4z"/></svg>',
+  user: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a5 5 0 10-5-5 5 5 0 005 5zm0 2c-3.3 0-10 1.7-10 5v3h20v-3c0-3.3-6.7-5-10-5z"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.4 13a7.5 7.5 0 000-2l2-1.5-2-3.4-2.4 1a7.6 7.6 0 00-1.7-1L14.9 3h-4l-.4 2.6a7.6 7.6 0 00-1.7 1l-2.4-1-2 3.4L6.4 11a7.5 7.5 0 000 2l-2 1.5 2 3.4 2.4-1a7.6 7.6 0 001.7 1l.4 2.6h4l.4-2.6a7.6 7.6 0 001.7-1l2.4 1 2-3.4zM12.9 15a3 3 0 11-3-3 3 3 0 013 3z"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l8 3v6c0 5-3.5 9.3-8 11-4.5-1.7-8-6-8-11V5z"/></svg>',
+  logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+  pen: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.2V21h3.8L17.9 9.9l-3.8-3.8L3 17.2zM20.7 7a1 1 0 000-1.4l-2.3-2.3a1 1 0 00-1.4 0l-1.8 1.8 3.8 3.8L20.7 7z"/></svg>',
+  comment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.5 8.5 0 01-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1-5.3A8.5 8.5 0 1121 11.5z"/></svg>',
+  repost: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>',
+  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7M12 3v13M7 8l5-5 5 5"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 21V4M5 4h13l-2.5 4L18 12H5"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
+  gif: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><text x="12" y="15" text-anchor="middle" font-size="8" fill="currentColor" stroke="none">GIF</text></svg>',
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.5-7-11a7 7 0 0114 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.9 2H22l-6.8 7.8L23.3 22h-6.3l-4.9-6.4L6.4 22H3.3l7.3-8.3L1 2h6.5l4.4 5.9L18.9 2zm-1.1 18h1.7L7.1 3.9H5.3L17.8 20z"/></svg>'
+};
+function brandIcon(platform) {
+  var paths = {
+    github: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 00-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.4-3.4-1.4-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.2-.4-1.3.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 015 0c1.9-1.3 2.7-1 2.7-1 .5 1.3.2 2.4.1 2.6.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10 10 0 0012 2z"/></svg>',
+    x: ICONS.x,
+    linkedin: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4.98 3.5a2.5 2.5 0 11-.02 5 2.5 2.5 0 01.02-5zM3 9h4v12H3zM9 9h3.8v1.7h.1c.5-1 1.8-2 3.7-2 4 0 4.7 2.6 4.7 6V21h-4v-5.5c0-1.3 0-3-1.9-3s-2.2 1.4-2.2 2.9V21H9z"/></svg>',
+    youtube: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M23 7.2s-.2-1.6-.9-2.3c-.9-.9-1.9-.9-2.4-1C16.6 3.6 12 3.6 12 3.6s-4.6 0-7.7.3c-.5.1-1.5.1-2.4 1-.7.7-.9 2.3-.9 2.3S.8 9.1.8 11v1.8c0 1.9.2 3.8.2 3.8s.2 1.6.9 2.3c.9.9 2 .9 2.6 1 1.9.2 7.5.3 7.5.3s4.6 0 7.7-.4c.5-.1 1.5-.1 2.4-1 .7-.7.9-2.3.9-2.3s.2-1.9.2-3.8V11c0-1.9-.2-3.8-.2-3.8zM9.7 15V8.4l6.2 3.3L9.7 15z"/></svg>',
+    instagram: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2.5" y="2.5" width="19" height="19" rx="5"/><circle cx="12" cy="12" r="4.5"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>',
+    facebook: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M22 12a10 10 0 10-11.6 9.9v-7H7.9V12h2.5V9.8c0-2.5 1.5-3.9 3.8-3.9 1.1 0 2.2.2 2.2.2v2.5h-1.3c-1.2 0-1.6.8-1.6 1.6V12h2.8l-.4 2.9h-2.4v7A10 10 0 0022 12z"/></svg>',
+    telegram: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M21.9 4.6L18.8 19c-.2 1-.8 1.2-1.7.8l-4.6-3.4-2.2 2.1c-.2.2-.4.4-.9.4l.3-4.6L18 6.9c.4-.3-.1-.5-.6-.2L7.2 13.2 2.7 11.8c-1-.3-1-1 .2-1.4l17.6-6.8c.8-.3 1.5.2 1.4 1z"/></svg>',
+    whatsapp: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 00-8.6 15L2 22l5.2-1.4A10 10 0 1012 2zm5.4 14.1c-.2.6-1.2 1.2-1.7 1.2-.5.1-1 .2-3.3-.7-2.8-1.1-4.6-4-4.7-4.2-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.9 2.1c.1.2.1.4 0 .6l-.4.6-.5.5c-.2.2-.3.4-.1.7.2.3.9 1.5 2 2.4 1.4 1.2 2.5 1.6 2.9 1.8.3.2.5.1.7-.1l1-1.2c.2-.3.4-.2.7-.1l2 1c.3.1.5.2.6.4 0 .1 0 .6-.2 1.2z"/></svg>',
+    email: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 7l10 6L22 7"/></svg>',
+    website: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>'
+  };
+  return paths[platform] || paths.website;
+}
+var LINK_PLATFORMS = ["github", "x", "linkedin", "youtube", "instagram", "facebook", "telegram", "whatsapp", "email", "website"];
+var INTEREST_GROUPS = [
+  { key: "gProgramming", items: ["web", "mobile", "backend", "ai", "games", "security", "devops", "open-source"] },
+  { key: "gDesign", items: ["ui-ux", "graphic", "branding", "motion", "3d"] },
+  { key: "gPhoto", items: ["photography", "videography", "photo-editing"] }
+];
+var REACTIONS = [
+  { kind: "like", img: "reactionLike", label: "rLike", anim: "anim-like" },
+  { kind: "love", img: "reactionLove", label: "rLove", anim: "anim-love" },
+  { kind: "sad", img: "reactionSad", label: "rSad", anim: "anim-sad" },
+  { kind: "laugh", img: "reactionLaughing", label: "rLaugh", anim: "anim-laugh" },
+  { kind: "angry", img: "reactionAngry", label: "rAngry", anim: "anim-angry" }
+];
+function reactionMeta(kind) { for (var i = 0; i < REACTIONS.length; i++) if (REACTIONS[i].kind === kind) return REACTIONS[i]; return null; }
+
+/* ---------- theme / language ---------- */
+function applyPrefs() {
+  document.documentElement.lang = state.lang;
+  document.documentElement.dir = state.lang === "ar" ? "rtl" : "ltr";
+  document.body.classList.toggle("light", state.theme === "light");
+  localStorage.setItem("coders_lang", state.lang);
+  localStorage.setItem("coders_theme", state.theme);
+}
+async function savePrefs(patch) {
+  if (patch.lang) state.lang = patch.lang;
+  if (patch.theme) state.theme = patch.theme;
+  applyPrefs();
+  if (state.user) { try { await api("/api/preferences", { method: "POST", body: patch }); } catch (e) {} }
+  render();
+}
+async function loadServerPrefs() {
+  try { var p = await api("/api/preferences"); if (p && p.saved) { if (p.lang) state.lang = p.lang; if (p.theme) state.theme = p.theme; applyPrefs(); } } catch (e) {}
+}
+
+/* ---------- routing ---------- */
+function go(view, param) { state.view = view; state.viewParam = param || null; state.drawer = false; state.modal = null; window.scrollTo(0, 0); render(); }
+function parseHash() {
+  var h = location.hash || "";
+  var m = h.match(/^#\/profile\/([a-z0-9_]+)/i); if (m) return { view: "profile", param: m[1] };
+  if (h.indexOf("#/search") === 0) { var q = ""; var qm = h.match(/q=([^&]*)/); if (qm) q = decodeURIComponent(qm[1]); return { view: "search", param: q }; }
+  return null;
+}
+window.addEventListener("hashchange", function () {
+  var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
+});
+
+/* ---------- auth ---------- */
+async function signOut() {
+  try { await api("/api/auth/signout", { method: "POST" }); } catch (e) {}
+  state.token = null; state.user = null; localStorage.removeItem("coders_token");
+  go("signin");
+}
+async function boot() {
+  applyPrefs();
+  if (state.token) {
+    try {
+      var s = await api("/api/session"); state.user = s.user;
+      await loadServerPrefs();
+      if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
+      else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home"); }
+      return;
+    } catch (e) { state.token = null; localStorage.removeItem("coders_token"); }
+  }
+  go("signin");
+}
+function freshWizard() {
+  return { step: 1, dobDay: "", dobMonth: "", dobYear: "", gender: "", name: state.user ? state.user.name : "", handle: "", handleState: null, password: "", discoverable: true, interests: [], suggestions: [], avatar: null };
+}
+
+/* ---------- sign-in screen ---------- */
+function renderSignin() {
+  var root = $("#app");
+  root.innerHTML =
+    '<div class="center-wrap"><div class="auth-card">' +
+    '<img class="mascot" src="' + escAttr(A.mascot || "") + '" alt="Koby">' +
+    '<h1>' + esc(t("signinTitle")) + '</h1><p class="muted">' + esc(t("signinSub")) + '</p>' +
+    '<form id="signin-form" style="text-align:start">' +
+    '<label>' + esc(t("name")) + '</label><input id="si-name" type="text" placeholder="' + escAttr(t("namePh")) + '" autocomplete="name">' +
+    '<label>' + esc(t("email")) + '</label><input id="si-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
+    '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
+    '<div id="si-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("signinBtn")) + '</button>' +
+    '</form>' +
+    '<button class="google-btn" id="si-google"><svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-6-2.2-7-5.1L1.2 17.2C3.2 21.2 7.3 24 12 24z"/><path fill="#FBBC05" d="M5 14.3c-.2-.7-.4-1.5-.4-2.3s.2-1.6.4-2.3L1.2 6.8C.4 8.4 0 10.1 0 12s.4 3.6 1.2 5.2L5 14.3z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.2 2.8 1.2 6.8L5 9.7c1-2.9 3.8-5 7-5z"/></svg>' + esc(t("googleBtn")) + '</button>' +
+    '<div class="google-note">' + esc(t("googleNote")) + '</div>' +
+    '<div style="margin-top:18px"><button class="link-btn" id="si-lang">' + (state.lang === "ar" ? "English" : "العربية") + '</button></div>' +
+    '</div></div>';
+  $("#si-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
+  function doSignin(provider) {
+    var name = $("#si-name").value.trim();
+    var email = $("#si-email").value.trim().toLowerCase();
+    var errEl = $("#si-err");
+    if (name.length < 2) { errEl.textContent = t("nameMin"); return; }
+    if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
+    errEl.textContent = "";
+    api("/api/auth/signin", { method: "POST", body: { name: name, email: email, provider: provider } })
+      .then(function (d) {
+        state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
+        loadServerPrefs();
+        if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
+        else go("home");
+      })
+      .catch(function (e) { errEl.textContent = e.message || t("errorGeneric"); });
+  }
+  $("#signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); doSignin("email"); });
+  $("#si-google").onclick = function () { doSignin("google"); };
+}
+
+/* ---------- onboarding wizard ---------- */
+function wizardDobValid(w) {
+  return w.dobDay && w.dobMonth && w.dobYear && Number(w.dobYear) >= 1900 && Number(w.dobYear) <= new Date().getFullYear() - 5;
+}
+function renderWizard() {
+  var w = state.wiz; var root = $("#app");
+  var prog = ""; for (var i = 1; i <= 6; i++) prog += '<i class="' + (i <= w.step ? "done" : "") + '"></i>';
+  var body = "";
+  if (w.step === 1) {
+    var days = '<option value="">' + esc(t("day")) + "</option>"; for (var d = 1; d <= 31; d++) days += '<option value="' + d + '"' + (String(d) === String(w.dobDay) ? " selected" : "") + ">" + d + "</option>";
+    var months = '<option value="">' + esc(t("month")) + "</option>"; for (var m = 1; m <= 12; m++) months += '<option value="' + m + '"' + (String(m) === String(w.dobMonth) ? " selected" : "") + ">" + m + "</option>";
+    var years = '<option value="">' + esc(t("year")) + "</option>"; for (var y = new Date().getFullYear() - 5; y >= 1950; y--) years += '<option value="' + y + '"' + (String(y) === String(w.dobYear) ? " selected" : "") + ">" + y + "</option>";
+    body = '<h2>' + esc(t("wiz1Title")) + '</h2>' +
+      '<label>' + esc(t("birthDate")) + '</label><div class="date-row"><select id="w-day">' + days + '</select><select id="w-month">' + months + '</select><select id="w-year">' + years + "</select></div>" +
+      '<label>' + esc(t("gender")) + '</label><div class="chips">' +
+      '<button type="button" class="chip' + (w.gender === "male" ? " on" : "") + '" data-g="male">' + esc(t("male")) + "</button>" +
+      '<button type="button" class="chip' + (w.gender === "female" ? " on" : "") + '" data-g="female">' + esc(t("female")) + "</button></div>" +
+      '<div id="w-err" class="err-msg" style="margin-top:10px"></div>' +
+      '<button class="btn-accent" id="w-next" style="width:100%;margin-top:16px;padding:13px">' + esc(t("next")) + "</button>";
+  } else if (w.step === 2) {
+    var isGoogle = state.user && state.user.auth_provider === "google";
+    body = '<h2>' + esc(t("wiz2Title")) + '</h2>' +
+      '<label>' + esc(t("name")) + '</label><input id="w-name" type="text" value="' + escAttr(w.name) + '">' +
+      '<label>' + esc(t("username")) + '</label><input id="w-handle" type="text" dir="ltr" style="text-align:left" placeholder="' + escAttr(t("usernamePh")) + '" value="' + escAttr(w.handle) + '">' +
+      '<div id="w-hint" class="small" style="margin-top:6px"></div>' +
+      '<label>' + esc(t("password")) + (isGoogle ? " (" + esc(t("passwordOptional")) + ")" : " *") + '</label>' +
+      '<input id="w-pass" type="password" placeholder="' + escAttr(t("passwordPh")) + '" value="' + escAttr(w.password) + '">' +
+      '<div class="small muted" style="margin-top:4px">' + (isGoogle ? esc(t("passwordOptional")) : esc(t("passwordRequired"))) + '</div>' +
+      '<div id="w-err" class="err-msg" style="margin-top:10px"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn-ghost" id="w-back" style="flex:1">' + esc(t("back")) + '</button>' +
+      '<button class="btn-accent" id="w-next" style="flex:2;padding:13px">' + esc(t("next")) + "</button></div>";
+  } else if (w.step === 3) {
+    body = '<h2>' + esc(t("wiz3Title")) + '</h2>' +
+      '<label class="check-row"><input type="checkbox" id="w-disc" ' + (w.discoverable ? "checked" : "") + '> ' + esc(t("discoverable")) + "</label>" +
+      '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn-ghost" id="w-back" style="flex:1">' + esc(t("back")) + '</button>' +
+      '<button class="btn-accent" id="w-next" style="flex:2;padding:13px">' + esc(t("next")) + "</button></div>";
+  } else if (w.step === 4) {
+    body = "<h2>" + esc(t("wiz4Title")) + '</h2><p class="muted">' + esc(t("wiz4Sub")) + "</p>";
+    INTEREST_GROUPS.forEach(function (g) {
+      body += '<div class="group-title">' + esc(t(g.key)) + '</div><div class="chips">';
+      g.items.forEach(function (it) { body += '<button type="button" class="chip' + (w.interests.indexOf(it) >= 0 ? " on" : "") + '" data-i="' + it + '">' + esc(ti("interests", it)) + "</button>"; });
+      body += "</div>";
+    });
+    body += '<div style="display:flex;gap:8px;margin-top:20px"><button class="btn-ghost" id="w-back" style="flex:1">' + esc(t("back")) + '</button>' +
+      '<button class="btn-ghost" id="w-skip" style="flex:1">' + esc(t("skip")) + '</button>' +
+      '<button class="btn-accent" id="w-next" style="flex:2;padding:13px">' + esc(t("next")) + "</button></div>";
+  } else if (w.step === 5) {
+    body = "<h2>" + esc(t("wiz5Title")) + '</h2><p class="muted">' + esc(t("wiz5Sub")) + "</p><div id=\"w-sugg\">" + esc(t("loading")) + "</div>" +
+      '<div style="display:flex;gap:8px;margin-top:20px"><button class="btn-ghost" id="w-back" style="flex:1">' + esc(t("back")) + '</button>' +
+      '<button class="btn-accent" id="w-next" style="flex:2;padding:13px">' + esc(t("next")) + "</button></div>";
+  } else {
+    body = '<h2>' + esc(t("wiz6Title")) + '</h2><p class="muted">' + esc(t("wiz6Sub")) + "</p>" +
+      '<div style="text-align:center;margin:16px 0">' + (w.avatar ? '<img src="' + escAttr(w.avatar) + '" class="avatar-lg" style="width:120px;height:120px">' : '<img src="' + escAttr(A.mascot || "") + '" style="width:120px;height:120px;border-radius:50%">') + "</div>" +
+      '<input type="file" id="w-file" accept="image/*" class="hidden">' +
+      '<button class="btn-ghost" id="w-upload" style="width:100%">' + esc(t("uploadPhoto")) + "</button>" +
+      '<div id="w-err" class="err-msg" style="margin-top:10px"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn-ghost" id="w-back" style="flex:1">' + esc(t("back")) + '</button>' +
+      '<button class="btn-ghost" id="w-skip2" style="flex:1">' + esc(t("skipNow")) + "</button>" +
+      '<button class="btn-accent" id="w-finish" style="flex:2;padding:13px">' + esc(t("finishOpen")) + "</button></div>";
+  }
+  root.innerHTML = '<div class="center-wrap"><div class="wiz-card"><h1 style="font-size:22px;margin:0">' + esc(t("wizTitle")) + '</h1>' +
+    '<div class="small muted">' + esc(t("stepOf")) + " " + w.step + " / 6</div>" +
+    '<div class="wiz-progress">' + prog + "</div>" + body + "</div></div>";
+
+  function bindBack() { var b = $("#w-back"); if (b) b.onclick = function () { w.step--; render(); }; }
+  if (w.step === 1) {
+    $$(".chip[data-g]").forEach(function (c) { c.onclick = function () { w.gender = c.getAttribute("data-g"); render(); }; });
+    $("#w-next").onclick = function () {
+      w.dobDay = $("#w-day").value; w.dobMonth = $("#w-month").value; w.dobYear = $("#w-year").value;
+      if (!wizardDobValid(w) || !w.gender) { $("#w-err").textContent = t("wiz1Title") + " — " + t("gender"); return; }
+      w.step = 2; render();
+    };
+  } else if (w.step === 2) {
+    var hintEl = $("#w-hint");
+    function paintHint() {
+      if (!w.handle) { hintEl.textContent = ""; return; }
+      if (!/^[a-z0-9_]{3,24}$/.test(w.handle)) { hintEl.textContent = t("usernameInvalid"); hintEl.className = "small err-msg"; return; }
+      if (w.handleState === true) { hintEl.textContent = t("usernameAvailable"); hintEl.className = "small ok-msg"; }
+      else if (w.handleState === false) { hintEl.textContent = t("usernameTaken"); hintEl.className = "small err-msg"; }
+    }
+    var deb = null;
+    $("#w-handle").addEventListener("input", function (ev) {
+      w.handle = ev.target.value.trim().toLowerCase(); w.handleState = null; paintHint();
+      clearTimeout(deb);
+      deb = setTimeout(function () {
+        if (!/^[a-z0-9_]{3,24}$/.test(w.handle)) return;
+        api("/api/users/check-handle?handle=" + encodeURIComponent(w.handle)).then(function (d) { w.handleState = !!d.available; paintHint(); }).catch(function () {});
+      }, 350);
+    });
+    paintHint(); bindBack();
+    $("#w-next").onclick = function () {
+      w.name = $("#w-name").value.trim(); w.password = $("#w-pass").value;
+      var isGoogle = state.user && state.user.auth_provider === "google";
+      var err = $("#w-err");
+      if (w.name.length < 2) { err.textContent = t("nameMin"); return; }
+      if (!/^[a-z0-9_]{3,24}$/.test(w.handle)) { err.textContent = t("usernameInvalid"); return; }
+      if (w.handleState === false) { err.textContent = t("usernameTaken"); return; }
+      if (!isGoogle && w.password.length < 8) { err.textContent = t("passwordRequired"); return; }
+      if (isGoogle && w.password && w.password.length < 8) { err.textContent = t("passwordRequired"); return; }
+      w.step = 3; render();
+    };
+  } else if (w.step === 3) {
+    bindBack();
+    $("#w-next").onclick = function () { w.discoverable = $("#w-disc").checked; w.step = 4; render(); };
+  } else if (w.step === 4) {
+    $$(".chip[data-i]").forEach(function (c) {
+      c.onclick = function () { var v = c.getAttribute("data-i"); var ix = w.interests.indexOf(v); if (ix >= 0) w.interests.splice(ix, 1); else w.interests.push(v); render(); };
+    });
+    bindBack();
+    var skip = $("#w-skip"); if (skip) skip.onclick = function () { w.interests = []; w.step = 5; render(); };
+    $("#w-next").onclick = function () { w.step = 5; render(); };
+  } else if (w.step === 5) {
+    bindBack();
+    api("/api/suggestions?limit=8").then(function (d) {
+      w.suggestions = d.suggestions || [];
+      var el = $("#w-sugg"); if (!el) return;
+      el.innerHTML = w.suggestions.length ? w.suggestions.map(function (u) {
+        return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm">' + esc(u.name) + '</div><div class="hd">@' + esc(u.handle) + "</div></div>" +
+          '<button class="btn btn-outline" data-follow="' + u.id + '">' + esc(t("follow")) + "</button></div>";
+      }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>";
+      $$("[data-follow]", el).forEach(function (b) {
+        b.onclick = function () {
+          api("/api/users/" + b.getAttribute("data-follow") + "/follow", { method: "POST" }).then(function (r) {
+            b.textContent = r.following ? t("following") : t("follow");
+            b.classList.toggle("btn-outline", !r.following);
+          }).catch(function (e) { toast(e.message); });
+        };
+      });
+    }).catch(function () { var el = $("#w-sugg"); if (el) el.innerHTML = '<p class="muted">' + esc(t("errorGeneric")) + "</p>"; });
+    $("#w-next").onclick = function () { w.step = 6; render(); };
+  } else {
+    bindBack();
+    $("#w-upload").onclick = function () { $("#w-file").click(); };
+    $("#w-file").addEventListener("change", function (ev) {
+      var f = ev.target.files[0]; if (!f) return;
+      compressImage(f).then(function (uri) { if (uri.length > 2 * 1024 * 1024) { $("#w-err").textContent = t("errTooLarge"); return; } w.avatar = uri; render(); }).catch(function () { $("#w-err").textContent = t("errorGeneric"); });
+    });
+    var skip2 = $("#w-skip2"); if (skip2) skip2.onclick = function () { w.avatar = null; finishWizard(); };
+    $("#w-finish").onclick = function () { finishWizard(); };
+  }
+}
+function finishWizard() {
+  var w = state.wiz;
+  var dob = w.dobYear + "-" + String(w.dobMonth).padStart(2, "0") + "-" + String(w.dobDay).padStart(2, "0");
+  var body = { birthDate: dob, gender: w.gender, name: w.name, handle: w.handle, discoverableByEmail: w.discoverable, interests: w.interests };
+  if (w.password) body.password = w.password;
+  if (w.avatar) body.avatar = w.avatar;
+  api("/api/onboarding/complete", { method: "POST", body: body }).then(function (d) {
+    state.user = d.user; state.wiz = null; go("home");
+  }).catch(function (e) { var el = $("#w-err"); if (el) el.textContent = e.message || t("errorGeneric"); else toast(e.message); });
+}
+
+/* ---------- main layout ---------- */
+function navItems() {
+  var items = [
+    { v: "home", icon: "home", label: t("home") },
+    { v: "search", icon: "search", label: t("search") },
+    { v: "bookmarks", icon: "bookmark", label: t("bookmarks") },
+    { v: "scheduled", icon: "clock", label: t("scheduled") },
+    { v: "people", icon: "users", label: t("people") },
+    { v: "profile", icon: "user", label: t("profile"), param: state.user ? state.user.handle : null },
+    { v: "settings", icon: "gear", label: t("settings") }
+  ];
+  if (state.user && state.user.is_admin) items.push({ v: "admin", icon: "shield", label: t("admin") });
+  return items;
+}
+function layout(mainHtml, opts) {
+  opts = opts || {};
+  var root = $("#app");
+  var nav = navItems().map(function (it) {
+    var active = state.view === it.v;
+    return '<button class="nav-item' + (active ? " active" : "") + '" data-nav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ICONS[it.icon] + '<span class="nav-label">' + esc(it.label) + "</span></button>";
+  }).join("");
+  root.innerHTML =
+    '<div class="app">' +
+    '<aside class="sidebar">' +
+    '<div class="logo-row"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>' +
+    nav +
+    '<button class="compose-btn" id="side-compose">' + ICONS.pen + ' <span class="lbl">' + esc(t("compose")) + "</span></button>" +
+    '<button class="side-user" id="side-user-btn">' + avatarHtml(state.user) + '<span class="who"><div class="bold">' + esc(state.user ? state.user.name : "") + '</div><div class="muted small">@' + esc(state.user ? state.user.handle : "") + '</div></span></button>' +
+    "</aside>" +
+    '<main class="main">' + mainHtml + "</main>" +
+    (opts.rail === false ? "" : '<aside class="rail" id="rail"></aside>') +
+    "</div>" +
+    '<button class="fab" id="fab-compose" aria-label="' + escAttr(t("compose")) + '">' + ICONS.pen + "</button>" +
+    '<nav class="bottomnav"><div class="bn-row">' +
+    '<button data-nav="home" class="' + (state.view === "home" ? "active" : "") + '">' + ICONS.home + "</button>" +
+    '<button data-nav="search" class="' + (state.view === "search" ? "active" : "") + '">' + ICONS.search + "</button>" +
+    '<button id="bn-compose">' + ICONS.pen + "</button>" +
+    '<button data-nav="bookmarks" class="' + (state.view === "bookmarks" ? "active" : "") + '">' + ICONS.bookmark + "</button>" +
+    '<button id="bn-avatar">' + avatarHtml(state.user) + "</button>" +
+    "</div></nav>" +
+    (state.drawer ? drawerHtml() : "") +
+    (state.modal ? modalHtml() : "");
+  $$("[data-nav]").forEach(function (b) {
+    b.onclick = function () {
+      var v = b.getAttribute("data-nav");
+      if (v === "profile") go("profile", b.getAttribute("data-param") || (state.user && state.user.handle));
+      else if (v === "search") go("search", "");
+      else go(v);
+    };
+  });
+  $("#side-compose").onclick = function () { openCompose(); };
+  $("#fab-compose").onclick = function () { openCompose(); };
+  var bn = $("#bn-compose"); if (bn) bn.onclick = function () { openCompose(); };
+  var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { state.drawer = true; render(); };
+  var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { state.drawer = true; render(); };
+  if (state.drawer) bindDrawer();
+  if (state.modal) bindModal();
+  if (opts.rail !== false) renderRail();
+}
+function drawerHtml() {
+  var u = state.user || {};
+  var items = [
+    { v: "profile", icon: "user", label: t("profile"), param: u.handle },
+    { v: "people", icon: "users", label: t("people") },
+    { v: "bookmarks", icon: "bookmark", label: t("bookmarks") },
+    { v: "scheduled", icon: "clock", label: t("scheduled") },
+    { v: "settings", icon: "gear", label: t("settings") }
+  ];
+  if (u.is_admin) items.push({ v: "admin", icon: "shield", label: t("admin") });
+  var h = '<div class="drawer-back" id="drawer-back"></div><div class="drawer">' +
+    '<div class="d-user">' + avatarHtml(u, "avatar-lg") + '<div><div class="bold">' + esc(u.name || "") + '</div><div class="muted">@' + esc(u.handle || "") + "</div></div></div>";
+  items.forEach(function (it) {
+    h += '<button class="d-item" data-dnav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ICONS[it.icon] + "<span>" + esc(it.label) + "</span></button>";
+  });
+  h += '<button class="d-item d-logout" id="drawer-logout">' + ICONS.logout + "<span>" + esc(t("logout")) + "</span></button></div>";
+  return h;
+}
+function bindDrawer() {
+  var back = $("#drawer-back"); if (back) back.onclick = function () { state.drawer = false; render(); };
+  $$("[data-dnav]").forEach(function (b) {
+    b.onclick = function () {
+      state.drawer = false;
+      var v = b.getAttribute("data-dnav");
+      if (v === "profile") go("profile", b.getAttribute("data-param"));
+      else go(v);
+    };
+  });
+  var lo = $("#drawer-logout"); if (lo) lo.onclick = function () { if (confirm(t("logoutConfirm"))) signOut(); };
+}
+function modalHtml() {
+  var m = state.modal;
+  if (m.type === "report") {
+    return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0">' + esc(t("report")) + '</h2>' +
+      '<label>' + esc(t("reportReason")) + '</label><textarea id="report-text" placeholder="' + escAttr(t("reportPh")) + '"></textarea>' +
+      '<div id="report-err" class="err-msg"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
+      '<button class="btn-accent" id="report-send" style="flex:2">' + esc(t("send")) + "</button></div></div></div>";
+  }
+  if (m.type === "editProfile") {
+    var u = m.user;
+    return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0">' + esc(t("editProfile")) + "</h2>" +
+      '<label>' + esc(t("name")) + '</label><input id="ep-name" value="' + escAttr(u.name || "") + '">' +
+      '<label>' + esc(t("bio")) + '</label><textarea id="ep-bio" maxlength="160">' + esc(u.bio || "") + "</textarea>" +
+      '<label>' + esc(t("location")) + '</label><input id="ep-loc" maxlength="60" value="' + escAttr(u.location || "") + '">' +
+      '<label>' + esc(t("website")) + '</label><input id="ep-web" dir="ltr" style="text-align:left" value="' + escAttr(u.website || "") + '">' +
+      '<label>' + esc(t("birthDate")) + '</label><input id="ep-dob" type="date" value="' + escAttr(u.dob || "") + '">' +
+      '<label>' + esc(t("gender")) + '</label><select id="ep-gender"><option value="">—</option><option value="male"' + (u.gender === "male" ? " selected" : "") + ">" + esc(t("male")) + '</option><option value="female"' + (u.gender === "female" ? " selected" : "") + ">" + esc(t("female")) + "</option></select>" +
+      '<label class="check-row"><input type="checkbox" id="ep-disc" ' + (u.discoverable_by_email ? "checked" : "") + "> " + esc(t("discoverable")) + "</label>" +
+      '<div class="small muted">' + esc(t("ownerOnlyInfo")) + '</div><div id="ep-err" class="err-msg"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
+      '<button class="btn-accent" id="ep-save" style="flex:2">' + esc(t("save")) + "</button></div></div></div>";
+  }
+  return "";
+}
+function bindModal() {
+  var back = $("#modal-back"); if (back) back.onclick = function (ev) { if (ev.target === back) { state.modal = null; render(); } };
+  var cancel = $("#modal-cancel"); if (cancel) cancel.onclick = function () { state.modal = null; render(); };
+  var rs = $("#report-send");
+  if (rs) rs.onclick = function () {
+    var reason = $("#report-text").value.trim();
+    if (reason.length < 3) { $("#report-err").textContent = t("reportReason"); return; }
+    var m = state.modal;
+    var p = m.postId ? api("/api/posts/" + m.postId + "/report", { method: "POST", body: { reason: reason } })
+      : api("/api/users/" + m.userId + "/report", { method: "POST", body: { reason: reason } });
+    p.then(function () { state.modal = null; render(); toast(t("reportSent")); }).catch(function (e) { $("#report-err").textContent = e.message; });
+  };
+  var sv = $("#ep-save");
+  if (sv) sv.onclick = function () {
+    var body = { name: $("#ep-name").value.trim(), bio: $("#ep-bio").value.trim(), location: $("#ep-loc").value.trim(), website: $("#ep-web").value.trim(), discoverableByEmail: $("#ep-disc").checked };
+    var dob = $("#ep-dob").value; if (dob) body.birthDate = dob;
+    var g = $("#ep-gender").value; if (g) body.gender = g;
+    api("/api/profile", { method: "POST", body: body }).then(function (d) {
+      state.user = d.user; state.modal = null; render(); toast(t("profileUpdated"));
+    }).catch(function (e) { $("#ep-err").textContent = e.message; });
+  };
+}
+async function renderRail() {
+  var rail = $("#rail"); if (!rail) return;
+  rail.innerHTML = '<div class="rail-card"><h2>' + esc(t("trends")) + '</h2><div class="muted">' + esc(t("loading")) + "</div></div>";
+  var trends = [], sugg = [];
+  try { var tr = await api("/api/trends"); trends = tr.trends || []; } catch (e) {}
+  try { var sg = await api("/api/suggestions?limit=5"); sugg = sg.suggestions || []; } catch (e) {}
+  rail.innerHTML =
+    '<div class="rail-card"><h2>' + esc(t("trends")) + "</h2>" +
+    (trends.length ? trends.map(function (x) { return '<div class="trend"><div class="bold">' + esc(x.tag) + '</div><div class="muted small">' + x.count + " " + esc(t("posts")) + "</div></div>"; }).join("") : '<div class="muted">—</div>') + "</div>" +
+    '<div class="rail-card"><h2>' + esc(t("suggestions")) + "</h2>" +
+    (sugg.length ? sugg.map(function (u) {
+      return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm">' + esc(u.name) + '</div><div class="hd">@' + esc(u.handle) + "</div></div>" +
+        '<button class="btn" data-follow="' + u.id + '">' + esc(t("follow")) + "</button></div>";
+    }).join("") : '<div class="muted">—</div>') +
+    '<button class="link-btn" id="rail-more" style="margin-top:8px">' + esc(t("showMore")) + "</button></div>" +
+    '<div class="footer-links"><a href="/about">' + esc(t("about")) + '</a><a href="/privacy">' + esc(t("privacy")) + '</a><a href="/terms">' + esc(t("terms")) + '</a><a href="/contact">' + esc(t("contact")) + '</a><a href="/ads">' + esc(t("ads")) + '</a><a href="/faq">' + esc(t("faq")) + "</a></div>" +
+    '<div class="small muted" style="padding:0 16px">' + esc(t("footerNote")) + "</div>";
+  $$("[data-follow]", rail).forEach(function (b) {
+    b.onclick = function () {
+      api("/api/users/" + b.getAttribute("data-follow") + "/follow", { method: "POST" }).then(function (r) {
+        b.textContent = r.following ? t("following") : t("follow");
+      }).catch(function (e) { toast(e.message); });
+    };
+  });
+  var more = $("#rail-more"); if (more) more.onclick = function () { go("people"); };
+}
+
+/* ---------- post card ---------- */
+function postCardHtml(p) {
+  var a = p.author || {};
+  var imgs = "";
+  if (p.images && p.images.length) {
+    var cls = p.images.length === 1 ? "cols-1" : "cols-2";
+    imgs = '<div class="post-images ' + cls + '">' + p.images.map(function (src) { return '<img src="' + escAttr(src) + '" alt="" loading="lazy">'; }).join("") + "</div>";
+  }
+  var code = "";
+  if (p.type === "code" && p.code) {
+    var lines = esc(p.code).split("\n");
+    var nums = lines.map(function (_, i) { return i + 1; }).join("<br>");
+    code = '<div class="code-block"><div class="code-head"><span>' + esc(p.code_lang || "code") + '</span><button class="link-btn" data-copy="' + p.id + '">' + ICONS.copy + " " + esc(t("copyCode")) + '</button></div>' +
+      '<div class="code-body"><div class="code-lines">' + nums + "</div><pre>" + lines.join("\n") + "</pre></div></div>";
+  }
+  var poll = "";
+  if (p.type === "poll" && p.pollOptions) {
+    poll = '<div class="poll">' + p.pollOptions.map(function (o) {
+      var pct = o.percent || 0;
+      return '<button class="poll-opt' + (p.myVote === o.id ? " voted" : "") + '" data-vote="' + p.id + ":" + o.id + '"><span class="fill" style="width:' + pct + '%"></span><span class="lbl"><span>' + esc(o.text) + (p.myVote === o.id ? " ✓" : "") + "</span><span>" + pct + "%</span></span></button>";
+    }).join("") + '<div class="small muted">' + (p.totalVotes || 0) + " " + esc(t("votes")) + " • " + esc(t("changeVote")) + "</div></div>";
+  }
+  var badges = "";
+  if (p.disclose_paid) badges += '<span class="badge badge-paid">' + esc(t("paidBadge")) + "</span>";
+  if (p.disclose_ai) badges += '<span class="badge badge-ai">' + esc(t("aiBadge")) + "</span>";
+  var totalR = 0; if (p.reactions) Object.keys(p.reactions).forEach(function (k) { totalR += p.reactions[k] || 0; });
+  var myR = p.myReaction ? reactionMeta(p.myReaction) : null;
+  var reactBtn = myR
+    ? '<img class="react-img ' + myR.anim + '" src="' + escAttr(A[myR.img] || "") + '" alt="">'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="19" height="19"><path d="M7 10v12M15 5.88L14 10h5.83a2 2 0 011.92 2.56l-2.33 8A2 2 0 0117.5 22H4a2 2 0 01-2-2v-8a2 2 0 012-2h2.76a2 2 0 001.79-1.11L12 2a3.13 3.13 0 013 3.88z"/></svg>';
+  var canDelete = state.user && (state.user.id === p.user_id || state.user.is_admin);
+  return '<article class="post" data-post="' + p.id + '">' +
+    '<a href="#/profile/' + escAttr(a.handle || "") + '">' + avatarHtml(a) + "</a>" +
+    '<div class="post-body">' +
+    '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span></a>' +
+    '<span class="hd">@' + esc(a.handle || "") + '</span><span class="tm">' + fmtTime(p.created_at) + "</span></div>" +
+    (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
+    badges + code + poll + imgs +
+    '<div class="actions">' +
+    '<button class="act" data-comments="' + p.id + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
+    '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
+    '<div class="react-picker hidden" data-picker="' + p.id + '">' + REACTIONS.map(function (r) {
+      return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-react="' + p.id + ":" + r.kind + '">';
+    }).join("") + "</div></div>" +
+    '<button class="act green' + (p.reposted ? " on" : "") + '" data-repost="' + p.id + '">' + ICONS.repost + "<span>" + (p.repostsCount || 0) + "</span></button>" +
+    '<button class="act' + (p.bookmarked ? " on" : "") + '" data-bookmark="' + p.id + '">' + ICONS.bookmark + "</button>" +
+    '<button class="act red" data-report="' + p.id + '">' + ICONS.flag + "</button>" +
+    (canDelete ? '<button class="act red" data-delete="' + p.id + '">' + ICONS.trash + "</button>" : "") +
+    "</div>" +
+    '<div class="comments hidden" data-comments-box="' + p.id + '"></div>' +
+    "</div></article>";
+}
+function bindPostCards(root) {
+  $$("[data-copy]", root).forEach(function (b) {
+    b.onclick = function () {
+      var postEl = b.closest(".post"); var pre = postEl ? postEl.querySelector("pre") : null;
+      if (pre && navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(function () { toast(t("copied")); });
+    };
+  });
+  $$("[data-vote]", root).forEach(function (b) {
+    b.onclick = function () {
+      var parts = b.getAttribute("data-vote").split(":");
+      api("/api/posts/" + parts[0] + "/vote", { method: "POST", body: { optionId: Number(parts[1]) } })
+        .then(function () { render(); }).catch(function (e) { toast(e.message); });
+    };
+  });
+  $$("[data-react-btn]", root).forEach(function (b) {
+    var pid = b.getAttribute("data-react-btn");
+    var picker = root.querySelector('[data-picker="' + pid + '"]');
+    var timer = null;
+    function openPicker() { if (picker) picker.classList.remove("hidden"); }
+    function closePicker() { if (picker) picker.classList.add("hidden"); }
+    b.addEventListener("mouseenter", function () { timer = setTimeout(openPicker, 450); });
+    b.addEventListener("mouseleave", function () { clearTimeout(timer); });
+    b.addEventListener("touchstart", function () { timer = setTimeout(openPicker, 450); }, { passive: true });
+    b.addEventListener("touchend", function () { clearTimeout(timer); });
+    b.onclick = function () {
+      if (picker && !picker.classList.contains("hidden")) { closePicker(); return; }
+      api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: "like" } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+    };
+    if (picker) picker.addEventListener("mouseleave", closePicker);
+  });
+  $$("[data-react]", root).forEach(function (img) {
+    img.onclick = function (ev) {
+      ev.stopPropagation();
+      var parts = img.getAttribute("data-react").split(":");
+      api("/api/posts/" + parts[0] + "/react", { method: "POST", body: { kind: parts[1] } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+    };
+  });
+  $$("[data-repost]", root).forEach(function (b) {
+    b.onclick = function () {
+      api("/api/posts/" + b.getAttribute("data-repost") + "/repost", { method: "POST" }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+    };
+  });
+  $$("[data-bookmark]", root).forEach(function (b) {
+    b.onclick = function () {
+      api("/api/posts/" + b.getAttribute("data-bookmark") + "/bookmark", { method: "POST" }).then(function (r) {
+        b.classList.toggle("on", !!r.bookmarked); if (state.view === "bookmarks") render(); else toast(r.bookmarked ? t("saved") : t("saved"));
+      }).catch(function (e) { toast(e.message); });
+    };
+  });
+  $$("[data-report]", root).forEach(function (b) {
+    b.onclick = function () { state.modal = { type: "report", postId: Number(b.getAttribute("data-report")) }; render(); };
+  });
+  $$("[data-delete]", root).forEach(function (b) {
+    b.onclick = function () {
+      if (!confirm(t("confirmDelete"))) return;
+      api("/api/posts/" + b.getAttribute("data-delete"), { method: "DELETE" }).then(function () { render(); toast(t("saved")); }).catch(function (e) { toast(e.message); });
+    };
+  });
+  $$("[data-comments]", root).forEach(function (b) {
+    b.onclick = function () { toggleComments(Number(b.getAttribute("data-comments"))); };
+  });
+}
+async function toggleComments(postId) {
+  var box = document.querySelector('[data-comments-box="' + postId + '"]');
+  if (!box) return;
+  if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  box.innerHTML = '<div class="muted">' + esc(t("loading")) + "</div>";
+  var post = null, comments = [];
+  try { var d = await api("/api/posts/" + postId); post = d.post; } catch (e) {}
+  try { var c = await api("/api/posts/" + postId + "/comments"); comments = c.comments || []; } catch (e) {}
+  var html = comments.length ? comments.map(function (cm) {
+    return '<div class="comment">' + avatarHtml(cm.author) + '<div><span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span> <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) + '</span><div>' + linkify(cm.content) + "</div></div></div>";
+  }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+  if (post && post.canReply) {
+    html += '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>";
+  } else if (post) {
+    html += '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>";
+  }
+  box.innerHTML = html;
+  var form = box.querySelector("[data-cform]");
+  if (form) form.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var inp = form.querySelector("input"); var val = inp.value.trim(); if (!val) return;
+    api("/api/posts/" + postId + "/comments", { method: "POST", body: { content: val } })
+      .then(function () { box.classList.add("hidden"); toggleComments(postId); render(); })
+      .catch(function (e) { toast(e.message); });
+  });
+}
+
+/* ---------- home feed ---------- */
+async function renderHome() {
+  layout('<div class="topbar"><h1>' + esc(t("home")) + '</h1><div class="tabs">' +
+    '<button class="tab' + (state.feedTab === "foryou" ? " active" : "") + '" id="tab-foryou">' + esc(t("forYou")) + "</button>" +
+    '<button class="tab' + (state.feedTab === "following" ? " active" : "") + '" id="tab-following">' + esc(t("followingTab")) + "</button></div></div>" +
+    '<div id="feed"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  $("#tab-foryou").onclick = function () { state.feedTab = "foryou"; render(); };
+  $("#tab-following").onclick = function () { state.feedTab = "following"; render(); };
+  var feed = $("#feed");
+  try {
+    var d = await api("/api/feed?tab=" + state.feedTab + "&limit=50");
+    var posts = d.posts || [];
+    feed.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
+    bindPostCards(feed);
+  } catch (e) {
+    feed.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="location.reload()">' + esc(t("retry")) + "</button></div>";
+  }
+}
+
+/* ---------- compose ---------- */
+function freshCompose() {
+  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false };
+}
+function openCompose() { state.compose = freshCompose(); go("compose"); }
+function renderCompose() {
+  var c = state.compose || (state.compose = freshCompose());
+  var rpLabels = { everyone: t("rpEveryone"), following: t("rpFollowing"), followers_and_following: t("rpFollowersFollowing"), mentioned: t("rpMentioned"), verified: t("rpVerified") };
+  var body = '<div class="topbar"><h1>' + esc(t("compose")) + "</h1></div><div class=\"page\">" +
+    '<div class="type-switch">' +
+    '<button class="' + (c.type === "text" ? "on" : "") + '" data-ctype="text">' + esc(t("typeText")) + "</button>" +
+    '<button class="' + (c.type === "code" ? "on" : "") + '" data-ctype="code">' + esc(t("typeCode")) + "</button>" +
+    '<button class="' + (c.type === "poll" ? "on" : "") + '" data-ctype="poll">' + esc(t("typePoll")) + "</button></div>" +
+    '<label>' + esc(t("whatsHappening")) + '</label><textarea id="cp-content" maxlength="500" placeholder="' + escAttr(t("whatsHappening")) + '">' + esc(c.content) + "</textarea>";
+  if (c.type === "code") {
+    body += '<label>' + esc(t("codeLang")) + '</label><select id="cp-lang">' +
+      ["javascript", "typescript", "python", "java", "c", "cpp", "csharp", "go", "rust", "php", "ruby", "swift", "kotlin", "html", "css", "sql", "bash", "other"].map(function (l) { return '<option value="' + l + '"' + (c.codeLang === l ? " selected" : "") + ">" + l + "</option>"; }).join("") + "</select>" +
+      '<label>' + esc(t("typeCode")) + '</label><textarea id="cp-code" dir="ltr" style="text-align:left;font-family:monospace" placeholder="' + escAttr(t("codePh")) + '">' + esc(c.code) + "</textarea>";
+  }
+  if (c.type === "poll") {
+    body += '<label>' + esc(t("typePoll")) + "</label>" + c.pollOptions.map(function (o, i) {
+      return '<div style="margin-bottom:8px"><input type="text" maxlength="40" data-poll="' + i + '" placeholder="' + escAttr(t("pollOption")) + " " + (i + 1) + '" value="' + escAttr(o) + '"></div>';
+    }).join("");
+    if (c.pollOptions.length < 4) body += '<button class="btn-ghost" id="cp-addopt">' + esc(t("addOption")) + "</button>";
+  }
+  body += '<div class="compose-tools">' +
+    '<input type="file" id="cp-file" accept="image/*" multiple class="hidden">' +
+    '<button class="tool-btn" id="cp-img" title="' + escAttr(t("addImages")) + '">' + ICONS.image + "</button>" +
+    '<button class="tool-btn" disabled title="' + escAttr(t("gifSoon")) + '">' + ICONS.gif + ' <span class="small">' + esc(t("gifSoon")) + "</span></button>" +
+    '<button class="tool-btn" disabled title="' + escAttr(t("locationSoon")) + '">' + ICONS.pin + ' <span class="small">' + esc(t("locationSoon")) + "</span></button>" +
+    "</div>";
+  if (c.images.length) {
+    body += '<div class="thumbs">' + c.images.map(function (src, i) {
+      return '<div class="th"><img src="' + escAttr(src) + '"><button data-rmimg="' + i + '">✕</button></div>';
+    }).join("") + "</div>";
+  }
+  body += '<div class="toggle-row"><span>' + esc(t("schedule")) + '</span><input type="checkbox" id="cp-sched-on" ' + (c.scheduledDate || c.scheduledTime ? "checked" : "") + "></div>" +
+    '<div id="cp-sched" class="' + ((c.scheduledDate || c.scheduledTime) ? "" : "hidden") + '"><div class="sched-row"><input type="date" id="cp-date" value="' + escAttr(c.scheduledDate) + '"><input type="time" id="cp-time" value="' + escAttr(c.scheduledTime) + '"></div></div>' +
+    '<label>' + esc(t("disclose")) + "</label>" +
+    '<label class="check-row"><input type="checkbox" id="cp-paid" ' + (c.disclosePaid ? "checked" : "") + "> " + esc(t("disclosePaid")) + "</label>" +
+    '<label class="check-row"><input type="checkbox" id="cp-ai" ' + (c.discloseAi ? "checked" : "") + "> " + esc(t("discloseAi")) + "</label>" +
+    '<label>' + esc(t("replyAudience")) + '</label><div class="reply-menu"><button class="btn-ghost" id="cp-rp-btn" style="width:100%">' + esc(rpLabels[c.replyPolicy]) + " ▾</button>" +
+    (c.replyMenu ? '<div class="menu">' + Object.keys(rpLabels).map(function (k) { return '<button data-rp="' + k + '" class="' + (c.replyPolicy === k ? "on" : "") + '">' + esc(rpLabels[k]) + "</button>"; }).join("") + "</div>" : "") + "</div>" +
+    '<div id="cp-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn-ghost" id="cp-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
+    '<button class="btn-accent" id="cp-post" style="flex:2;padding:13px">' + esc(t("post")) + "</button></div></div>";
+  layout(body, { rail: false });
+  $$("[data-ctype]").forEach(function (b) { b.onclick = function () { c.type = b.getAttribute("data-ctype"); c.content = $("#cp-content").value; render(); }; });
+  $("#cp-content").addEventListener("input", function (ev) { c.content = ev.target.value; });
+  var cl = $("#cp-lang"); if (cl) cl.addEventListener("change", function (ev) { c.codeLang = ev.target.value; });
+  var cc = $("#cp-code"); if (cc) cc.addEventListener("input", function (ev) { c.code = ev.target.value; });
+  $$("[data-poll]").forEach(function (inp) { inp.addEventListener("input", function (ev) { c.pollOptions[Number(inp.getAttribute("data-poll"))] = ev.target.value; }); });
+  var ao = $("#cp-addopt"); if (ao) ao.onclick = function () { c.pollOptions.push(""); render(); };
+  $("#cp-img").onclick = function () { $("#cp-file").click(); };
+  $("#cp-file").addEventListener("change", function (ev) {
+    handleImageFiles(ev.target.files, c.images, 4).then(function (list) { c.images = list; render(); });
+  });
+  $$("[data-rmimg]").forEach(function (b) { b.onclick = function () { c.images.splice(Number(b.getAttribute("data-rmimg")), 1); render(); }; });
+  var schedOn = $("#cp-sched-on");
+  schedOn.addEventListener("change", function () { $("#cp-sched").classList.toggle("hidden", !schedOn.checked); if (!schedOn.checked) { c.scheduledDate = ""; c.scheduledTime = ""; } });
+  $("#cp-paid").addEventListener("change", function (ev) { c.disclosePaid = ev.target.checked; });
+  $("#cp-ai").addEventListener("change", function (ev) { c.discloseAi = ev.target.checked; });
+  var rpBtn = $("#cp-rp-btn");
+  rpBtn.onclick = function () { c.replyMenu = !c.replyMenu; render(); };
+  $$("[data-rp]").forEach(function (b) { b.onclick = function () { c.replyPolicy = b.getAttribute("data-rp"); c.replyMenu = false; render(); }; });
+  $("#cp-cancel").onclick = function () { go("home"); };
+  $("#cp-post").onclick = function () {
+    c.content = $("#cp-content").value.trim();
+    if (c.type === "code") c.code = ($("#cp-code") ? $("#cp-code").value : "").trim();
+    var err = $("#cp-err");
+    if (!c.content && c.type !== "poll" && !c.code) { err.textContent = t("contentEmpty"); return; }
+    if (c.type === "code" && !c.code) { err.textContent = t("codeEmpty"); return; }
+    var opts = c.pollOptions.map(function (s) { return s.trim(); }).filter(Boolean);
+    if (c.type === "poll" && opts.length < 2) { err.textContent = t("pollNeed2"); return; }
+    var bodyReq = { type: c.type, content: c.content, images: c.images, replyPolicy: c.replyPolicy, disclosePaid: c.disclosePaid, discloseAi: c.discloseAi };
+    if (c.type === "code") { bodyReq.code = c.code; bodyReq.codeLang = c.codeLang; }
+    if (c.type === "poll") bodyReq.pollOptions = opts;
+    var schedOn2 = $("#cp-sched-on").checked;
+    if (schedOn2) {
+      var dval = $("#cp-date").value, tval = $("#cp-time").value;
+      if (!dval || !tval) { err.textContent = t("scheduledPast"); return; }
+      var dt = new Date(dval + "T" + tval + ":00");
+      if (isNaN(dt.getTime()) || dt.getTime() <= Date.now()) { err.textContent = t("scheduledPast"); return; }
+      bodyReq.scheduledFor = dt.toISOString();
+    }
+    api("/api/posts", { method: "POST", body: bodyReq }).then(function () {
+      state.compose = null;
+      toast(schedOn2 ? t("scheduledOk") : t("postedOk"));
+      go(schedOn2 ? "scheduled" : "home");
+    }).catch(function (e) { err.textContent = e.message; });
+  };
+}
+
+/* ---------- scheduled ---------- */
+async function renderScheduled() {
+  layout('<div class="topbar"><h1>' + esc(t("scheduledList")) + '</h1></div><div id="sched-list"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  var el = $("#sched-list");
+  try {
+    var d = await api("/api/scheduled"); var posts = d.posts || [];
+    el.innerHTML = posts.length ? posts.map(function (p) {
+      return '<div class="post"><div class="post-body"><div class="small muted">' + esc(t("scheduledAt")) + " " + fmtDateTime(p.created_at) + "</div>" +
+        (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
+        '<button class="btn btn-danger" data-cancel-sched="' + p.id + '">' + esc(t("cancelScheduled")) + "</button></div></div>";
+    }).join("") : '<div class="page muted">' + esc(t("noScheduled")) + "</div>";
+    $$("[data-cancel-sched]", el).forEach(function (b) {
+      b.onclick = function () {
+        if (!confirm(t("cancelScheduledConfirm"))) return;
+        api("/api/scheduled/" + b.getAttribute("data-cancel-sched"), { method: "DELETE" }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      };
+    });
+  } catch (e) { el.innerHTML = '<div class="page err-msg">' + esc(e.message) + "</div>"; }
+}
+
+/* ---------- people ---------- */
+async function renderPeople() {
+  layout('<div class="topbar"><h1>' + esc(t("peopleTitle")) + '</h1></div><div class="page"><p class="muted">' + esc(t("peopleSub")) + '</p><div id="people-list"><div class="muted">' + esc(t("loading")) + "</div></div></div>");
+  var el = $("#people-list");
+  try {
+    var d = await api("/api/people"); var people = d.people || [];
+    el.innerHTML = people.length ? people.map(function (u) {
+      return '<div class="sugg-row" style="border-bottom:1px solid var(--border)">' + avatarHtml(u) +
+        '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(u.handle) + '" style="color:var(--text)">' + esc(u.name) + '</a></div><div class="hd">@' + esc(u.handle) + (u.bio ? " • " + esc(u.bio) : "") + "</div></div>" +
+        '<button class="btn' + (u.isFollowing ? " btn-outline" : "") + '" data-follow="' + u.id + '">' + esc(u.isFollowing ? t("following") : t("follow")) + "</button></div>";
+    }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>";
+    $$("[data-follow]", el).forEach(function (b) {
+      b.onclick = function () {
+        api("/api/users/" + b.getAttribute("data-follow") + "/follow", { method: "POST" }).then(function (r) {
+          b.textContent = r.following ? t("following") : t("follow");
+          b.classList.toggle("btn-outline", !!r.following);
+        }).catch(function (e) { toast(e.message); });
+      };
+    });
+  } catch (e) { el.innerHTML = '<div class="err-msg">' + esc(e.message) + "</div>"; }
+}
+
+/* ---------- profile ---------- */
+async function renderProfile(handle) {
+  handle = handle || (state.user && state.user.handle);
+  layout('<div class="topbar"><h1>' + esc(t("profile")) + '</h1></div><div id="profile-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  var wrap = $("#profile-wrap");
+  try {
+    var d = await api("/api/profile/" + encodeURIComponent(handle));
+    var p = d.profile, stats = d.stats || {}, posts = d.posts || [], links = d.links || [];
+    var isOwner = state.user && state.user.id === p.id;
+    var coverHtml = p.cover ? '<img src="' + escAttr(p.cover) + '" alt="">' : "";
+    var linksHtml = links.length ? '<div class="social-links">' + links.map(function (l) {
+      return '<a href="' + escAttr(l.url) + '" target="_blank" rel="noopener">' + brandIcon(l.platform) + "<span>" + esc(l.platform) + "</span></a>";
+    }).join("") + "</div>" : "";
+    wrap.innerHTML =
+      '<div class="cover">' + coverHtml +
+      (isOwner ? '<div class="cover-actions"><button class="btn" id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button class="btn btn-danger" id="pf-cover-rm">' + esc(t("removeCover")) + "</button>" : "") + "</div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
+      '<div class="profile-head"><div class="av-row"><div style="position:relative">' + avatarHtml(p, "avatar-lg") +
+      (isOwner ? '<button class="btn btn-outline" id="pf-avatar" style="margin-top:8px">' + esc(t("changeAvatar")) + '</button><input type="file" id="pf-avatar-file" accept="image/*" class="hidden">' : "") + "</div>" +
+      (isOwner ? '<button class="btn btn-outline" id="pf-edit">' + esc(t("editProfile")) + "</button>"
+        : '<button class="btn" id="pf-follow">' + esc(d.isFollowing ? t("following") : t("follow")) + "</button>") + "</div>" +
+      '<h2 style="margin:12px 0 0">' + esc(p.name) + '</h2><div class="muted">@' + esc(p.handle) + "</div>" +
+      (p.bio ? '<p style="white-space:pre-wrap">' + esc(p.bio) + "</p>" : "") +
+      '<div class="muted small">' + (p.location ? esc(p.location) + " • " : "") + (p.website ? '<a href="' + escAttr(p.website) + '" target="_blank" rel="noopener">' + esc(p.website) + "</a> • " : "") + esc(t("joinedOn")) + " " + fmtDate(p.created_at) + "</div>" +
+      (isOwner && p.dob ? '<div class="small muted">' + esc(t("birthDate")) + ": " + fmtDate(p.dob) + (p.gender ? " • " + esc(t(p.gender === "male" ? "male" : "female")) : "") + "</div>" : "") +
+      linksHtml +
+      '<div class="stat-row"><span><b>' + stats.posts + "</b> " + esc(t("posts")) + "</span><span><b>" + stats.followers + "</b> " + esc(t("followers")) + "</span><span><b>" + stats.following + "</b> " + esc(t("followingCount")) + "</span></div>" +
+      (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-links">' + esc(t("links")) + " (" + links.length + "/12) • " + esc(t("editProfile")) + "</button></div>" : "") +
+      "</div>" +
+      '<div id="pf-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
+    bindPostCards(wrap);
+    var ed = $("#pf-edit"); if (ed) ed.onclick = function () { state.modal = { type: "editProfile", user: p }; render(); };
+    var fol = $("#pf-follow"); if (fol) fol.onclick = function () {
+      api("/api/users/" + p.id + "/follow", { method: "POST" }).then(function (r) { fol.textContent = r.following ? t("following") : t("follow"); render(); }).catch(function (e) { toast(e.message); });
+    };
+    var cf = $("#pf-cover"); if (cf) cf.onclick = function () { $("#pf-cover-file").click(); };
+    var cfi = $("#pf-cover-file");
+    if (cfi) cfi.addEventListener("change", function (ev) {
+      var f = ev.target.files[0]; if (!f) return;
+      compressImage(f).then(function (uri) {
+        if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); return; }
+        api("/api/profile/cover", { method: "POST", body: { image: uri } }).then(function (dd) { state.user = dd.user; render(); toast(t("coverUpdated")); }).catch(function (e) { toast(e.message); });
+      });
+    });
+    var crm = $("#pf-cover-rm"); if (crm) crm.onclick = function () { api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
+    var av = $("#pf-avatar"); if (av) av.onclick = function () { $("#pf-avatar-file").click(); };
+    var avi = $("#pf-avatar-file");
+    if (avi) avi.addEventListener("change", function (ev) {
+      var f = ev.target.files[0]; if (!f) return;
+      compressImage(f).then(function (uri) {
+        if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); return; }
+        api("/api/profile/avatar", { method: "POST", body: { image: uri } }).then(function (dd) { state.user = dd.user; render(); toast(t("avatarUpdated")); }).catch(function (e) { toast(e.message); });
+      });
+    });
+    var lk = $("#pf-links"); if (lk) lk.onclick = function () { go("settings"); };
+  } catch (e) {
+    wrap.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="history.back()">' + esc(t("back")) + "</button></div>";
+  }
+}
+
+/* ---------- bookmarks ---------- */
+async function renderBookmarks() {
+  layout('<div class="topbar"><h1>' + esc(t("bookmarks")) + '</h1></div><div id="bm-list"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  var el = $("#bm-list");
+  try {
+    var d = await api("/api/bookmarks?limit=50"); var posts = d.posts || [];
+    el.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noBookmarks")) + "</div>";
+    bindPostCards(el);
+  } catch (e) { el.innerHTML = '<div class="page err-msg">' + esc(e.message) + "</div>"; }
+}
+
+/* ---------- settings ---------- */
+function linksEditorHtml(links) {
+  return links.map(function (l, i) {
+    return '<div class="link-row"><select data-lplat="' + i + '">' + LINK_PLATFORMS.map(function (pl) { return '<option value="' + pl + '"' + (l.platform === pl ? " selected" : "") + ">" + pl + "</option>"; }).join("") + "</select>" +
+      '<input type="text" dir="ltr" style="text-align:left" data-lurl="' + i + '" value="' + escAttr(l.url || "") + '" placeholder="https://…">' +
+      '<button class="btn-ghost" data-lrm="' + i + '">✕</button></div>';
+  }).join("");
+}
+async function renderSettings() {
+  var links = [];
+  try { var ld = await api("/api/profile/links"); links = ld.links || []; } catch (e) {}
+  layout('<div class="topbar"><h1>' + esc(t("settings")) + '</h1></div><div class="page">' +
+    '<h2 style="font-size:18px">' + esc(t("theme")) + '</h2><div class="type-switch"><button class="' + (state.theme === "dark" ? "on" : "") + '" id="set-dark">' + esc(t("dark")) + '</button><button class="' + (state.theme === "light" ? "on" : "") + '" id="set-light">' + esc(t("light")) + "</button></div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("language")) + '</h2><div class="type-switch"><button class="' + (state.lang === "ar" ? "on" : "") + '" id="set-ar">' + esc(t("arabic")) + '</button><button class="' + (state.lang === "en" ? "on" : "") + '" id="set-en">' + esc(t("english")) + "</button></div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("changeCover")) + '</h2>' +
+    '<div id="set-cover-preview">' + (state.user && state.user.cover ? '<img src="' + escAttr(state.user.cover) + '" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px">' : '<div class="cover" style="border-radius:12px;height:120px"></div>') + "</div>" +
+    '<input type="file" id="set-cover-file" accept="image/*" class="hidden">' +
+    '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn-ghost" id="set-cover-btn" style="flex:1">' + esc(t("changeCover")) + "</button>" +
+    (state.user && state.user.cover ? '<button class="btn btn-danger" id="set-cover-rm" style="flex:1">' + esc(t("removeCover")) + "</button>" : "") + "</div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("links")) + ' <span class="muted small">(' + links.length + "/12)</span></h2>" +
+    '<div id="links-editor">' + linksEditorHtml(links) + "</div>" +
+    '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn-ghost" id="links-add">' + esc(t("addLink")) + '</button><button class="btn-accent" id="links-save">' + esc(t("save")) + "</button></div>" +
+    '<div id="links-msg" class="ok-msg" style="margin-top:8px"></div>' +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("editProfile")) + "</h2>" +
+    '<button class="btn-ghost" id="set-edit" style="width:100%">' + esc(t("editProfile")) + "</button>" +
+    '<button class="btn-danger-big" id="set-logout">' + esc(t("logout")) + "</button></div>");
+  $("#set-dark").onclick = function () { savePrefs({ theme: "dark" }); };
+  $("#set-light").onclick = function () { savePrefs({ theme: "light" }); };
+  $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
+  $("#set-en").onclick = function () { savePrefs({ lang: "en" }); };
+  var scb = $("#set-cover-btn"); if (scb) scb.onclick = function () { $("#set-cover-file").click(); };
+  var scf = $("#set-cover-file");
+  if (scf) scf.addEventListener("change", function (ev) {
+    var f = ev.target.files[0]; if (!f) return;
+    compressImage(f).then(function (uri) {
+      if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); return; }
+      var pv = $("#set-cover-preview"); if (pv) pv.innerHTML = '<img src="' + escAttr(uri) + '" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px">';
+      api("/api/profile/cover", { method: "POST", body: { image: uri } }).then(function (dd) { state.user = dd.user; render(); toast(t("coverUpdated")); }).catch(function (e) { toast(e.message); });
+    });
+  });
+  var scrm = $("#set-cover-rm"); if (scrm) scrm.onclick = function () { api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
+  var curLinks = links.slice();
+  function repaintLinks() { $("#links-editor").innerHTML = linksEditorHtml(curLinks); bindLinkRows(); }
+  function bindLinkRows() {
+    $$("[data-lrm]").forEach(function (b) { b.onclick = function () { curLinks.splice(Number(b.getAttribute("data-lrm")), 1); repaintLinks(); }; });
+    $$("[data-lplat]").forEach(function (s) { s.addEventListener("change", function () { curLinks[Number(s.getAttribute("data-lplat"))].platform = s.value; }); });
+    $$("[data-lurl]").forEach(function (inp) { inp.addEventListener("input", function () { curLinks[Number(inp.getAttribute("data-lurl"))].url = inp.value; }); });
+  }
+  bindLinkRows();
+  $("#links-add").onclick = function () { if (curLinks.length >= 12) { toast(t("maxLinks")); return; } curLinks.push({ platform: "github", url: "" }); repaintLinks(); };
+  $("#links-save").onclick = function () {
+    var clean = curLinks.filter(function (l) { return l.url && l.url.trim(); }).map(function (l) { return { platform: l.platform, url: l.url.trim() }; });
+    api("/api/profile/links", { method: "POST", body: { links: clean } }).then(function () { $("#links-msg").textContent = t("linksSaved"); }).catch(function (e) { toast(e.message); });
+  };
+  $("#set-edit").onclick = function () {
+    api("/api/profile/" + encodeURIComponent(state.user.handle)).then(function (d) {
+      state.modal = { type: "editProfile", user: d.profile }; render();
+    }).catch(function (e) { toast(e.message); });
+  };
+  $("#set-logout").onclick = function () { if (confirm(t("logoutConfirm"))) signOut(); };
+}
+
+/* ---------- admin ---------- */
+async function renderAdmin() {
+  if (!state.user || !state.user.is_admin) {
+    layout('<div class="topbar"><h1>' + esc(t("adminTitle")) + '</h1></div><div class="page"><p class="err-msg">' + esc(t("adminOnly")) + "</p></div>", { rail: false });
+    return;
+  }
+  layout('<div class="topbar"><h1>' + esc(t("adminTitle")) + '</h1></div><div class="page" id="admin-wrap"><div class="muted">' + esc(t("loading")) + "</div></div>", { rail: false });
+  var wrap = $("#admin-wrap");
+  try {
+    var ov = await api("/api/admin/overview");
+    var users = await api("/api/admin/users?limit=50");
+    var posts = await api("/api/admin/posts?limit=20");
+    var reports = await api("/api/admin/reports?status=open");
+    var verifs = await api("/api/admin/verifications?status=pending");
+    var s = ov.stats || {};
+    wrap.innerHTML =
+      '<div class="stat-grid">' +
+      '<div class="stat-card"><div class="num">' + s.users + '</div><div class="lbl">' + esc(t("statUsers")) + "</div></div>" +
+      '<div class="stat-card"><div class="num">' + s.posts + '</div><div class="lbl">' + esc(t("statPosts")) + "</div></div>" +
+      '<div class="stat-card"><div class="num">' + s.pendingVerifications + '</div><div class="lbl">' + esc(t("statPendingVerif")) + "</div></div>" +
+      '<div class="stat-card"><div class="num">' + s.openReports + '</div><div class="lbl">' + esc(t("statReports")) + "</div></div></div>" +
+      '<div class="admin-sec"><h2>' + esc(t("userMgmt")) + '</h2><input id="admin-q" type="text" placeholder="' + escAttr(t("searchUsersPh")) + '">' +
+      '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>' + esc(t("name")) + "</th><th>" + esc(t("posts")) + "</th><th></th></tr></thead><tbody id=\"admin-users\">" +
+      (users.users || []).map(function (u) {
+        return "<tr><td><div class=\"bold\">" + esc(u.name) + "</div><div class=\"mini\">@" + esc(u.handle) + " • " + esc(u.email || "") + (u.is_admin ? " • " + esc(t("adminBadge")) : "") + (u.suspended ? " • " + esc(t("suspended")) : "") + "</div></td>" +
+          "<td>" + (u.followers || 0) + " / " + (u.posts || 0) + "</td>" +
+          '<td style="white-space:nowrap"><button class="btn-ghost" data-susp="' + u.id + '" data-cur="' + (u.suspended ? "1" : "0") + '">' + esc(u.suspended ? t("unsuspend") : t("suspend")) + '</button> ' +
+          '<button class="btn-ghost" data-ver="' + u.id + '" data-cur="' + (u.verified ? "1" : "0") + '">' + esc(u.verified ? t("unverify") : t("verify")) + "</button></td></tr>";
+      }).join("") + "</tbody></table></div></div>" +
+      '<div class="admin-sec"><h2>' + esc(t("verifRequests")) + "</h2>" +
+      ((verifs.requests || []).length ? (verifs.requests || []).map(function (r) {
+        return '<div class="post"><div class="post-body"><div class="bold">' + esc(r.user ? r.user.name : "") + ' <span class="muted">@' + esc(r.user ? r.user.handle : "") + "</span></div><div class=\"small\">" + esc(r.category || "") + " — " + esc(r.reason || "") + "</div>" +
+          '<div style="margin-top:8px"><button class="btn-accent" data-vdec="' + r.id + ':approve">' + esc(t("approve")) + '</button> <button class="btn-ghost" data-vdec="' + r.id + ':reject">' + esc(t("reject")) + "</button></div></div></div>";
+      }).join("") : '<p class="muted">—</p>') + "</div>" +
+      '<div class="admin-sec"><h2>' + esc(t("reports")) + "</h2>" +
+      ((reports.reports || []).length ? (reports.reports || []).map(function (r) {
+        return '<div class="post"><div class="post-body"><div class="bold">' + esc(r.reporter ? r.reporter.name : "") + " → " + esc(r.reportedUser ? r.reportedUser.name : ("#" + (r.post_id || r.postId || ""))) + '</div><div class="small">' + esc(r.reason || "") + ' • ' + esc(r.status || t("open")) + "</div>" +
+          '<div style="margin-top:8px"><button class="btn-ghost" data-rres="' + r.id + ':dismiss">' + esc(t("dismiss")) + "</button> " + (r.post_id || r.postId ? '<button class="btn btn-danger" data-rres="' + r.id + ':delete_post">' + esc(t("deletePostAction")) + "</button>" : "") + "</div></div></div>";
+      }).join("") : '<p class="muted">—</p>') + "</div>" +
+      '<div class="admin-sec"><h2>' + esc(t("adminPosts")) + "</h2>" + ((posts.posts || []).map(postCardHtml).join("") || '<p class="muted">—</p>') + "</div>";
+    bindPostCards(wrap);
+    var q = $("#admin-q");
+    q.addEventListener("input", function () {
+      var val = q.value.trim().toLowerCase();
+      $$("#admin-users tr").forEach(function (tr) { tr.style.display = !val || tr.textContent.toLowerCase().indexOf(val) >= 0 ? "" : "none"; });
+    });
+    $$("[data-susp]", wrap).forEach(function (b) {
+      b.onclick = function () {
+        api("/api/admin/users/" + b.getAttribute("data-susp") + "/suspend", { method: "POST", body: { suspended: b.getAttribute("data-cur") !== "1" } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      };
+    });
+    $$("[data-ver]", wrap).forEach(function (b) {
+      b.onclick = function () {
+        api("/api/admin/users/" + b.getAttribute("data-ver") + "/verify", { method: "POST", body: { verified: b.getAttribute("data-cur") !== "1" } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      };
+    });
+    $$("[data-vdec]", wrap).forEach(function (b) {
+      b.onclick = function () {
+        var parts = b.getAttribute("data-vdec").split(":");
+        api("/api/admin/verifications/" + parts[0] + "/decide", { method: "POST", body: { decision: parts[1] } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      };
+    });
+    $$("[data-rres]", wrap).forEach(function (b) {
+      b.onclick = function () {
+        var parts = b.getAttribute("data-rres").split(":");
+        api("/api/admin/reports/" + parts[0] + "/resolve", { method: "POST", body: { action: parts[1] } }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+      };
+    });
+  } catch (e) { wrap.innerHTML = '<p class="err-msg">' + esc(e.message) + "</p>"; }
+}
+
+/* ---------- search ---------- */
+async function renderSearch(q) {
+  q = q || "";
+  layout('<div class="topbar"><h1>' + esc(t("search")) + '</h1></div><div class="page">' +
+    '<input id="search-box" type="text" placeholder="' + escAttr(t("searchPh")) + '" value="' + escAttr(q) + '">' +
+    '<div id="search-results" style="margin-top:14px"></div></div>');
+  var box = $("#search-box");
+  var res = $("#search-results");
+  function doSearch(query) {
+    if (!query || query.trim().length < 2) { res.innerHTML = ""; return; }
+    api("/api/search?q=" + encodeURIComponent(query.trim())).then(function (d) {
+      var u = d.users || [], p = d.posts || [];
+      res.innerHTML = "<h2 style=\"font-size:18px\">" + esc(t("searchUsers")) + "</h2>" +
+        (u.length ? u.map(function (x) { return '<div class="sugg-row">' + avatarHtml(x) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(x.handle) + '" style="color:var(--text)">' + esc(x.name) + '</a></div><div class="hd">@' + esc(x.handle) + "</div></div></div>"; }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>") +
+        '<h2 style="font-size:18px;margin-top:18px">' + esc(t("searchPosts")) + "</h2>" +
+        (p.length ? p.map(postCardHtml).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>");
+      bindPostCards(res);
+    }).catch(function (e) { res.innerHTML = '<p class="err-msg">' + esc(e.message) + "</p>"; });
+  }
+  var deb = null;
+  box.addEventListener("input", function () { clearTimeout(deb); deb = setTimeout(function () { doSearch(box.value); }, 350); });
+  if (q) doSearch(q);
+  box.focus();
+}
+
+/* ---------- render dispatcher ---------- */
+function render() {
+  applyPrefs();
+  if (!state.user) { renderSignin(); return; }
+  if (!state.user.onboarded) { if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
+  if (state.view === "wizard") { renderWizard(); return; }
+  if (state.view === "compose") { renderCompose(); return; }
+  if (state.view === "scheduled") { renderScheduled(); return; }
+  if (state.view === "people") { renderPeople(); return; }
+  if (state.view === "profile") { renderProfile(state.viewParam); return; }
+  if (state.view === "bookmarks") { renderBookmarks(); return; }
+  if (state.view === "settings") { renderSettings(); return; }
+  if (state.view === "admin") { renderAdmin(); return; }
+  if (state.view === "search") { renderSearch(state.viewParam || ""); return; }
+  renderHome();
+}
+document.addEventListener("DOMContentLoaded", boot);
+if (document.readyState !== "loading") boot();
+})();

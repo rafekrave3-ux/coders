@@ -1,0 +1,153 @@
+-- Coders (كودرز) — Supabase Postgres schema.
+--
+-- Run this in the Supabase dashboard: SQL Editor -> New query -> paste -> Run.
+-- Free tier is enough (500 MB database).
+--
+-- RLS is intentionally OFF: the API uses the anon key and enforces
+-- auth + business rules in app.js, exactly like the artifact's server
+-- actions did. Do not expose these tables to a second client.
+-- The foreign-key name posts_user_id_fkey is used by lib/db.js
+-- (embedded author lookups), so keep it as written.
+
+create table if not exists users (
+  id bigint generated always as identity primary key,
+  name text not null,
+  handle text not null unique,
+  email text not null unique,
+  password_hash text,
+  auth_provider text not null default 'email' check (auth_provider in ('email', 'google')),
+  dob date,
+  gender text check (gender in ('male', 'female')),
+  bio text not null default '',
+  location text not null default '',
+  website text not null default '',
+  avatar text,
+  cover text,
+  verified boolean not null default false,
+  is_admin boolean not null default false,
+  suspended boolean not null default false,
+  onboarded boolean not null default false,
+  discoverable_by_email boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists user_links (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  platform text not null,
+  url text not null
+);
+create index if not exists user_links_user_id_idx on user_links (user_id);
+
+create table if not exists user_interests (
+  user_id bigint not null references users(id) on delete cascade,
+  interest text not null,
+  primary key (user_id, interest)
+);
+
+create table if not exists follows (
+  follower_id bigint not null references users(id) on delete cascade,
+  following_id bigint not null references users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (follower_id, following_id)
+);
+create index if not exists follows_following_id_idx on follows (following_id);
+
+create table if not exists posts (
+  id bigint generated always as identity primary key,
+  user_id bigint not null,
+  type text not null check (type in ('text', 'code', 'poll')),
+  content text not null default '',
+  code text,
+  code_lang text,
+  reply_policy text not null default 'everyone'
+    check (reply_policy in ('everyone', 'following', 'followers_and_following', 'mentioned', 'verified')),
+  disclose_paid boolean not null default false,
+  disclose_ai boolean not null default false,
+  created_at timestamptz not null default now(),
+  constraint posts_user_id_fkey foreign key (user_id) references users(id) on delete cascade
+);
+create index if not exists posts_user_id_idx on posts (user_id);
+create index if not exists posts_created_at_idx on posts (created_at desc);
+
+create table if not exists post_images (
+  id bigint generated always as identity primary key,
+  post_id bigint not null references posts(id) on delete cascade,
+  position integer not null default 0,
+  image text not null
+);
+create index if not exists post_images_post_id_idx on post_images (post_id);
+
+create table if not exists poll_options (
+  id bigint generated always as identity primary key,
+  post_id bigint not null references posts(id) on delete cascade,
+  text text not null,
+  position integer not null default 0
+);
+create index if not exists poll_options_post_id_idx on poll_options (post_id);
+
+create table if not exists poll_votes (
+  post_id bigint not null references posts(id) on delete cascade,
+  user_id bigint not null references users(id) on delete cascade,
+  option_id bigint not null references poll_options(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+create table if not exists reactions (
+  post_id bigint not null references posts(id) on delete cascade,
+  user_id bigint not null references users(id) on delete cascade,
+  kind text not null check (kind in ('like', 'love', 'sad', 'laugh', 'angry')),
+  created_at timestamptz not null default now(),
+  primary key (post_id, user_id)
+);
+
+create table if not exists comments (
+  id bigint generated always as identity primary key,
+  post_id bigint not null references posts(id) on delete cascade,
+  user_id bigint not null references users(id) on delete cascade,
+  content text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists comments_post_id_idx on comments (post_id);
+
+create table if not exists bookmarks (
+  user_id bigint not null references users(id) on delete cascade,
+  post_id bigint not null references posts(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, post_id)
+);
+
+create table if not exists reposts (
+  user_id bigint not null references users(id) on delete cascade,
+  post_id bigint not null references posts(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, post_id)
+);
+
+create table if not exists reports (
+  id bigint generated always as identity primary key,
+  reporter_id bigint not null references users(id) on delete cascade,
+  post_id bigint references posts(id) on delete set null,
+  reported_user_id bigint references users(id) on delete set null,
+  reason text not null,
+  status text not null default 'open' check (status in ('open', 'dismissed', 'resolved')),
+  created_at timestamptz not null default now()
+);
+create index if not exists reports_status_idx on reports (status);
+
+create table if not exists verification_requests (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  category text not null,
+  reason text not null,
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  created_at timestamptz not null default now()
+);
+create index if not exists verification_requests_status_idx on verification_requests (status);
+
+create table if not exists preferences (
+  user_id bigint primary key references users(id) on delete cascade,
+  lang text not null default 'ar' check (lang in ('ar', 'en')),
+  theme text not null default 'dark' check (theme in ('dark', 'light'))
+);

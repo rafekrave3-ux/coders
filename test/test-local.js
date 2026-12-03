@@ -1,0 +1,214 @@
+// Coders (كودرز) — local API smoke tests (local JSON driver, fresh DATA_DIR).
+//
+// Flow covered: signup -> onboarding (password rules, duplicate handle) ->
+// post (text/code/poll + images + disclosure) -> comment (+ reply-policy
+// enforcement) -> react -> vote -> bookmark -> schedule (+ cancel) ->
+// preferences -> verification progress -> admin (overview, verify, 403s).
+//
+// Run: npm test   (starts the server on a test port, runs, kills it)
+import { spawn } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(__dirname, '..');
+const PORT = 3457;
+const BASE = `http://127.0.0.1:${PORT}`;
+const DATA_DIR = '/tmp/coders-test-data';
+
+let passed = 0;
+let failed = 0;
+function check(name, cond, extra = '') {
+  if (cond) { passed += 1; console.log(`  ok  ${name}`); }
+  else { failed += 1; console.log(`  FAIL ${name} ${extra}`); }
+}
+
+async function api(method, p, token, body) {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* non-JSON */ }
+  return { status: res.status, json, text };
+}
+
+async function waitHealth() {
+  for (let i = 0; i < 40; i++) {
+    try {
+      const r = await fetch(`${BASE}/api/health`);
+      if (r.ok) return true;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return false;
+}
+
+async function main() {
+  await fs.rm(DATA_DIR, { recursive: true, force: true });
+  const server = spawn('node', ['server.js'], {
+    cwd: ROOT,
+    env: {
+      ...process.env, PORT: String(PORT), DATA_DIR,
+      SESSION_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@gmail.com',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverLog = '';
+  server.stdout.on('data', (d) => { serverLog += d; });
+  server.stderr.on('data', (d) => { serverLog += d; });
+  try {
+    check('server starts', await waitHealth());
+    if (!serverLog.includes('listening')) console.log(serverLog.slice(0, 500));
+
+    // --- health + seed ---
+    const health = await api('GET', '/api/health');
+    check('health ok + local db', health.status === 200 && health.json?.db === 'local', JSON.stringify(health.json));
+    const feed0 = await api('GET', '/api/feed');
+    check('seed feed is not empty', feed0.json?.posts?.length >= 6, `got ${feed0.json?.posts?.length}`);
+
+    // --- admin signup + onboarding ---
+    const s1 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com' });
+    check('signin creates account (onboarded=false)', s1.status === 200 && s1.json?.onboarded === false && !!s1.json?.token, JSON.stringify(s1.json));
+    const adminToken = s1.json.token;
+    check('first human account is admin', s1.json?.user?.is_admin === true);
+
+    const noPw = await api('POST', '/api/onboarding/complete', adminToken, {
+      birthDate: '1995-06-15', gender: 'male', name: 'Admin', handle: 'admin',
+    });
+    check('email signup without password is rejected', noPw.status === 400, JSON.stringify(noPw.json));
+    const shortPw = await api('POST', '/api/onboarding/complete', adminToken, {
+      birthDate: '1995-06-15', gender: 'male', name: 'Admin', handle: 'admin', password: 'short',
+    });
+    check('password under 8 chars is rejected', shortPw.status === 400);
+    const onb = await api('POST', '/api/onboarding/complete', adminToken, {
+      birthDate: '1995-06-15', gender: 'male', name: 'Admin', handle: 'admin',
+      password: 'secret123', discoverableByEmail: true, interests: ['web', 'backend'],
+    });
+    check('onboarding completes with password', onb.status === 200 && onb.json?.user?.onboarded === true, JSON.stringify(onb.json));
+    const chk = await api('GET', '/api/users/check-handle?handle=admin');
+    check('taken handle is reported unavailable', chk.json?.available === false);
+
+    // --- second user (google provider: password optional) ---
+    const s2 = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', provider: 'google' });
+    const laylaToken = s2.json.token;
+    const dup = await api('POST', '/api/onboarding/complete', laylaToken, {
+      birthDate: '1998-01-20', gender: 'female', name: 'Layla', handle: 'admin',
+    });
+    check('duplicate handle is rejected by the server', dup.status === 400, JSON.stringify(dup.json));
+    const onb2 = await api('POST', '/api/onboarding/complete', laylaToken, {
+      birthDate: '1998-01-20', gender: 'female', name: 'Layla', handle: 'layla_dev',
+    });
+    check('google signup completes without a password', onb2.status === 200 && onb2.json?.user?.onboarded === true, JSON.stringify(onb2.json));
+
+    // --- posts ---
+    const p1 = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'Hello Coders! #test' });
+    check('text post created', p1.status === 201 && p1.json?.post?.id, JSON.stringify(p1.json));
+    const postId = p1.json.post.id;
+    const pCode = await api('POST', '/api/posts', adminToken, {
+      type: 'code', content: 'my snippet', code: 'console.log(1)', codeLang: 'js',
+    });
+    check('code post created', pCode.status === 201 && pCode.json?.post?.code === 'console.log(1)');
+    const pPoll = await api('POST', '/api/posts', adminToken, {
+      type: 'poll', content: 'Best language?', pollOptions: ['Python', 'JavaScript', 'Go'],
+    });
+    check('poll post created with options', pPoll.status === 201 && pPoll.json?.post?.pollOptions?.length === 3);
+    const pollId = pPoll.json.post.id;
+    const optId = pPoll.json.post.pollOptions[0].id;
+    const vote = await api('POST', `/api/posts/${pollId}/vote`, laylaToken, { optionId: optId });
+    check('poll vote counted', vote.status === 200 && vote.json?.totalVotes === 1 && vote.json?.pollOptions?.[0]?.percent === 100, JSON.stringify(vote.json));
+
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const pImg = await api('POST', '/api/posts', adminToken, {
+      type: 'text', content: 'with image + disclosure', images: [tinyPng],
+      disclosePaid: true, discloseAi: true,
+    });
+    check('image post with disclosure badges', pImg.status === 201 && pImg.json?.post?.images?.length === 1
+      && pImg.json?.post?.disclose_paid === true && pImg.json?.post?.disclose_ai === true, JSON.stringify(pImg.json));
+
+    // --- reply policy: verified-only post blocks a non-verified user ---
+    const pLocked = await api('POST', '/api/posts', adminToken, {
+      type: 'text', content: 'verified only', replyPolicy: 'verified',
+    });
+    const cBlocked = await api('POST', `/api/posts/${pLocked.json.post.id}/comments`, laylaToken, { content: 'hello?' });
+    check('reply policy enforced server-side (403)', cBlocked.status === 403, JSON.stringify(cBlocked.json));
+    const c1 = await api('POST', `/api/posts/${postId}/comments`, laylaToken, { content: 'Great post!' });
+    check('comment on open post works', c1.status === 201 && c1.json?.comment?.content === 'Great post!');
+
+    // --- react / bookmark / follow ---
+    const react = await api('POST', `/api/posts/${postId}/react`, laylaToken, { kind: 'love' });
+    check('reaction recorded', react.status === 200 && react.json?.reactions?.love === 1 && react.json?.myReaction === 'love');
+    const bm = await api('POST', `/api/posts/${postId}/bookmark`, laylaToken);
+    check('bookmark toggled on', bm.status === 200 && bm.json?.bookmarked === true);
+    const bms = await api('GET', '/api/bookmarks', laylaToken);
+    check('bookmarks list has the post (per-account)', bms.json?.posts?.some((p) => p.id === postId));
+    const bmsAdmin = await api('GET', '/api/bookmarks', adminToken);
+    check('bookmarks are per-account (admin list is empty)', bmsAdmin.json?.posts?.length === 0);
+    const follow = await api('POST', `/api/users/${s1.json.user.id}/follow`, laylaToken);
+    check('follow works', follow.status === 200 && follow.json?.following === true);
+    const feedFollowing = await api('GET', '/api/feed?tab=following', laylaToken);
+    check('Following tab shows followed authors', feedFollowing.json?.posts?.some((p) => p.author?.handle === 'admin'));
+
+    // --- scheduling ---
+    const future = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+    const pSched = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'later post', scheduledFor: future });
+    check('scheduled post created', pSched.status === 201, JSON.stringify(pSched.json));
+    const schedId = pSched.json.post.id;
+    const feedAfter = await api('GET', '/api/feed', laylaToken);
+    check('scheduled post hidden from feed until its time', !feedAfter.json?.posts?.some((p) => p.id === schedId));
+    const schedList = await api('GET', '/api/scheduled', laylaToken);
+    check('scheduled post listed for its owner', schedList.json?.posts?.some((p) => p.id === schedId));
+    const cancel = await api('DELETE', `/api/scheduled/${schedId}`, laylaToken);
+    check('scheduled post cancelled', cancel.status === 200);
+    const schedList2 = await api('GET', '/api/scheduled', laylaToken);
+    check('cancelled post is gone', !schedList2.json?.posts?.some((p) => p.id === schedId));
+
+    // --- preferences + verification progress ---
+    const pref = await api('POST', '/api/preferences', laylaToken, { lang: 'en', theme: 'light' });
+    check('preferences saved', pref.status === 200 && pref.json?.lang === 'en' && pref.json?.theme === 'light');
+    const prefGet = await api('GET', '/api/preferences', laylaToken);
+    check('preferences persist server-side', prefGet.json?.saved === true && prefGet.json?.lang === 'en');
+    const verif = await api('GET', '/api/verification/me', laylaToken);
+    check('verification progress reports unmet thresholds', verif.status === 200 && verif.json?.progress?.met === false && verif.json?.progress?.unmet?.length === 3, JSON.stringify(verif.json));
+
+    // --- admin ---
+    const adminNo = await api('GET', '/api/admin/overview', laylaToken);
+    check('non-admin cannot open admin overview (403)', adminNo.status === 403);
+    const adminYes = await api('GET', '/api/admin/overview', adminToken);
+    check('admin overview works', adminYes.status === 200 && adminYes.json?.stats?.users >= 2, JSON.stringify(adminYes.json));
+    const verifyUser = await api('POST', `/api/admin/users/${s2.json.user.id}/verify`, adminToken, { verified: true });
+    check('admin can verify any user', verifyUser.status === 200 && verifyUser.json?.user?.verified === true);
+    const prof = await api('GET', '/api/profile/layla_dev', adminToken);
+    check('profile shows verified + posts', prof.status === 200 && prof.json?.profile?.verified === true);
+    const report = await api('POST', `/api/posts/${postId}/report`, laylaToken, { reason: 'test report' });
+    check('report created', report.status === 201);
+    const reports = await api('GET', '/api/admin/reports', adminToken);
+    check('admin sees open reports', reports.json?.reports?.length >= 1);
+    const resolve = await api('POST', `/api/admin/reports/${report.json.report.id}/resolve`, adminToken, { action: 'dismiss' });
+    check('admin resolves report', resolve.status === 200 && resolve.json?.report?.status === 'dismissed');
+
+    // --- trends + search + people ---
+    const trends = await api('GET', '/api/trends');
+    check('trends computed from hashtags', trends.status === 200 && Array.isArray(trends.json?.trends));
+    const search = await api('GET', '/api/search?q=layla', laylaToken);
+    check('search finds users', search.json?.users?.some((u) => u.handle === 'layla_dev'));
+    const people = await api('GET', '/api/people', laylaToken);
+    check('people directory lists registered users', people.json?.people?.length >= 2);
+
+    // --- password login for email accounts ---
+    const s1b = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'wrong-pass' });
+    check('wrong password is rejected', s1b.status === 401);
+    const s1c = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    check('correct password signs in', s1c.status === 200 && !!s1c.json?.token);
+  } finally {
+    server.kill();
+  }
+
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

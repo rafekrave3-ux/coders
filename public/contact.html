@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coders</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/assets.js"></script>
+<script src="/i18n.js"></script>
+</head>
+<body>
+<div class="static-page">
+  <div class="logo-row"><img id="logo-img" src="" alt="Koby" style="width:42px;height:42px;border-radius:50%"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>
+  <div class="lang-switch">
+    <button class="btn-ghost" id="lang-ar">العربية</button>
+    <button class="btn-ghost" id="lang-en">English</button>
+    <a href="/" class="btn-ghost" style="display:inline-block;padding:8px 16px">← <span data-i18n="home">الرئيسية</span></a>
+  </div>
+  <h1 id="pg-title"></h1>
+  <div id="pg-body"></div>
+  <div class="footer-links" style="padding:18px 0">
+    <a href="/about">About / عن المنصة</a><a href="/privacy">Privacy / الخصوصية</a><a href="/terms">Terms / الشروط</a><a href="/contact">Contact / اتصل بنا</a><a href="/ads">Ads / الإعلانات</a><a href="/faq">FAQ / الأسئلة الشائعة</a>
+  </div>
+</div>
+<script>
+(function(){
+  var pageKey = location.pathname.replace(/^\//,'').replace(/\.html$/,'') || 'about';
+  var map = {about:'about', privacy:'privacy', terms:'terms', contact:'contact', ads:'ads', faq:'faq'};
+  var key = map[pageKey] || 'about';
+  var lang = localStorage.getItem('coders_lang') || 'ar';
+  var img = document.getElementById('logo-img');
+  if (window.CODERS_ASSETS && CODERS_ASSETS.mascot) img.src = CODERS_ASSETS.mascot;
+  function render(){
+    var d = (window.CODERS_I18N && CODERS_I18N[lang]) || {};
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    document.body.classList.toggle('light', (localStorage.getItem('coders_theme')||'dark') === 'light');
+    document.getElementById('pg-title').textContent = d['static_'+key+'_title'] || key;
+    document.getElementById('pg-body').innerHTML = d['static_'+key+'_body'] || '';
+    document.title = (d['static_'+key+'_title'] || key) + ' — Coders';
+    document.querySelectorAll('[data-i18n]').forEach(function(el){ el.textContent = d[el.getAttribute('data-i18n')] || el.textContent; });
+  }
+  document.getElementById('lang-ar').onclick = function(){ lang='ar'; localStorage.setItem('coders_lang','ar'); render(); };
+  document.getElementById('lang-en').onclick = function(){ lang='en'; localStorage.setItem('coders_lang','en'); render(); };
+  render();
+})();
+</script>
+</body>
+</html>
