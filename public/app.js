@@ -23,10 +23,27 @@ async function api(path, opts) {
   opts = opts || {};
   var headers = { "Content-Type": "application/json" };
   if (state.token) headers.Authorization = "Bearer " + state.token;
-  var res = await fetch(path, { method: opts.method || "GET", headers: headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
-  var data = null; try { data = await res.json(); } catch (e) {}
-  if (!res.ok) { var err = new Error((data && data.error) || t("errorGeneric")); err.status = res.status; err.data = data; throw err; }
-  return data;
+  // A request that never settles (e.g. a connection stuck mid-redeploy)
+  // used to leave the UI on "جارٍ التحميل…" forever, because fetch has
+  // no timeout of its own. Abort after 20s so every caller falls into
+  // its existing catch block (error message + retry button) instead.
+  // The timer covers the whole response (headers + body), and is cleared
+  // as soon as the request settles, success or failure.
+  var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  var timer = null;
+  if (ctrl) timer = setTimeout(function () { ctrl.abort(); }, 20000);
+  try {
+    var res = await fetch(path, { method: opts.method || "GET", headers: headers, body: opts.body ? JSON.stringify(opts.body) : undefined, signal: ctrl ? ctrl.signal : undefined });
+    var data = null; try { data = await res.json(); } catch (e) {}
+    if (ctrl && ctrl.signal.aborted) throw new Error(t("errorGeneric"));
+    if (!res.ok) { var err = new Error((data && data.error) || t("errorGeneric")); err.status = res.status; err.data = data; throw err; }
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") throw new Error(t("errorGeneric"));
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 function toast(msg) {
   var old = $(".toast"); if (old) old.remove();
@@ -465,8 +482,8 @@ function layout(mainHtml, opts) {
       else go(v);
     };
   });
-  $("#side-compose").onclick = function () { openCompose(); };
-  $("#fab-compose").onclick = function () { openCompose(); };
+  var sc = $("#side-compose"); if (sc) sc.onclick = function () { openCompose(); };
+  var fc = $("#fab-compose"); if (fc) fc.onclick = function () { openCompose(); };
   var bn = $("#bn-compose"); if (bn) bn.onclick = function () { openCompose(); };
   var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { state.drawer = true; render(); };
   var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { state.drawer = true; render(); };
@@ -725,8 +742,8 @@ async function renderHome() {
     '<button class="tab' + (state.feedTab === "foryou" ? " active" : "") + '" id="tab-foryou">' + esc(t("forYou")) + "</button>" +
     '<button class="tab' + (state.feedTab === "following" ? " active" : "") + '" id="tab-following">' + esc(t("followingTab")) + "</button></div></div>" +
     '<div id="feed"><div class="page muted">' + esc(t("loading")) + "</div></div>");
-  $("#tab-foryou").onclick = function () { state.feedTab = "foryou"; render(); };
-  $("#tab-following").onclick = function () { state.feedTab = "following"; render(); };
+  var tabForyou = $("#tab-foryou"); if (tabForyou) tabForyou.onclick = function () { state.feedTab = "foryou"; render(); };
+  var tabFollowing = $("#tab-following"); if (tabFollowing) tabFollowing.onclick = function () { state.feedTab = "following"; render(); };
   var feed = $("#feed");
   try {
     var d = await api("/api/feed?tab=" + state.feedTab + "&limit=50");
