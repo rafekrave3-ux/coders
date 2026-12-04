@@ -300,6 +300,18 @@ create table if not exists profile_views (
 );
 create index if not exists profile_views_profile_user_id_idx on profile_views (profile_user_id, created_at desc);
 
+-- Per-post analytics (2026-12-04): one view per viewer per post per day
+-- (enforced in code, same pattern as profile_views). See
+-- supabase/migration-2026-12-04-post-analytics.sql.
+create table if not exists post_views (
+  id bigint generated always as identity primary key,
+  post_id bigint not null references posts(id) on delete cascade,
+  viewer_id bigint not null references users(id) on delete cascade,
+  viewed_at timestamptz not null default now()
+);
+create index if not exists post_views_post_id_idx on post_views (post_id, viewed_at desc);
+create index if not exists post_views_viewer_day_idx on post_views (post_id, viewer_id, viewed_at desc);
+
 -- 2FA + portfolio (2026-12-04): TOTP secrets, single-use backup codes
 -- (SHA-256 hashes only), and the CV tables. See
 -- supabase/migration-2026-12-04-2fa-portfolio.sql.

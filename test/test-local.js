@@ -496,6 +496,14 @@ async function main() {
     check('i18n carries dev tools strings (ar + en)', i18nJs.text.includes('devTools: "مساعد"') && i18nJs.text.includes('devTools: "Assistant"') && i18nJs.text.includes('toolJson: "منسّق JSON"') && i18nJs.text.includes('toolJson: "JSON formatter"') && i18nJs.text.includes('toolRegex: "اختبار Regex"') && i18nJs.text.includes('toolRegex: "Regex tester"') && i18nJs.text.includes('toolHash: "توليد هاش"') && i18nJs.text.includes('toolHash: "Hash generator"'));
     check('i18n carries login/signup strings (ar + en)', i18nJs.text.includes('loginTitle: "تسجيل الدخول إلى كودرز"') && i18nJs.text.includes('loginTitle: "Log in to Coders"') && i18nJs.text.includes('signupTitle: "إنشاء حساب في كودرز"') && i18nJs.text.includes('signupTitle: "Create your Coders account"') && i18nJs.text.includes('loginNoAccount: "لا يوجد حساب بهذا البريد') && i18nJs.text.includes('signupExists: "هذا البريد مسجّل بالفعل'));
     check('i18n carries code explainer strings (ar + en)', i18nJs.text.includes('explainCode: "✨ اشرح الكود"') && i18nJs.text.includes('explainCode: "✨ Explain this code"') && i18nJs.text.includes('explainByKoby: "كوبي يشرح لك الكود"') && i18nJs.text.includes('explainNotConfigured: "شرح الكود لسه بيتجهز'));
+    check('client: post cards show an eye icon + view count', appJs.text.includes('ICONS.eye') && appJs.text.includes('class="act views"'));
+    check('client: single-post view shows an owner stats card + 14-day chart', appJs.text.includes('"/stats"') && appJs.text.includes('postStats') && appJs.text.includes('viewsLast14d') && appJs.text.includes('repostsCount'));
+    check('client: search page has type chips + code-language filter + sort toggle', appJs.text.includes('data-stype') && appJs.text.includes('id="search-lang"') && appJs.text.includes('id="search-sort"') && appJs.text.includes('SEARCH_LANGS') && appJs.text.includes('articleRowHtml'));
+    check('client: views counter + search language dropdown styles exist', css.text.includes('.act.views') && css.text.includes('#search-lang'));
+    check('i18n carries post-stats + advanced search strings (ar + en)', i18nJs.text.includes('views: "المشاهدات"') && i18nJs.text.includes('views: "Views"') && i18nJs.text.includes('postStats: "إحصائيات المنشور"') && i18nJs.text.includes('postStats: "Post stats"') && i18nJs.text.includes('searchSortPopular: "الأكثر تفاعلًا"') && i18nJs.text.includes('searchSortPopular: "Most popular"') && i18nJs.text.includes('searchCodeLang: "لغة البرمجة"') && i18nJs.text.includes('searchCodeLang: "Code language"') && i18nJs.text.includes('searchAll: "الكل"') && i18nJs.text.includes('searchAll: "All"'));
+    const schemaSql = await fs.readFile(path.join(ROOT, 'supabase', 'schema.sql'), 'utf8');
+    const postAnMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-post-analytics.sql'), 'utf8');
+    check('schema + migration define the post_views table', schemaSql.includes('create table if not exists post_views') && postAnMigration.includes('create table if not exists post_views') && postAnMigration.includes('post_views_post_id_idx'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -504,6 +512,90 @@ async function main() {
     check('search finds users', search.json?.users?.some((u) => u.handle === 'layla_dev'));
     const people = await api('GET', '/api/people', laylaToken);
     check('people directory lists registered users', people.json?.people?.length >= 2);
+
+    // --- per-post analytics ---
+    const anPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'analytics post for views' });
+    check('analytics post created', anPost.status === 201, JSON.stringify(anPost.json));
+    const anId = anPost.json.post.id;
+    const anView1 = await api('GET', `/api/posts/${anId}`, laylaToken);
+    check('enriched post payload carries a numeric views field', anView1.status === 200 && typeof anView1.json?.post?.views === 'number', JSON.stringify(anView1.json?.post));
+    // View recording is fire-and-forget: poll the stats until the write lands.
+    const pollStats = async (id, token, want) => {
+      for (let i = 0; i < 20; i++) {
+        const s = await api('GET', `/api/posts/${id}/stats`, token);
+        if (s.status === 200 && s.json?.views >= want) return s.json;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return (await api('GET', `/api/posts/${id}/stats`, token)).json;
+    };
+    const anStats = await pollStats(anId, adminToken, 1);
+    check('owner sees post stats: 1 view + 14-day daily array', anStats?.views === 1 && Array.isArray(anStats.daily) && anStats.daily.length === 14 && anStats.daily[13]?.views === 1, JSON.stringify(anStats));
+    await api('GET', `/api/posts/${anId}`, laylaToken);
+    const anStats2 = await api('GET', `/api/posts/${anId}/stats`, adminToken);
+    check('same-day repeat view by the same viewer is deduped', anStats2.json?.views === 1, JSON.stringify(anStats2.json));
+    await api('GET', `/api/posts/${anId}`, adminToken);
+    const anStats3 = await api('GET', `/api/posts/${anId}/stats`, adminToken);
+    check('author views are never counted', anStats3.json?.views === 1, JSON.stringify(anStats3.json));
+    await api('GET', `/api/posts/${anId}/comments`, omarToken);
+    const anStats4 = await pollStats(anId, adminToken, 2);
+    check('opening comments records a view too', anStats4?.views === 2, JSON.stringify(anStats4));
+    const anStatsOther = await api('GET', `/api/posts/${anId}/stats`, laylaToken);
+    check('post stats are owner-only (403 for others)', anStatsOther.status === 403, JSON.stringify(anStatsOther.json));
+    const anStatsMissing = await api('GET', '/api/posts/999999/stats', adminToken);
+    check('post stats 404 for a missing post', anStatsMissing.status === 404);
+    const anStatsUnauth = await api('GET', `/api/posts/${anId}/stats`, null);
+    check('post stats need auth (401 without a token)', anStatsUnauth.status === 401, JSON.stringify(anStatsUnauth.json));
+    await api('POST', `/api/posts/${anId}/react`, laylaToken, { kind: 'like' });
+    await api('POST', `/api/posts/${anId}/comments`, laylaToken, { content: 'stats comment' });
+    await api('POST', `/api/posts/${anId}/repost`, laylaToken, {});
+    await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'quoting for stats', quote_id: anId });
+    const anStats5 = await api('GET', `/api/posts/${anId}/stats`, adminToken);
+    check('stats totals count likes/comments/reposts/quotes', anStats5.json?.likes === 1 && anStats5.json?.comments === 1 && anStats5.json?.reposts === 1 && anStats5.json?.quotes === 1, JSON.stringify(anStats5.json));
+    const feedAn = await api('GET', '/api/feed?tab=foryou&limit=50', laylaToken);
+    const feedAnPost = (feedAn.json?.posts || []).find((p) => p.id === anId);
+    check('feed posts carry views too', !!feedAnPost && typeof feedAnPost.views === 'number' && feedAnPost.views >= 2, JSON.stringify(feedAnPost?.views));
+
+    // --- advanced search ---
+    const tfPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'typefilter unique word here' });
+    check('type-filter fixture post created', tfPost.status === 201, JSON.stringify(tfPost.json));
+    const sUsers = await api('GET', '/api/search?q=typefilter&type=users', laylaToken);
+    check('search type=users returns users only', sUsers.status === 200 && (sUsers.json?.users || []).length === 0 && (sUsers.json?.posts || []).length === 0, JSON.stringify(sUsers.json));
+    const sPosts = await api('GET', '/api/search?q=typefilter&type=posts', laylaToken);
+    check('search type=posts returns the matching post', sPosts.json?.posts?.some((p) => p.id === tfPost.json.post.id) && (sPosts.json?.users || []).length === 0, JSON.stringify(sPosts.json));
+    const sJobs0 = await api('GET', '/api/search?q=typefilter&type=jobs', laylaToken);
+    check('search type=jobs returns no posts/users', (sJobs0.json?.jobs || []).length === 0 && (sJobs0.json?.posts || []).length === 0 && (sJobs0.json?.users || []).length === 0, JSON.stringify(sJobs0.json));
+    // code-language filter (pCode is a js code post with content 'my snippet')
+    const sJs = await api('GET', '/api/search?q=snippet&type=posts&codeLang=js', laylaToken);
+    check('search codeLang=js finds the js code post', sJs.json?.posts?.some((p) => p.content === 'my snippet' && p.type === 'code'), JSON.stringify(sJs.json?.posts));
+    const sPy = await api('GET', '/api/search?q=snippet&type=posts&codeLang=python', laylaToken);
+    check('search codeLang=python excludes the js code post', (sPy.json?.posts || []).length === 0, JSON.stringify(sPy.json?.posts));
+    const sJsCase = await api('GET', '/api/search?q=snippet&type=posts&codeLang=JS', laylaToken);
+    check('codeLang match is case-insensitive', sJsCase.json?.posts?.some((p) => p.content === 'my snippet'), JSON.stringify(sJsCase.json?.posts));
+    // popular sort: older post with engagement outranks a newer plain post
+    const popOld = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'poptest older post' });
+    await new Promise((r) => setTimeout(r, 10));
+    const popNew = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'poptest newer post' });
+    await api('POST', `/api/posts/${popOld.json.post.id}/react`, laylaToken, { kind: 'like' });
+    await api('POST', `/api/posts/${popOld.json.post.id}/comments`, laylaToken, { content: 'engagement!' });
+    const sPop = await api('GET', '/api/search?q=poptest&sort=popular', laylaToken);
+    check('search sort=popular puts the engaged post first', sPop.json?.posts?.[0]?.id === popOld.json.post.id, JSON.stringify(sPop.json?.posts?.map((p) => p.id)));
+    const sRec = await api('GET', '/api/search?q=poptest&sort=recent', laylaToken);
+    check('search sort=recent puts the newest post first', sRec.json?.posts?.[0]?.id === popNew.json.post.id, JSON.stringify(sRec.json?.posts?.map((p) => p.id)));
+    // jobs + articles sections
+    const sJob = await api('POST', '/api/jobs', adminToken, { title: 'Searchable React Developer', company: 'Acme', location: 'Cairo', job_type: 'remote', description: 'Build searchable UIs' });
+    check('search fixture job created', sJob.status === 201, JSON.stringify(sJob.json));
+    const sArt = await api('POST', '/api/articles', laylaToken, { title: 'Searchable guide to hooks', body: 'Everything about searchable hooks in this article.' });
+    check('search fixture article created', sArt.status === 201, JSON.stringify(sArt.json));
+    const sJobQ = await api('GET', '/api/search?q=Searchable&type=jobs', laylaToken);
+    check('search type=jobs finds the job', sJobQ.json?.jobs?.some((j) => j.title === 'Searchable React Developer'), JSON.stringify(sJobQ.json?.jobs));
+    const sArtQ = await api('GET', '/api/search?q=hooks&type=articles', laylaToken);
+    check('search type=articles finds the article', sArtQ.json?.articles?.some((a) => a.title === 'Searchable guide to hooks'), JSON.stringify(sArtQ.json?.articles));
+    const sAll = await api('GET', '/api/search?q=Searchable', laylaToken);
+    check('search type=all (default) returns jobs + articles sections', sAll.json?.jobs?.some((j) => j.title === 'Searchable React Developer') && sAll.json?.articles?.some((a) => a.title === 'Searchable guide to hooks'), JSON.stringify(sAll.json));
+    const sBadType = await api('GET', '/api/search?q=xx&type=bogus', laylaToken);
+    check('search rejects an unknown type (400)', sBadType.status === 400, JSON.stringify(sBadType.json));
+    const sBadSort = await api('GET', '/api/search?q=xx&sort=bogus', laylaToken);
+    check('search rejects an unknown sort (400)', sBadSort.status === 400, JSON.stringify(sBadSort.json));
 
     // --- features batch: notifications ---
     const notifAdmin0 = await api('GET', '/api/notifications?limit=1', adminToken);
@@ -1023,7 +1115,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=13 app, ?v=11 css)', home.text.includes('/style.css?v=11') && home.text.includes('/app.js?v=13'));
+    check('index.html references the new asset versions (?v=14 app, ?v=12 css)', home.text.includes('/style.css?v=12') && home.text.includes('/app.js?v=14') && home.text.includes('/i18n.js?v=4'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {

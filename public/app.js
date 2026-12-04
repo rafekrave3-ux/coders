@@ -142,6 +142,7 @@ var ICONS = {
   logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
   pen: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.2V21h3.8L17.9 9.9l-3.8-3.8L3 17.2zM20.7 7a1 1 0 000-1.4l-2.3-2.3a1 1 0 00-1.4 0l-1.8 1.8 3.8 3.8L20.7 7z"/></svg>',
   comment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.5 8.5 0 01-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1-5.3A8.5 8.5 0 1121 11.5z"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
   repost: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 01-4 4H3"/></svg>',
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7M12 3v13M7 8l5-5 5 5"/></svg>',
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
@@ -1073,6 +1074,7 @@ function postCardHtml(p) {
     badges + code + explain + poll + imgs + quote +
     '<div class="actions">' +
     '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
+    '<span class="act views" title="' + escAttr(t("views")) + '">' + ICONS.eye + "<span>" + (p.views || 0) + "</span></span>" +
     '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
     '<div class="react-picker hidden" data-picker="' + p.id + '">' + REACTIONS.map(function (r) {
       return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-react="' + p.id + ":" + r.kind + '">';
@@ -2180,24 +2182,72 @@ async function renderSettings() {
 }
 
 /* ---------- search ---------- */
+/* ---------- advanced search: type chips + code-language filter + sort --- */
+var SEARCH_LANGS = ["javascript", "python", "java", "c", "c++", "c#", "go", "rust", "typescript", "php", "ruby", "swift", "kotlin", "html", "css", "sql", "bash"];
+function articleRowHtml(a) {
+  var au = a.author || {};
+  var excerpt = String(a.body || "").replace(/\s+/g, " ").slice(0, 140);
+  return '<div class="post" data-article="' + a.id + '" style="cursor:pointer"><div class="post-body">' +
+    '<div class="post-head"><span class="nm">' + esc(a.title) + "</span></div>" +
+    '<div class="muted small">' + esc(au.name || "?") + " • " + fmtDate(a.created_at) + "</div>" +
+    '<div class="post-text">' + esc(excerpt) + (String(a.body || "").length > 140 ? "…" : "") + "</div></div></div>";
+}
 async function renderSearch(q) {
   q = q || "";
+  var fType = "all", fLang = "", fSort = "recent";
   layout('<div class="topbar"><h1>' + esc(t("search")) + '</h1></div><div class="page">' +
     '<input id="search-box" type="text" placeholder="' + escAttr(t("searchPh")) + '" value="' + escAttr(q) + '">' +
-    '<div id="search-results" style="margin-top:14px"></div></div>');
+    '<div id="search-filters" class="chips">' +
+    [["all", "searchAll"], ["posts", "searchPosts"], ["users", "searchUsers"], ["jobs", "jobs"], ["articles", "articles"]].map(function (c) {
+      return '<button class="chip' + (fType === c[0] ? " on" : "") + '" data-stype="' + c[0] + '">' + esc(t(c[1])) + "</button>";
+    }).join("") +
+    '<select id="search-lang" title="' + escAttr(t("searchCodeLang")) + '"><option value="">' + esc(t("searchAllLangs")) + "</option>" +
+    SEARCH_LANGS.map(function (l) { return '<option value="' + escAttr(l) + '">' + esc(l) + "</option>"; }).join("") + "</select>" +
+    '<button class="chip" id="search-sort">' + esc(t("searchSortRecent")) + "</button>" +
+    '</div><div id="search-results" style="margin-top:14px"></div></div>');
   var box = $("#search-box");
   var res = $("#search-results");
+  var langSel = $("#search-lang");
+  var sortBtn = $("#search-sort");
+  function searchSection(titleKey, inner) {
+    return '<h2 style="font-size:18px;margin-top:18px">' + esc(t(titleKey)) + "</h2>" + inner;
+  }
   function doSearch(query) {
     if (!query || query.trim().length < 2) { res.innerHTML = ""; return; }
-    api("/api/search?q=" + encodeURIComponent(query.trim())).then(function (d) {
-      var u = d.users || [], p = d.posts || [];
-      res.innerHTML = "<h2 style=\"font-size:18px\">" + esc(t("searchUsers")) + "</h2>" +
-        (u.length ? u.map(function (x) { return '<div class="sugg-row">' + avatarHtml(x) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(x.handle) + '" style="color:var(--text)">' + esc(x.name) + '</a>' + verifiedBadge(x) + '</div><div class="hd">@' + esc(x.handle) + "</div></div></div>"; }).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>") +
-        '<h2 style="font-size:18px;margin-top:18px">' + esc(t("searchPosts")) + "</h2>" +
-        (p.length ? p.map(postCardHtml).join("") : '<p class="muted">' + esc(t("noResults")) + "</p>");
+    var url = "/api/search?q=" + encodeURIComponent(query.trim()) + "&type=" + fType + "&sort=" + fSort;
+    if (fLang && (fType === "posts" || fType === "all")) url += "&codeLang=" + encodeURIComponent(fLang);
+    api(url).then(function (d) {
+      var u = d.users || [], p = d.posts || [], j = d.jobs || [], a = d.articles || [];
+      var noRes = '<p class="muted">' + esc(t("noResults")) + "</p>";
+      res.innerHTML =
+        (fType === "all" || fType === "users" ? searchSection("searchUsers",
+          u.length ? u.map(function (x) { return '<div class="sugg-row">' + avatarHtml(x) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(x.handle) + '" style="color:var(--text)">' + esc(x.name) + '</a>' + verifiedBadge(x) + '</div><div class="hd">@' + esc(x.handle) + "</div></div></div>"; }).join("") : noRes) : "") +
+        (fType === "all" || fType === "posts" ? searchSection("searchPosts",
+          p.length ? p.map(postCardHtml).join("") : noRes) : "") +
+        (fType === "all" || fType === "jobs" ? searchSection("jobs",
+          j.length ? j.map(jobCardHtml).join("") : noRes) : "") +
+        (fType === "all" || fType === "articles" ? searchSection("articles",
+          a.length ? a.map(articleRowHtml).join("") : noRes) : "");
       bindPostCards(res);
+      $$("[data-job]", res).forEach(function (row) { row.onclick = function () { go("job", row.getAttribute("data-job")); }; });
+      $$("[data-article]", res).forEach(function (row) { row.onclick = function () { go("article", row.getAttribute("data-article")); }; });
     }).catch(function (e) { res.innerHTML = '<p class="err-msg">' + esc(e.message) + "</p>"; });
   }
+  $$("#search-filters [data-stype]").forEach(function (b) {
+    b.onclick = function () {
+      fType = b.getAttribute("data-stype");
+      $$("#search-filters [data-stype]").forEach(function (x) { x.classList.toggle("on", x === b); });
+      // The language filter only applies to posts (all = posts included).
+      if (langSel) langSel.style.display = (fType === "posts" || fType === "all") ? "" : "none";
+      doSearch(box.value);
+    };
+  });
+  if (langSel) langSel.onchange = function () { fLang = langSel.value; doSearch(box.value); };
+  if (sortBtn) sortBtn.onclick = function () {
+    fSort = fSort === "recent" ? "popular" : "recent";
+    sortBtn.textContent = t(fSort === "recent" ? "searchSortRecent" : "searchSortPopular");
+    doSearch(box.value);
+  };
   var deb = null;
   box.addEventListener("input", function () { clearTimeout(deb); deb = setTimeout(function () { doSearch(box.value); }, 350); });
   if (q) doSearch(q);
@@ -2212,6 +2262,33 @@ async function renderPost(id) {
     var d = await api("/api/posts/" + encodeURIComponent(id));
     wrap.innerHTML = postCardHtml(d.post);
     bindPostCards(wrap);
+    // Per-post analytics: the author sees totals + a 14-day daily views
+    // chart under their own post (same hand-drawn SVG bars as My Analytics).
+    if (state.user && d.post.user_id === state.user.id) {
+      api("/api/posts/" + encodeURIComponent(id) + "/stats").then(function (s) {
+        var daily = s.daily || [];
+        var maxV = 1;
+        daily.forEach(function (x) { if (x.views > maxV) maxV = x.views; });
+        var W = 560, H = 140, bw = Math.floor(W / 14) - 6;
+        var bars = daily.map(function (x, i) {
+          var h = Math.round((x.views / maxV) * (H - 24));
+          var px = 8 + i * (bw + 6);
+          return '<rect x="' + px + '" y="' + (H - 20 - h) + '" width="' + bw + '" height="' + h + '" rx="3" style="fill:var(--accent)"><title>' + x.date + ": " + x.views + "</title></rect>";
+        }).join("");
+        var card = document.createElement("div");
+        card.className = "page";
+        card.innerHTML = '<h2 style="font-size:18px">' + esc(t("postStats")) + "</h2>" +
+          '<div class="stat-grid">' +
+          '<div class="stat-card"><div class="num">' + s.views + '</div><div class="lbl">' + esc(t("views")) + "</div></div>" +
+          '<div class="stat-card"><div class="num">' + s.likes + '</div><div class="lbl">' + esc(t("reactions")) + "</div></div>" +
+          '<div class="stat-card"><div class="num">' + s.comments + '</div><div class="lbl">' + esc(t("comments")) + "</div></div>" +
+          '<div class="stat-card"><div class="num">' + s.reposts + '</div><div class="lbl">' + esc(t("repostsCount")) + "</div></div>" +
+          '<div class="stat-card"><div class="num">' + s.quotes + '</div><div class="lbl">' + esc(t("quotesCount")) + "</div></div></div>" +
+          '<h2 style="font-size:18px;margin-top:20px">' + esc(t("viewsLast14d")) + "</h2>" +
+          '<svg viewBox="0 0 ' + W + " " + H + '" style="width:100%;background:var(--surface2);border-radius:12px">' + bars + "</svg>";
+        wrap.appendChild(card);
+      }).catch(function () {});
+    }
   } catch (e) {
     wrap.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="history.back()">' + esc(t("back")) + "</button></div>";
   }
@@ -2602,14 +2679,7 @@ async function renderArticles() {
   try {
     var d = await api("/api/articles");
     var rows = d.articles || [];
-    el.innerHTML = rows.length ? rows.map(function (a) {
-      var au = a.author || {};
-      var excerpt = String(a.body || "").replace(/\s+/g, " ").slice(0, 140);
-      return '<div class="post" data-article="' + a.id + '" style="cursor:pointer"><div class="post-body">' +
-        '<div class="post-head"><span class="nm">' + esc(a.title) + "</span></div>" +
-        '<div class="muted small">' + esc(au.name || "?") + " • " + fmtDate(a.created_at) + "</div>" +
-        '<div class="post-text">' + esc(excerpt) + (String(a.body || "").length > 140 ? "…" : "") + "</div></div></div>";
-    }).join("") : '<p class="muted">' + esc(t("noArticles")) + "</p>";
+    el.innerHTML = rows.length ? rows.map(articleRowHtml).join("") : '<p class="muted">' + esc(t("noArticles")) + "</p>";
     $$("[data-article]", el).forEach(function (row) { row.onclick = function () { go("article", row.getAttribute("data-article")); }; });
   } catch (e) { el.innerHTML = '<div class="err-msg">' + esc(e.message) + "</div>"; }
 }

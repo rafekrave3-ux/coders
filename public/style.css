@@ -139,6 +139,11 @@ img{max-width:100%}
 .act.on{color:var(--accent)}
 .act.red:hover{color:var(--red)} .act.red.on{color:var(--red)}
 .act.green:hover{color:var(--green)} .act.green.on{color:var(--green)}
+/* The views counter is display-only (not a button): no hover accent. */
+.act.views{cursor:default}
+.act.views:hover{color:var(--muted)}
+/* Advanced-search language dropdown sits with the filter chips. */
+#search-lang{border:1px solid var(--border2);border-radius:999px;padding:8px 10px;font-size:14px;background:var(--bg)}
 .react-wrap{position:relative}
 .react-picker{position:absolute;bottom:38px;inset-inline-start:-10px;display:flex;gap:4px;background:var(--surface2);
   border:1px solid var(--border);border-radius:999px;padding:6px;z-index:30;box-shadow:var(--shadow)}

@@ -260,7 +260,7 @@ async function enrichPosts(posts, viewer) {
   const [
     authors, images, options, voteCounts, myVotes,
     reactionCounts, myReactions, commentCounts, repostCounts, myReposts, myBookmarks,
-    viewerFollowing, authorFollowing,
+    viewerFollowing, authorFollowing, viewCounts,
   ] = await Promise.all([
     db.getUsersByIds(authorIds),
     db.listPostImagesBulk(ids),
@@ -275,6 +275,7 @@ async function enrichPosts(posts, viewer) {
     viewerId ? db.getBookmarksBulk(ids, viewerId) : Promise.resolve(new Set()),
     needsViewerFollowing ? db.getFollowingIds(viewerId).then((arr) => new Set(arr)) : Promise.resolve(null),
     followAuthors.length ? db.getFollowingIdsBulk(followAuthors) : Promise.resolve(null),
+    db.getPostViewCounts(ids),
   ]);
   const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
   const authorMap = new Map(authors.map((a) => [a.id, publicUser(a)]));
@@ -318,6 +319,7 @@ async function enrichPosts(posts, viewer) {
       myReaction: myReactions[p.id] ?? null,
       commentsCount: commentCounts[p.id] || 0,
       repostsCount: repostCounts[p.id] || 0,
+      views: viewCounts[p.id] || 0,
       reposted: myReposts.has(p.id),
       bookmarked: myBookmarks.has(p.id),
       quote: p.quote_id ? (quoteMap.get(p.quote_id) || null) : null,
@@ -673,7 +675,20 @@ app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res
   if (post.created_at > new Date().toISOString() && (!req.user || req.user.id !== post.user_id)) {
     return bad(res, 404, 'post not found');
   }
+  // Post view: one per viewer per day, never the author's own, and
+  // fire-and-forget — a failed write must never break the read.
+  if (req.user && req.user.id !== post.user_id) {
+    db.recordPostView(post.id, req.user.id).catch((e) => console.error('[post-view] failed:', e.message));
+  }
   res.json({ post: (await enrichPosts([post], req.user || null))[0] });
+});
+
+// ---- per-post analytics: owner-only totals + a 14-day daily chart ----
+app.get('/api/posts/:id/stats', requireAuth, requireOnboarded, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post) return bad(res, 404, 'post not found');
+  if (post.user_id !== req.user.id) return bad(res, 403, 'only the post author can see its stats');
+  res.json({ post_id: post.id, ...(await db.getPostStats(post.id)) });
 });
 
 app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
@@ -766,6 +781,11 @@ app.delete('/api/scheduled/:id', requireAuth, requireOnboarded, async (req, res)
 app.get('/api/posts/:id/comments', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const post = await db.getPostById(req.params.id);
   if (!post) return bad(res, 404, 'post not found');
+  // Opening the comments counts as viewing the post too (same rules as
+  // GET /api/posts/:id: never the author, never a scheduled post).
+  if (req.user && req.user.id !== post.user_id && post.created_at <= new Date().toISOString()) {
+    db.recordPostView(post.id, req.user.id).catch((e) => console.error('[post-view] failed:', e.message));
+  }
   const comments = await db.listComments(post.id);
   const authors = await db.getUsersByIds([...new Set(comments.map((c) => c.user_id))]);
   const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
@@ -955,12 +975,28 @@ app.get('/api/trends', optionalAuth, requireOnboardedOrGuest, async (req, res) =
 
 app.get('/api/search', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const q = String(req.query.q || '').trim();
-  if (q.length < 2) return res.json({ users: [], posts: [] });
-  const [users, posts] = await Promise.all([
-    db.searchUsers(q, { limit: 20 }),
-    db.searchPosts(q, { limit: 30 }),
+  if (q.length < 2) return res.json({ users: [], posts: [], jobs: [], articles: [] });
+  const type = String(req.query.type || 'all');
+  if (!['all', 'posts', 'users', 'jobs', 'articles'].includes(type)) return bad(res, 400, 'type must be all, posts, users, jobs or articles');
+  const sort = String(req.query.sort || 'recent');
+  if (!['recent', 'popular'].includes(sort)) return bad(res, 400, 'sort must be recent or popular');
+  const codeLang = req.query.codeLang ? String(req.query.codeLang).trim().slice(0, 30) : null;
+  const [users, posts, jobs, articles] = await Promise.all([
+    (type === 'all' || type === 'users') ? db.searchUsers(q, { limit: 20 }) : Promise.resolve([]),
+    (type === 'all' || type === 'posts') ? db.searchPosts(q, { limit: 30, codeLang, sort }) : Promise.resolve([]),
+    (type === 'all' || type === 'jobs') ? db.searchJobs(q, { limit: 20 }) : Promise.resolve([]),
+    (type === 'all' || type === 'articles') ? db.searchArticles(q, { limit: 20 }) : Promise.resolve([]),
   ]);
-  res.json({ users: users.map(publicUser), posts: await enrichPosts(posts, req.user || null) });
+  const enrichedJobs = jobs.length ? await enrichJobs(jobs) : [];
+  const articleAuthors = articles.length
+    ? await db.getUsersByIds([...new Set(articles.map((a) => a.user_id))]) : [];
+  const aMap = new Map(articleAuthors.map((u) => [u.id, publicUser(u)]));
+  res.json({
+    users: users.map(publicUser),
+    posts: await enrichPosts(posts, req.user || null),
+    jobs: enrichedJobs,
+    articles: articles.map((a) => ({ ...a, author: aMap.get(a.user_id) || null })),
+  });
 });
 
 // ---- profiles ----
