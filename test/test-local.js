@@ -1116,6 +1116,7 @@ async function main() {
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
     check('index.html references the new asset versions (?v=14 app, ?v=12 css)', home.text.includes('/style.css?v=12') && home.text.includes('/app.js?v=14') && home.text.includes('/i18n.js?v=4'));
+    check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {
