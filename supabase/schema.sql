@@ -191,14 +191,36 @@ create table if not exists notifications (
   id bigint generated always as identity primary key,
   user_id bigint not null references users(id) on delete cascade,
   actor_id bigint not null references users(id) on delete cascade,
-  type text not null check (type in ('like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote')),
+  type text not null check (type in ('like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote', 'admin_report', 'admin_verification', 'admin_company_verification')),
   post_id bigint references posts(id) on delete cascade,
   comment_id bigint references comments(id) on delete cascade,
+  -- Generic reference for admin notifications: reported user id
+  -- (admin_report), verification request id (admin_verification) or
+  -- company id (admin_company_verification).
+  target_id bigint,
   is_read boolean not null default false,
   created_at timestamptz not null default now()
 );
 create index if not exists notifications_user_id_idx on notifications (user_id, created_at desc);
 create index if not exists notifications_unread_idx on notifications (user_id, is_read);
+
+-- Admin announcements (broadcasts from the admin to every user) +
+-- per-user read receipts. See supabase/migration-2026-12-04-admin-notifications.sql.
+create table if not exists admin_announcements (
+  id bigint generated always as identity primary key,
+  title text not null,
+  body text not null,
+  url text,
+  created_by bigint not null references users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create table if not exists announcement_reads (
+  announcement_id bigint not null references admin_announcements(id) on delete cascade,
+  user_id bigint not null references users(id) on delete cascade,
+  read_at timestamptz not null default now(),
+  primary key (announcement_id, user_id)
+);
+create index if not exists announcement_reads_user_id_idx on announcement_reads (user_id);
 
 create table if not exists conversations (
   id bigint generated always as identity primary key,

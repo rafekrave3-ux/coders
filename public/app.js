@@ -155,6 +155,7 @@ var ICONS = {
   smile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.2 1.8 3.5 1.8 3.5-1.8 3.5-1.8"/><circle cx="9" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="9.5" r="1" fill="currentColor" stroke="none"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/></svg>',
   bell: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 22a2.5 2.5 0 002.5-2.5h-5A2.5 2.5 0 0012 22zm7-5v-6a7 7 0 00-5-6.7V4a2 2 0 10-4 0v.3A7 7 0 005 11v6l-2 2v1h18v-1l-2-2z"/></svg>',
+  megaphone: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 11v2h4v-2h-4zm-2 6.61c.96.71 2.21 1.65 3.2 2.39.4-.53.8-1.07 1.2-1.6-.99-.74-2.24-1.68-3.2-2.4-.4.54-.8 1.08-1.2 1.61zM20.4 5.6c-.4-.53-.8-1.07-1.2-1.6-.99.74-2.24-1.68-3.2 2.4.4.53.8 1.07 1.2 1.6.96-.72 2.21-1.65 3.2-2.4zM4 9c-1.1 0-2 .9-2 2v2c0 1.1.9 2 2 2h1v4h2v-4h1l5 3V6L8 9H4z"/></svg>',
   compass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/></svg>',
   grid: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>',
   briefcase: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 6V4a2 2 0 012-2h2a2 2 0 012 2v2h5a1 1 0 011 1v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a1 1 0 011-1h5zm2 0h2V4h-2v2z"/></svg>',
@@ -819,10 +820,12 @@ function refreshNavBadges(force) {
   if (!force && now - (state._badgeAt || 0) < 30000) { paintNavBadges(); return; }
   state._badgeAt = now;
   api("/api/notifications?limit=1").then(function (d) { state.notifUnread = d.unreadCount || 0; paintNavBadges(); }).catch(function () {});
+  api("/api/announcements?limit=1").then(function (d) { state.annUnread = d.unreadCount || 0; paintNavBadges(); }).catch(function () {});
   api("/api/conversations").then(function (d) { state.msgUnread = d.unreadTotal || 0; paintNavBadges(); }).catch(function () {});
 }
 function paintNavBadges() {
-  [["notif", state.notifUnread || 0], ["msg", state.msgUnread || 0]].forEach(function (pair) {
+  // The bell counts unread notifications AND unread admin announcements.
+  [["notif", (state.notifUnread || 0) + (state.annUnread || 0)], ["msg", state.msgUnread || 0]].forEach(function (pair) {
     $$('[data-badge="' + pair[0] + '"]').forEach(function (el) {
       el.textContent = pair[1] > 99 ? "99+" : String(pair[1]);
       el.classList.toggle("hidden", !(pair[1] > 0));
@@ -2298,14 +2301,36 @@ async function renderPost(id) {
 function notifText(n) {
   var a = n.actor || {};
   var name = a.name || ("@" + (a.handle || "?"));
-  var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention"), quote: t("notifQuote") }[n.type] || n.type;
+  var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention"), quote: t("notifQuote"), admin_report: t("notifAdminReport"), admin_verification: t("notifAdminVerification"), admin_company_verification: t("notifAdminCompanyVerification") }[n.type] || n.type;
   return "<b>" + esc(name) + "</b> " + esc(verb);
 }
+function announceRowHtml(a) {
+  var link = a.url ? ' <a href="' + escAttr(a.url) + '" target="_blank" rel="noopener">' + esc(a.url) + "</a>" : "";
+  return '<div class="sugg-row notif-row' + (a.unread ? " notif-unread" : "") + '"><span class="announce-ic">' + ICONS.megaphone + "</span>" +
+    '<div class="who"><div><b>' + esc(a.title) + "</b></div><div>" + esc(a.body) + link + '</div><div class="hd">' + esc(t("announcementByAdmin")) + " • " + esc(fmtTime(a.created_at)) + "</div></div></div>";
+}
 async function renderNotifications() {
-  layout('<div class="topbar"><h1>' + esc(t("notifications")) + '</h1></div><div class="page"><button class="btn btn-outline" id="notif-read-all">' + esc(t("markAllRead")) + '</button><div id="notif-list" style="margin-top:12px"><div class="muted">' + esc(t("loading")) + "</div></div></div>");
+  layout('<div class="topbar"><h1>' + esc(t("notifications")) + '</h1></div><div class="page"><div id="announce-list"></div><button class="btn btn-outline" id="notif-read-all">' + esc(t("markAllRead")) + '</button><div id="notif-list" style="margin-top:12px"><div class="muted">' + esc(t("loading")) + "</div></div></div>");
   var el = $("#notif-list");
+  var annEl = $("#announce-list");
   var rb = $("#notif-read-all");
-  if (rb) rb.onclick = function () { api("/api/notifications/read", { method: "POST", body: {} }).then(function () { state.notifUnread = 0; paintNavBadges(); render(); }).catch(function (e) { toast(e.message); }); };
+  if (rb) rb.onclick = function () {
+    api("/api/notifications/read", { method: "POST", body: {} }).then(function () { state.notifUnread = 0; paintNavBadges(); render(); }).catch(function (e) { toast(e.message); });
+    api("/api/announcements/read", { method: "POST", body: {} }).then(function () { state.annUnread = 0; paintNavBadges(); }).catch(function () {});
+  };
+  // Admin announcements load with the notifications and are auto-marked
+  // read on open, exactly like the notifications themselves.
+  api("/api/announcements?limit=20").then(function (ad) {
+    var anns = ad.announcements || [];
+    state.annUnread = ad.unreadCount || 0; paintNavBadges();
+    if (ad.unreadCount > 0) {
+      api("/api/announcements/read", { method: "POST", body: {} }).then(function () {
+        state.annUnread = 0; paintNavBadges();
+        $$(".notif-unread", annEl).forEach(function (r) { r.classList.remove("notif-unread"); });
+      }).catch(function () {});
+    }
+    annEl.innerHTML = anns.length ? '<div class="muted small" style="margin:4px 0 6px">' + esc(t("adminAnnouncements")) + "</div>" + anns.map(announceRowHtml).join("") : "";
+  }).catch(function () {});
   try {
     var d = await api("/api/notifications?limit=50");
     var rows = d.notifications || [];

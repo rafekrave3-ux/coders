@@ -46,7 +46,9 @@ const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
 const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
-const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote'];
+const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote', 'admin_report', 'admin_verification', 'admin_company_verification'];
+// Admin-targeted notification types (alerts for admins/moderators).
+const ADMIN_NOTIFICATION_TYPES = ['admin_report', 'admin_verification', 'admin_company_verification'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
 // The platform's own official account signs in with its @coders.local
 // email (seed accounts have no Gmail). It still needs a password set
@@ -216,8 +218,18 @@ async function notifyUser(userId, actorId, type, extra = {}) {
     await db.createNotification({
       user_id: Number(userId), actor_id: Number(actorId), type,
       post_id: extra.postId ?? null, comment_id: extra.commentId ?? null,
+      target_id: extra.targetId ?? null,
     });
   } catch (e) { console.error('[notify] failed:', e.message); }
+}
+// Notify every holder of the given roles (admins, or admins + moderators
+// for reports). Fire-and-forget: a failure must never break the action.
+async function notifyAdmins(type, actorId, roles, extra = {}) {
+  if (!ADMIN_NOTIFICATION_TYPES.includes(type)) return;
+  try {
+    const ids = await db.listUserIdsByRoles(roles);
+    for (const id of ids) await notifyUser(id, actorId, type, extra);
+  } catch (e) { console.error('[notify-admin] failed:', e.message); }
 }
 // @mentions in a post/comment body: notify each mentioned user once.
 // skipUserIds already holds everyone notified for this same action
@@ -942,6 +954,7 @@ app.post('/api/posts/:id/report', requireAuth, requireOnboarded, async (req, res
   const { reason } = req.body || {};
   if (!reason || String(reason).trim().length < 3) return bad(res, 400, 'a reason is required');
   const report = await db.createReport({ reporter_id: req.user.id, post_id: post.id, reason: String(reason).trim() });
+  await notifyAdmins('admin_report', req.user.id, ['admin', 'moderator'], { postId: post.id });
   res.status(201).json({ report });
 });
 
@@ -951,6 +964,7 @@ app.post('/api/users/:id/report', requireAuth, requireOnboarded, async (req, res
   const { reason } = req.body || {};
   if (!reason || String(reason).trim().length < 3) return bad(res, 400, 'a reason is required');
   const report = await db.createReport({ reporter_id: req.user.id, reported_user_id: target.id, reason: String(reason).trim() });
+  await notifyAdmins('admin_report', req.user.id, ['admin', 'moderator'], { targetId: target.id });
   res.status(201).json({ report });
 });
 
@@ -1207,6 +1221,20 @@ app.post('/api/notifications/read', requireAuth, requireOnboarded, async (req, r
   res.json({ unreadCount: await db.countUnreadNotifications(req.user.id) });
 });
 
+// ---- admin announcements (broadcasts from the admin to all users) ----
+app.get('/api/announcements', requireAuth, requireOnboarded, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const anns = await db.listAnnouncements(req.user.id, { limit });
+  const creators = await db.getUsersByIds([...new Set(anns.map((a) => a.created_by))]);
+  const map = new Map(creators.map((u) => [u.id, publicUser(u)]));
+  res.json({ announcements: anns.map((a) => ({ ...a, author: map.get(a.created_by) || null })), unreadCount: await db.countUnreadAnnouncements(req.user.id) });
+});
+app.post('/api/announcements/read', requireAuth, requireOnboarded, async (req, res) => {
+  const { id } = req.body || {};
+  await db.markAnnouncementRead(req.user.id, id ?? null);
+  res.json({ unreadCount: await db.countUnreadAnnouncements(req.user.id) });
+});
+
 // ---- direct messages ----
 app.get('/api/conversations', requireAuth, requireOnboarded, async (req, res) => {
   const convs = await db.listConversations(req.user.id);
@@ -1440,7 +1468,9 @@ app.post('/api/companies/:handle/request-verification', requireAuth, requireOnbo
   if (!company) return bad(res, 404, 'company not found');
   if (company.owner_id !== req.user.id) return bad(res, 403, 'only the company owner can request verification');
   if (company.verified) return bad(res, 400, 'company is already verified');
+  const wasRequested = !!company.verification_requested;
   const updated = await db.setCompanyVerificationRequested(company.id, req.user.id, true);
+  if (!wasRequested) await notifyAdmins('admin_company_verification', req.user.id, ['admin'], { targetId: company.id });
   res.json({ company: await companyView(updated, req.user) });
 });
 
@@ -1578,10 +1608,12 @@ app.post('/api/verification/request', requireAuth, requireOnboarded, async (req,
     const progress = await verificationProgress(req.user.id);
     if (progress.met) {
       const r = await db.createVerificationRequest({ user_id: req.user.id, category: String(category), reason: String(reason) });
+      await notifyAdmins('admin_verification', req.user.id, ['admin'], { targetId: r.id });
       await db.decideVerification(r.id, 'approve');
       return res.json({ approved: true, progress });
     }
     const r = await db.createVerificationRequest({ user_id: req.user.id, category: String(category), reason: String(reason) });
+    await notifyAdmins('admin_verification', req.user.id, ['admin'], { targetId: r.id });
     await db.decideVerification(r.id, 'reject');
     res.json({ approved: false, progress, unmet: progress.unmet });
   } catch (e) { console.error(e); bad(res, 500, 'verification request failed'); }
@@ -1746,6 +1778,42 @@ app.post('/api/admin/companies/:id/reject-verification', requireAuth, requireOnb
   const updated = await db.clearCompanyVerificationRequest(c.id);
   audit(req, 'company_verification_reject', 'company', c.id, { handle: c.handle });
   res.json({ company: publicCompany(updated) });
+});
+
+// ---- admin: announcements (broadcasts to all users) ----
+app.post('/api/admin/announcements', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const { title, body, url } = req.body || {};
+  if (!title || String(title).trim().length < 1 || String(title).length > 100) return bad(res, 400, 'title is required (1-100 characters)');
+  if (!body || String(body).trim().length < 1 || String(body).length > 1000) return bad(res, 400, 'body is required (1-1000 characters)');
+  let cleanUrl = null;
+  if (url != null && String(url).trim() !== '') {
+    cleanUrl = String(url).trim();
+    if (!/^https?:\/\//i.test(cleanUrl) || cleanUrl.length > 500) return bad(res, 400, 'url must start with http:// or https://');
+  }
+  const a = await db.createAnnouncement({ title: String(title).trim(), body: String(body).trim(), url: cleanUrl, created_by: req.user.id });
+  audit(req, 'announcement_create', 'announcement', a.id, { title: a.title });
+  res.status(201).json({ announcement: a });
+});
+app.delete('/api/admin/announcements/:id', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const ok = await db.deleteAnnouncement(req.params.id);
+  if (!ok) return bad(res, 404, 'announcement not found');
+  audit(req, 'announcement_delete', 'announcement', req.params.id, {});
+  res.json({ ok: true });
+});
+
+// ---- admin: notifications (alerts for admins/moderators) ----
+app.get('/api/admin/notifications', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
+  const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+  const rows = await db.listNotifications(req.user.id, { limit });
+  const adminRows = rows.filter((n) => ADMIN_NOTIFICATION_TYPES.includes(n.type));
+  const actors = await db.getUsersByIds([...new Set(adminRows.map((n) => n.actor_id))]);
+  const map = new Map(actors.map((a) => [a.id, publicUser(a)]));
+  res.json({ notifications: adminRows.map((n) => ({ ...n, actor: map.get(n.actor_id) || null })), unreadCount: await db.countUnreadNotifications(req.user.id, ADMIN_NOTIFICATION_TYPES) });
+});
+app.post('/api/admin/notifications/read', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
+  const { id } = req.body || {};
+  await db.markNotificationsRead(req.user.id, id ?? null, ADMIN_NOTIFICATION_TYPES);
+  res.json({ unreadCount: await db.countUnreadNotifications(req.user.id, ADMIN_NOTIFICATION_TYPES) });
 });
 
 // ---- mascot / favicon (site name in search + link previews) ----

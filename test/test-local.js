@@ -501,9 +501,14 @@ async function main() {
     check('client: search page has type chips + code-language filter + sort toggle', appJs.text.includes('data-stype') && appJs.text.includes('id="search-lang"') && appJs.text.includes('id="search-sort"') && appJs.text.includes('SEARCH_LANGS') && appJs.text.includes('articleRowHtml'));
     check('client: views counter + search language dropdown styles exist', css.text.includes('.act.views') && css.text.includes('#search-lang'));
     check('i18n carries post-stats + advanced search strings (ar + en)', i18nJs.text.includes('views: "المشاهدات"') && i18nJs.text.includes('views: "Views"') && i18nJs.text.includes('postStats: "إحصائيات المنشور"') && i18nJs.text.includes('postStats: "Post stats"') && i18nJs.text.includes('searchSortPopular: "الأكثر تفاعلًا"') && i18nJs.text.includes('searchSortPopular: "Most popular"') && i18nJs.text.includes('searchCodeLang: "لغة البرمجة"') && i18nJs.text.includes('searchCodeLang: "Code language"') && i18nJs.text.includes('searchAll: "الكل"') && i18nJs.text.includes('searchAll: "All"'));
+    check('client: announcements section on the notifications page (megaphone + auto-mark)', appJs.text.includes('announceRowHtml') && appJs.text.includes('/api/announcements') && appJs.text.includes('megaphone') && appJs.text.includes('/api/announcements/read') && css.text.includes('.announce-ic'));
+    check('client: bell badge counts unread announcements too', appJs.text.includes('state.annUnread') && appJs.text.includes('/api/announcements?limit=1'));
+    check('i18n carries announcement + admin-notification strings (ar + en)', i18nJs.text.includes('adminAnnouncements: "إعلانات الإدارة"') && i18nJs.text.includes('adminAnnouncements: "Admin announcements"') && i18nJs.text.includes('notifAdminReport: "بلّغ عن محتوى — يحتاج مراجعة"') && i18nJs.text.includes('notifAdminReport: "reported content — needs review"') && i18nJs.text.includes('notifAdminVerification: "طلب توثيق حساب"') && i18nJs.text.includes('notifAdminCompanyVerification: "طلب توثيق شركة"'));
     const schemaSql = await fs.readFile(path.join(ROOT, 'supabase', 'schema.sql'), 'utf8');
     const postAnMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-post-analytics.sql'), 'utf8');
     check('schema + migration define the post_views table', schemaSql.includes('create table if not exists post_views') && postAnMigration.includes('create table if not exists post_views') && postAnMigration.includes('post_views_post_id_idx'));
+    const adminNotifMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-admin-notifications.sql'), 'utf8');
+    check('schema + migration define admin announcements + admin notification types', schemaSql.includes('create table if not exists admin_announcements') && schemaSql.includes('create table if not exists announcement_reads') && schemaSql.includes('admin_report') && adminNotifMigration.includes('create table if not exists admin_announcements') && adminNotifMigration.includes('admin_company_verification') && adminNotifMigration.includes('target_id'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -632,6 +637,76 @@ async function main() {
     check('omar follows admin again', fol2.status === 200 && fol2.json?.following === true);
     const notifAfter = await api('GET', '/api/notifications', adminToken);
     check('follow notifies the followed user', notifAfter.json?.notifications?.some((n) => n.type === 'follow' && n.actor?.handle === 'omar_dev'));
+
+    // --- admin announcements (broadcasts) + admin notifications ---
+    const annNoAuth = await api('GET', '/api/announcements', null);
+    check('announcements require auth (401)', annNoAuth.status === 401);
+    const annUser = await api('POST', '/api/admin/announcements', laylaToken, { title: 'x', body: 'y' });
+    check('non-admin cannot create announcements (403)', annUser.status === 403);
+    const annBad1 = await api('POST', '/api/admin/announcements', adminToken, { title: '', body: 'y' });
+    check('announcement rejects empty title (400)', annBad1.status === 400);
+    const annBad2 = await api('POST', '/api/admin/announcements', adminToken, { title: 'x', body: 'y', url: 'ftp://x' });
+    check('announcement rejects a non-http url (400)', annBad2.status === 400);
+    const annBad3 = await api('POST', '/api/admin/announcements', adminToken, { title: 'x', body: 'z'.repeat(1001) });
+    check('announcement rejects an overlong body (400)', annBad3.status === 400);
+    const ann1 = await api('POST', '/api/admin/announcements', adminToken, { title: 'صيانة الليلة', body: 'الموقع هيتوقف ساعة للصيانة', url: 'https://codersapp.site' });
+    check('admin creates an announcement', ann1.status === 201 && ann1.json?.announcement?.id, JSON.stringify(ann1.json));
+    const annId = ann1.json.announcement.id;
+    const annListLayla = await api('GET', '/api/announcements', laylaToken);
+    check('users list announcements with an unread flag', annListLayla.status === 200 && annListLayla.json?.announcements?.some((a) => a.id === annId && a.unread === true) && annListLayla.json?.unreadCount === 1, JSON.stringify(annListLayla.json));
+    const annRead = await api('POST', '/api/announcements/read', laylaToken, { id: annId });
+    check('marking one announcement read clears its unread count', annRead.status === 200 && annRead.json?.unreadCount === 0);
+    const annListLayla2 = await api('GET', '/api/announcements', laylaToken);
+    check('announcement shows read after marking', annListLayla2.json?.announcements?.some((a) => a.id === annId && a.unread === false));
+    const annDelUser = await api('DELETE', `/api/admin/announcements/${annId}`, laylaToken);
+    check('non-admin cannot delete announcements (403)', annDelUser.status === 403);
+    const annDel = await api('DELETE', `/api/admin/announcements/${annId}`, adminToken);
+    check('admin deletes an announcement', annDel.status === 200);
+    const annListAfter = await api('GET', '/api/announcements', laylaToken);
+    check('deleted announcement is gone', !annListAfter.json?.announcements?.some((a) => a.id === annId));
+    const annDelMissing = await api('DELETE', '/api/admin/announcements/999999', adminToken);
+    check('deleting a missing announcement is 404', annDelMissing.status === 404);
+    const annAudit = await api('GET', '/api/admin/audit-log', adminToken);
+    check('audit log records announcement create + delete', annAudit.json?.entries?.some((e) => e.action === 'announcement_create') && annAudit.json?.entries?.some((e) => e.action === 'announcement_delete'));
+
+    // --- admin notifications: fired on report / verification / company verification ---
+    const adminNotifs0 = await api('GET', '/api/admin/notifications', adminToken);
+    const adminUnread0 = adminNotifs0.json?.unreadCount || 0;
+    const repN = await api('POST', `/api/posts/${postId}/report`, laylaToken, { reason: 'spammy post for admin notif' });
+    check('report created (admin-notif setup)', repN.status === 201);
+    const adminNotifs1 = await api('GET', '/api/admin/notifications', adminToken);
+    check('report notifies the admin (admin_report, post linked)', adminNotifs1.json?.unreadCount === adminUnread0 + 1 && adminNotifs1.json?.notifications?.some((n) => n.type === 'admin_report' && n.actor?.handle === 'layla_dev' && n.post_id === postId), JSON.stringify(adminNotifs1.json?.notifications?.slice(0, 3)));
+    const userRep = await api('POST', `/api/users/${s1.json.user.id}/report`, laylaToken, { reason: 'bad actor for admin notif' });
+    check('user report created', userRep.status === 201);
+    const adminNotifs2 = await api('GET', '/api/admin/notifications', adminToken);
+    check('user report notifies the admin with the reported user as target', adminNotifs2.json?.notifications?.some((n) => n.type === 'admin_report' && n.target_id === s1.json.user.id), JSON.stringify(adminNotifs2.json?.notifications?.slice(0, 3)));
+    const vreqN = await api('POST', '/api/verification/request', omarToken, { category: 'developer', reason: 'I build open source tools and want the badge' });
+    check('verification request filed (admin-notif setup)', vreqN.status === 200);
+    const adminNotifs3 = await api('GET', '/api/admin/notifications', adminToken);
+    check('verification request notifies the admin (admin_verification)', adminNotifs3.json?.notifications?.some((n) => n.type === 'admin_verification' && n.actor?.handle === 'omar_dev'), JSON.stringify(adminNotifs3.json?.notifications?.slice(0, 3)));
+    const coN = await api('POST', '/api/companies', laylaToken, { name: 'Notif Co', handle: 'notif_co' });
+    check('company created (admin-notif setup)', coN.status === 201, JSON.stringify(coN.json));
+    const coReq = await api('POST', '/api/companies/notif_co/request-verification', laylaToken);
+    check('company verification requested', coReq.status === 200);
+    const adminNotifs4 = await api('GET', '/api/admin/notifications', adminToken);
+    check('company verification request notifies the admin (admin_company_verification)', adminNotifs4.json?.notifications?.some((n) => n.type === 'admin_company_verification' && n.actor?.handle === 'layla_dev' && n.target_id === coN.json.company.id), JSON.stringify(adminNotifs4.json?.notifications?.slice(0, 3)));
+    await api('POST', '/api/companies/notif_co/request-verification', laylaToken);
+    const adminNotifs5 = await api('GET', '/api/admin/notifications', adminToken);
+    check('re-requesting company verification does not re-notify', adminNotifs5.json?.notifications?.filter((n) => n.type === 'admin_company_verification' && n.target_id === coN.json.company.id).length === 1);
+    // role targeting: moderator gets reports, not verifications
+    const mkModN = await api('POST', `/api/admin/users/${s2.json.user.id}/role`, adminToken, { role: 'moderator' });
+    check('layla made moderator (admin-notif setup)', mkModN.status === 200);
+    const repN2 = await api('POST', `/api/posts/${postId}/report`, omarToken, { reason: 'second report for moderator' });
+    check('second report created', repN2.status === 201);
+    const modNotifs = await api('GET', '/api/admin/notifications', laylaToken);
+    check('moderator receives report notifications', modNotifs.status === 200 && modNotifs.json?.notifications?.some((n) => n.type === 'admin_report' && n.actor?.handle === 'omar_dev'), JSON.stringify(modNotifs.json?.notifications?.slice(0, 3)));
+    check('moderator does NOT receive verification notifications', !modNotifs.json?.notifications?.some((n) => n.type === 'admin_verification' || n.type === 'admin_company_verification'));
+    const userNotifs = await api('GET', '/api/admin/notifications', omarToken);
+    check('regular user cannot list admin notifications (403)', userNotifs.status === 403);
+    const modRead = await api('POST', '/api/admin/notifications/read', laylaToken, {});
+    check('moderator mark-all-read clears only admin notifications', modRead.status === 200 && modRead.json?.unreadCount === 0, JSON.stringify(modRead.json));
+    const rmModN = await api('POST', `/api/admin/users/${s2.json.user.id}/role`, adminToken, { role: 'user' });
+    check('layla demoted back to user', rmModN.status === 200);
 
     // --- quote posts ---
     const origPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'original post to be quoted #quote' });
@@ -1115,7 +1190,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=14 app, ?v=12 css)', home.text.includes('/style.css?v=12') && home.text.includes('/app.js?v=14') && home.text.includes('/i18n.js?v=4'));
+    check('index.html references the new asset versions (?v=15 app, ?v=13 css)', home.text.includes('/style.css?v=13') && home.text.includes('/app.js?v=15') && home.text.includes('/i18n.js?v=5'));
     check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
