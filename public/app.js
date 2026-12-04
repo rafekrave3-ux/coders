@@ -1093,7 +1093,7 @@ function postCardHtml(p) {
     '<a href="#/profile/' + escAttr(a.handle || "") + '">' + avatarHtml(a) + "</a>" +
     '<div class="post-body">' +
     '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span>' + verifiedBadge(a) + '</a>' +
-    '<span class="hd">@' + esc(a.handle || "") + '</span><span class="tm">' + fmtTime(p.created_at) + "</span></div>" +
+    '<span class="hd">@' + esc(a.handle || "") + '</span><a class="tm" href="' + escAttr(location.origin + "/post/" + p.id) + '" data-tmlink="' + p.id + '">' + fmtTime(p.created_at) + "</a></div>" +
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
     badges + code + explain + poll + imgs + quote +
     '<div class="actions">' +
@@ -1166,6 +1166,15 @@ function bindPostCards(root) {
     b.onclick = function () {
       var postEl = b.closest(".post"); var pre = postEl ? postEl.querySelector("pre") : null;
       if (pre && navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(function () { toast(t("copied")); });
+    };
+  });
+  $$("a.tm[data-tmlink]", root).forEach(function (a) {
+    // Timestamp is a link (X-style): its href is the public post URL,
+    // so a long-press copies a shareable link; a normal tap stays in
+    // the app and opens the single-post view.
+    a.onclick = function (e) {
+      e.preventDefault();
+      go("post", a.getAttribute("data-tmlink"));
     };
   });
   $$("[data-explain]", root).forEach(function (b) {

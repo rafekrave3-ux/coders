@@ -106,6 +106,7 @@ img{max-width:100%}
 .post-head{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
 .post-head .nm{font-weight:800}
 .post-head .hd,.post-head .tm{color:var(--muted);font-size:14px}
+.post-head a.tm:hover{text-decoration:underline}
 .post-text{white-space:pre-wrap;word-break:break-word;margin:4px 0 8px}
 .post-text a{color:var(--accent)}
 /* Code is always LTR, even on the RTL (Arabic) page: without direction:ltr

@@ -506,6 +506,7 @@ async function main() {
     check('client: notifications view + bell nav + unread badge', appJs.text.includes('renderNotifications') && appJs.text.includes('/api/notifications') && appJs.text.includes('badge: "notif"') && appJs.text.includes('markAllRead'));
     check('client: opening notifications auto-marks them read (badge clears by itself)', appJs.text.includes('auto-mark read on open') && appJs.text.includes('/api/notifications/read'));
     check('client: sidebar account chip is on top, nav scrolls inside the sidebar', appJs.text.includes('<nav class="side-nav">') && appJs.text.indexOf('id="side-user-btn"') < appJs.text.indexOf('<nav class="side-nav">') && css.text.includes('.side-nav{flex:1;min-height:0;overflow-y:auto'));
+    check('client: post timestamp is a link to the public post URL (X-style)', appJs.text.includes('data-tmlink') && appJs.text.includes('"/post/"') && appJs.text.includes('go("post", a.getAttribute("data-tmlink"))') && css.text.includes('a.tm:hover'));
     check('client: DMs list + chat view polling every 10s', appJs.text.includes('renderMessages') && appJs.text.includes('renderChat') && appJs.text.includes('/api/conversations/') && appJs.text.includes('loadChatMessages') && appJs.text.includes('setInterval(function () { loadChatMessages(convId, true); }, 10000)'));
     check('client: explore view with trends + popular posts', appJs.text.includes('renderExplore') && appJs.text.includes('/api/explore') && appJs.text.includes('popularPosts'));
     check('client: communities list + page + join/leave', appJs.text.includes('renderCommunities') && appJs.text.includes('renderCommunity') && appJs.text.includes('/api/communities/') && appJs.text.includes('data-comm-join'));
@@ -1248,7 +1249,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=17 app, ?v=14 css)', home.text.includes('/style.css?v=14') && home.text.includes('/app.js?v=17') && home.text.includes('/i18n.js?v=6'));
+    check('index.html references the new asset versions (?v=18 app, ?v=15 css)', home.text.includes('/style.css?v=15') && home.text.includes('/app.js?v=18') && home.text.includes('/i18n.js?v=6'));
     check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
