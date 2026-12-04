@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://codersapp.site/sitemap.xml
