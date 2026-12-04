@@ -865,7 +865,7 @@ app.post('/api/posts/:id/explain', requireAuth, requireOnboarded, async (req, re
     if (cached) return res.json({ explanation: cached.explanation, cached: true, model: cached.model || null });
     if (!geminiConfigured()) return bad(res, 503, 'AI explanations are not configured yet');
     const text = await explainCode({ code: post.code, lang: post.code_lang });
-    const saved = await db.savePostExplanation(post.id, text, process.env.GEMINI_MODEL || 'gemini-2.0-flash');
+    const saved = await db.savePostExplanation(post.id, text, process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite');
     res.json({ explanation: saved.explanation, cached: false, model: saved.model || null });
   } catch (e) { console.error(e); bad(res, e.status || 502, e.message || 'could not explain this code'); }
 });
