@@ -12,7 +12,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb, publicUser, privateUser, userRole, ROLES } from './lib/db.js';
+import { createDb, publicUser, privateUser, publicCompany, userRole, ROLES } from './lib/db.js';
 import { hashPassword, checkPassword, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge } from './lib/auth.js';
 import { generateTotpSecret, verifyTotp, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
 import { seedIfEmpty } from './lib/seed.js';
@@ -42,6 +42,8 @@ export const VERIFY_MIN_POSTS = 10;
 export const VERIFY_MIN_ACCOUNT_AGE_DAYS = 30;
 const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const COMPANY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const COMPANY_SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
 const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
 const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
@@ -1154,6 +1156,75 @@ app.get('/api/explore', optionalAuth, requireOnboardedOrGuest, async (req, res) 
   res.json({ trends, popularPosts: popular, suggestions });
 });
 
+// ---- companies (X-style organization pages, gold badge) ----
+// Shared validation for create (all fields required where marked) and
+// PATCH (only provided fields are validated). Returns { error } or
+// { clean } with the normalized values.
+function cleanCompanyInput(body, partial = false) {
+  const b = body || {};
+  const clean = {};
+  if (b.name !== undefined || !partial) {
+    if (!b.name || String(b.name).trim().length < 1 || String(b.name).length > 100) return { error: 'name is required (1-100 characters)' };
+    clean.name = String(b.name).trim();
+  }
+  if (b.handle !== undefined || !partial) {
+    const h = String(b.handle || '').toLowerCase();
+    if (!COMPANY_HANDLE_RE.test(h)) return { error: 'handle must be 3-24 lowercase letters, digits or _' };
+    clean.handle = h;
+  }
+  if (b.bio !== undefined) {
+    if (String(b.bio).length > 500) return { error: 'bio is limited to 500 characters' };
+    clean.bio = String(b.bio).trim();
+  }
+  if (b.website !== undefined) {
+    const w = String(b.website || '').trim();
+    if (w && (!/^https?:\/\//.test(w) || w.length > 300)) return { error: 'website must be a valid http(s) URL' };
+    clean.website = w;
+  }
+  if (b.location !== undefined) {
+    if (String(b.location).length > 100) return { error: 'location is limited to 100 characters' };
+    clean.location = String(b.location).trim();
+  }
+  if (b.industry !== undefined) {
+    if (String(b.industry).length > 100) return { error: 'industry is limited to 100 characters' };
+    clean.industry = String(b.industry).trim();
+  }
+  if (b.size !== undefined) {
+    const s = b.size == null || b.size === '' ? null : String(b.size);
+    if (s !== null && !COMPANY_SIZES.includes(s)) return { error: 'size must be 1-10, 11-50, 51-200, 201-1000 or 1000+' };
+    clean.size = s;
+  }
+  if (b.logo !== undefined) {
+    const l = b.logo == null || b.logo === '' ? null : b.logo;
+    if (l !== null && !validImageDataUri(l)) return { error: 'logo must be a valid image (max 2MB after compression)' };
+    clean.logo = l;
+  }
+  return { clean };
+}
+// Public company shape + follower count + whether the viewer follows.
+// verification_requested is only visible to the owner (or an admin).
+async function companyView(c, viewer) {
+  if (!c) return null;
+  const [followers, isFollowing] = await Promise.all([
+    db.countCompanyFollowers(c.id),
+    viewer ? db.isCompanyFollowing(c.id, viewer.id) : Promise.resolve(false),
+  ]);
+  const out = publicCompany(c, viewer ? viewer.id : null);
+  out.followers_count = followers;
+  out.isFollowing = isFollowing;
+  if (viewer && (Number(c.owner_id) === Number(viewer.id) || viewer.is_admin)) out.verification_requested = !!c.verification_requested;
+  return out;
+}
+// Attach the author + the linked company (if any) to job rows.
+async function enrichJobs(jobs) {
+  const authors = await db.getUsersByIds([...new Set(jobs.map((j) => j.user_id))]);
+  const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  const companyIds = [...new Set(jobs.map((j) => j.company_id).filter(Boolean))];
+  const companies = companyIds.length ? await db.getCompaniesByIds(companyIds) : [];
+  const cmap = new Map(companies.map((c) => [c.id, publicCompany(c)]));
+  return jobs.map((j) => ({ ...j, author: map.get(j.user_id) || null, company: j.company_id ? (cmap.get(j.company_id) || null) : null }));
+}
+
 // ---- communities ----
 app.get('/api/communities', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const rows = await db.listCommunities();
@@ -1201,36 +1272,119 @@ app.post('/api/communities/:handle/leave', requireAuth, requireOnboarded, async 
   res.json({ joined: false, members: await db.countCommunityMembers(community.id) });
 });
 
+// ---- companies (organization pages, gold badge) ----
+app.get('/api/companies', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const mine = req.query.mine === '1' && req.user;
+  const rows = await db.listCompanies({
+    query: String(req.query.q || ''),
+    ownerId: mine ? req.user.id : null,
+    verificationRequested: null,
+  });
+  const out = await Promise.all(rows.map(async (c) => {
+    const v = publicCompany(c, req.user ? req.user.id : null);
+    v.isFollowing = req.user ? await db.isCompanyFollowing(c.id, req.user.id) : false;
+    return v;
+  }));
+  res.json({ companies: out });
+});
+app.post('/api/companies', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { clean, error } = cleanCompanyInput(req.body);
+    if (error) return bad(res, 400, error);
+    const taken = await db.getCompanyByHandle(clean.handle);
+    if (taken) return bad(res, 400, 'handle is taken');
+    const company = await db.createCompany({ ...clean, bio: clean.bio ?? '', owner_id: req.user.id });
+    res.status(201).json({ company: await companyView(company, req.user) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not create company'); }
+});
+app.get('/api/companies/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
+  if (!company) return bad(res, 404, 'company not found');
+  res.json({ company: await companyView(company, req.user || null) });
+});
+app.patch('/api/companies/:handle', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
+    if (!company) return bad(res, 404, 'company not found');
+    if (company.owner_id !== req.user.id) return bad(res, 403, 'only the company owner can edit it');
+    const { clean, error } = cleanCompanyInput(req.body, true);
+    if (error) return bad(res, 400, error);
+    if (clean.handle !== undefined) delete clean.handle; // handles never change
+    const updated = await db.updateCompany(company.id, req.user.id, clean);
+    res.json({ company: await companyView(updated, req.user) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not edit company'); }
+});
+app.delete('/api/companies/:handle', requireAuth, requireOnboarded, async (req, res) => {
+  const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
+  if (!company) return bad(res, 404, 'company not found');
+  if (company.owner_id !== req.user.id) return bad(res, 403, 'only the company owner can delete it');
+  await db.deleteCompany(company.id, req.user.id);
+  res.json({ ok: true });
+});
+app.post('/api/companies/:handle/follow', requireAuth, requireOnboarded, async (req, res) => {
+  const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
+  if (!company) return bad(res, 404, 'company not found');
+  const following = await db.toggleCompanyFollow(company.id, req.user.id);
+  res.json({ following, followersCount: await db.countCompanyFollowers(company.id) });
+});
+app.get('/api/companies/:handle/jobs', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
+  if (!company) return bad(res, 404, 'company not found');
+  const jobs = await db.listCompanyJobs(company.id, { limit: 50 });
+  res.json({ company: await companyView(company, req.user || null), jobs: await enrichJobs(jobs) });
+});
+app.post('/api/companies/:handle/request-verification', requireAuth, requireOnboarded, async (req, res) => {
+  const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
+  if (!company) return bad(res, 404, 'company not found');
+  if (company.owner_id !== req.user.id) return bad(res, 403, 'only the company owner can request verification');
+  if (company.verified) return bad(res, 400, 'company is already verified');
+  const updated = await db.setCompanyVerificationRequested(company.id, req.user.id, true);
+  res.json({ company: await companyView(updated, req.user) });
+});
+
 // ---- jobs (free to post) ----
 app.get('/api/jobs', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const jobs = await db.listJobs({ limit: 50 });
-  const authors = await db.getUsersByIds([...new Set(jobs.map((j) => j.user_id))]);
-  const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
-  res.json({ jobs: jobs.map((j) => ({ ...j, author: map.get(j.user_id) || null })) });
+  res.json({ jobs: await enrichJobs(jobs) });
 });
 app.post('/api/jobs', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { title, company, location = '', job_type, salary = null, description, apply_url = null } = req.body || {};
+    const { title, company, location = '', job_type, salary = null, description, apply_url = null, company_id = null } = req.body || {};
     if (!title || String(title).trim().length < 2 || String(title).length > 120) return bad(res, 400, 'title is required (2-120 characters)');
-    if (!company || String(company).trim().length < 2 || String(company).length > 120) return bad(res, 400, 'company is required (2-120 characters)');
+    // Attaching a job to a company: the company must exist and belong to
+    // the poster; its name becomes the job's company text (authoritative).
+    let companyName = null;
+    let companyId = null;
+    if (company_id != null && company_id !== '') {
+      const c = await db.getCompanyById(company_id);
+      if (!c) return bad(res, 404, 'company not found');
+      if (c.owner_id !== req.user.id) return bad(res, 400, 'you can only post jobs for companies you own');
+      companyId = c.id;
+      companyName = c.name;
+    } else {
+      if (!company || String(company).trim().length < 2 || String(company).length > 120) return bad(res, 400, 'company is required (2-120 characters)');
+      companyName = String(company).trim();
+    }
     if (String(location).length > 120) return bad(res, 400, 'location is limited to 120 characters');
     if (!JOB_TYPES.includes(job_type)) return bad(res, 400, 'job_type must be full-time, part-time, remote or freelance');
     if (salary != null && String(salary).length > 100) return bad(res, 400, 'salary is limited to 100 characters');
     if (!description || !String(description).trim() || String(description).length > 2000) return bad(res, 400, 'description is required (max 2000 characters)');
     if (apply_url && (!/^https?:\/\//.test(String(apply_url)) || String(apply_url).length > 300)) return bad(res, 400, 'apply_url must be a valid http(s) URL');
     const job = await db.createJob({
-      user_id: req.user.id, title: String(title).trim(), company: String(company).trim(),
+      user_id: req.user.id, title: String(title).trim(), company: companyName,
       location: String(location).trim(), job_type, salary: salary ? String(salary).trim() : null,
       description: String(description).trim(), apply_url: apply_url ? String(apply_url).trim() : null, is_open: true,
+      company_id: companyId,
     });
-    res.status(201).json({ job: { ...job, author: publicUser(req.user) } });
+    const enriched = await enrichJobs([job]);
+    res.status(201).json({ job: enriched[0] });
   } catch (e) { console.error(e); bad(res, 500, 'could not post job'); }
 });
 app.get('/api/jobs/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const job = await db.getJobById(req.params.id);
   if (!job) return bad(res, 404, 'job not found');
-  const author = await db.getUserById(job.user_id);
-  res.json({ job: { ...job, author: publicUser(author) } });
+  const enriched = await enrichJobs([job]);
+  res.json({ job: enriched[0] });
 });
 app.post('/api/jobs/:id/close', requireAuth, requireOnboarded, async (req, res) => {
   const job = await db.getJobById(req.params.id);
@@ -1460,6 +1614,31 @@ app.post('/api/admin/verifications/:id/decide', requireAuth, requireOnboarded, r
   res.json({ request });
 });
 
+// ---- admin: companies (gold-badge verification) ----
+app.get('/api/admin/companies', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const pendingOnly = req.query.status === 'pending';
+  const rows = await db.listCompanies({ verificationRequested: pendingOnly ? true : null });
+  const owners = await db.getUsersByIds([...new Set(rows.map((c) => c.owner_id))]);
+  const map = new Map(owners.map((u) => [u.id, publicUser(u)]));
+  res.json({
+    companies: rows.map((c) => ({ ...publicCompany(c), verification_requested: !!c.verification_requested, owner: map.get(c.owner_id) || null })),
+  });
+});
+app.post('/api/admin/companies/:id/verify', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const c = await db.getCompanyById(req.params.id);
+  if (!c) return bad(res, 404, 'company not found');
+  const updated = await db.setCompanyVerified(c.id, true);
+  audit(req, 'company_verify', 'company', c.id, { handle: c.handle });
+  res.json({ company: publicCompany(updated) });
+});
+app.post('/api/admin/companies/:id/reject-verification', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const c = await db.getCompanyById(req.params.id);
+  if (!c) return bad(res, 404, 'company not found');
+  const updated = await db.clearCompanyVerificationRequest(c.id);
+  audit(req, 'company_verification_reject', 'company', c.id, { handle: c.handle });
+  res.json({ company: publicCompany(updated) });
+});
+
 // ---- mascot / favicon (site name in search + link previews) ----
 // Koby as a real PNG (converted once from the WebP inlined in
 // public/assets.js — see lib/mascot-png.js). Served for og:image and the
@@ -1498,6 +1677,10 @@ function serveDataUriImage(dataUri, res) {
 app.get('/api/avatar/:userId', async (req, res) => {
   const user = await db.getUserById(req.params.userId).catch(() => null);
   if (!user || !user.avatar || !serveDataUriImage(user.avatar, res)) return res.status(404).json({ error: 'avatar not found' });
+});
+app.get('/api/company-logo/:companyId', async (req, res) => {
+  const company = await db.getCompanyById(req.params.companyId).catch(() => null);
+  if (!company || !company.logo || !serveDataUriImage(company.logo, res)) return res.status(404).json({ error: 'logo not found' });
 });
 app.get('/api/cover/:userId', async (req, res) => {
   const user = await db.getUserById(req.params.userId).catch(() => null);

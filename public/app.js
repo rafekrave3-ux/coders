@@ -74,6 +74,23 @@ function verifiedBadge(u) {
   if (!u || !u.verified) return "";
   return '<svg class="v-badge" viewBox="0 0 24 24" aria-label="' + escAttr(t("verified")) + '" title="' + escAttr(t("verified")) + '"><path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-4.8 1.41 1.42-6.14 6.28z"/></svg>';
 }
+/* Gold badge for verified COMPANIES (X organizations style) — a separate
+   badge from the blue user check: it only renders when the company object
+   carries verified:true, and never for users. */
+function goldBadge(c) {
+  if (!c || !c.verified) return "";
+  return '<svg class="g-badge" viewBox="0 0 24 24" aria-label="' + escAttr(t("companyVerified")) + '" title="' + escAttr(t("companyVerified")) + '"><path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-4.8 1.41 1.42-6.14 6.28z"/></svg>';
+}
+/* Company logo (served as a URL, like avatars) with the same
+   initial-letter fallback when the company has no logo. */
+function companyLogoHtml(c, cls) {
+  if (c && c.logo) return '<img class="company-logo ' + (cls || "") + '" src="' + escAttr(c.logo) + '" alt="">';
+  var ch = (c && c.name ? c.name.trim()[0] : "?") || "?";
+  return '<span class="company-logo-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
+}
+function companySizeLabel(s) {
+  return { "1-10": t("size1_10"), "11-50": t("size11_50"), "51-200": t("size51_200"), "201-1000": t("size201_1000"), "1000+": t("size1000p") }[s] || s || "";
+}
 function linkify(text) {
   var e = esc(text);
   e = e.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
@@ -140,6 +157,7 @@ var ICONS = {
   compass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M16 8l-2.5 5.5L8 16l2.5-5.5z"/></svg>',
   grid: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>',
   briefcase: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 6V4a2 2 0 012-2h2a2 2 0 012 2v2h5a1 1 0 011 1v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a1 1 0 011-1h5zm2 0h2V4h-2v2z"/></svg>',
+  building: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 21h18v-2h-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14H3v2zm4-16h2v2H7V5zm4 0h2v2h-2V5zm4 0h2v2h-2V5zM7 9h2v2H7V9zm4 0h2v2h-2V9zm4 0h2v2h-2V9zM7 13h2v2H7v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2z"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>',
   chart: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 20V10h3v10H4zm6.5 0V4h3v16h-3zM17 20v-7h3v7h-3z"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.9 2H22l-6.8 7.8L23.3 22h-6.3l-4.9-6.4L6.4 22H3.3l7.3-8.3L1 2h6.5l4.4 5.9L18.9 2zm-1.1 18h1.7L7.1 3.9H5.3L17.8 20z"/></svg>'
@@ -366,6 +384,7 @@ function go(view, param) {
   var h = "";
   if (view === "profile" && param) h = "#/profile/" + param;
   else if (view === "community" && param) h = "#/community/" + param;
+  else if (view === "company" && param) h = "#/company/" + param;
   else if (view === "job" && param) h = "#/job/" + param;
   else if (view === "article" && param) h = "#/article/" + param;
   else if (view === "chat" && param) h = "#/chat/" + param;
@@ -378,6 +397,7 @@ function parseHash() {
   var h = location.hash || "";
   var m = h.match(/^#\/profile\/([a-z0-9_]+)/i); if (m) return { view: "profile", param: m[1] };
   var mc = h.match(/^#\/community\/([a-z0-9_]+)/i); if (mc) return { view: "community", param: mc[1] };
+  var mco = h.match(/^#\/company\/([a-z0-9_]+)/i); if (mco) return { view: "company", param: mco[1] };
   var mj = h.match(/^#\/job\/(\d+)/); if (mj) return { view: "job", param: mj[1] };
   var ma = h.match(/^#\/article\/(\d+)/); if (ma) return { view: "article", param: ma[1] };
   var mch = h.match(/^#\/chat\/(\d+)/); if (mch) return { view: "chat", param: mch[1] };
@@ -726,6 +746,7 @@ function navItems() {
     { v: "messages", icon: "comment", label: t("messages"), badge: "msg" },
     { v: "explore", icon: "compass", label: t("explore") },
     { v: "communities", icon: "grid", label: t("communities") },
+    { v: "companies", icon: "building", label: t("companies") },
     { v: "jobs", icon: "briefcase", label: t("jobs") },
     { v: "articles", icon: "file", label: t("articles") },
     { v: "search", icon: "search", label: t("search") },
@@ -811,6 +832,7 @@ function drawerHtml() {
     { v: "messages", icon: "comment", label: t("messages"), badge: "msg" },
     { v: "explore", icon: "compass", label: t("explore") },
     { v: "communities", icon: "grid", label: t("communities") },
+    { v: "companies", icon: "building", label: t("companies") },
     { v: "jobs", icon: "briefcase", label: t("jobs") },
     { v: "articles", icon: "file", label: t("articles") },
     { v: "myAnalytics", icon: "chart", label: t("myAnalytics") },
@@ -2271,14 +2293,129 @@ async function renderCommunity(handle) {
   }
 }
 
+/* ---------- companies ---------- */
+function companyCardHtml(c) {
+  return '<div class="sugg-row" data-company-row="' + escAttr(c.handle) + '" style="cursor:pointer;border-bottom:1px solid var(--border)">' +
+    companyLogoHtml(c) +
+    '<div class="who"><div class="nm"><a href="#/company/' + escAttr(c.handle) + '" style="color:var(--text)">' + esc(c.name) + "</a> " + goldBadge(c) + "</div>" +
+    '<div class="hd">@' + esc(c.handle) + " • " + (c.followers_count || 0) + " " + esc(t("companyFollowers")) + (c.bio ? " • " + esc(c.bio) : "") + "</div></div>" +
+    '<button class="btn' + (c.isFollowing ? " btn-outline" : "") + '" data-comp-follow="' + escAttr(c.handle) + '">' + esc(c.isFollowing ? t("followingCompany") : t("followCompany")) + "</button></div>";
+}
+async function renderCompanies() {
+  layout('<div class="topbar"><h1>' + esc(t("companies")) + '</h1></div><div class="page">' +
+    '<button class="btn-accent" id="comp-new">' + esc(t("createCompany")) + "</button>" +
+    '<input id="comp-q" type="text" placeholder="' + escAttr(t("searchCompaniesPh")) + '" style="margin-top:12px">' +
+    '<div id="comp-list" style="margin-top:16px"><div class="muted">' + esc(t("loading")) + "</div></div></div>");
+  $("#comp-new").onclick = function () { go("companyForm"); };
+  var el = $("#comp-list");
+  var deb = null;
+  async function load(q) {
+    try {
+      var d = await api("/api/companies" + (q ? "?q=" + encodeURIComponent(q) : ""));
+      var rows = d.companies || [];
+      el.innerHTML = rows.length ? rows.map(companyCardHtml).join("") : '<p class="muted">' + esc(t("noCompanies")) + "</p>";
+      $$("[data-company-row]", el).forEach(function (row) { row.onclick = function () { go("company", row.getAttribute("data-company-row")); }; });
+      $$("[data-comp-follow]", el).forEach(function (b) {
+        b.onclick = function (ev) {
+          ev.stopPropagation();
+          var h = b.getAttribute("data-comp-follow");
+          api("/api/companies/" + encodeURIComponent(h) + "/follow", { method: "POST" }).then(function () { render(); }).catch(function (e) { toast(e.message); });
+        };
+      });
+    } catch (e) { el.innerHTML = '<div class="err-msg">' + esc(e.message) + "</div>"; }
+  }
+  $("#comp-q").addEventListener("input", function (e) { clearTimeout(deb); deb = setTimeout(function () { load(e.target.value.trim()); }, 350); });
+  load("");
+}
+async function renderCompany(handle) {
+  layout('<div class="topbar"><h1>' + esc(t("companies")) + '</h1></div><div id="comp-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  var wrap = $("#comp-wrap");
+  try {
+    var d = await api("/api/companies/" + encodeURIComponent(handle));
+    var c = d.company;
+    var isOwner = !!c.isOwner;
+    var meta = [c.location, c.industry, companySizeLabel(c.size)].filter(Boolean).join(" • ");
+    wrap.innerHTML = '<div class="page"><div style="display:flex;gap:14px;align-items:flex-start">' + companyLogoHtml(c, "avatar-lg") +
+      '<div style="min-width:0"><h2 style="margin:0">' + esc(c.name) + " " + goldBadge(c) + '</h2><div class="muted">@' + esc(c.handle) + "</div>" +
+      (c.bio ? '<p style="white-space:pre-wrap;margin:8px 0 0">' + esc(c.bio) + "</p>" : "") +
+      (c.website ? '<div class="small" style="margin-top:6px"><a href="' + escAttr(c.website) + '" target="_blank" rel="noopener">' + esc(c.website) + "</a></div>" : "") +
+      (meta ? '<div class="muted small" style="margin-top:6px">' + esc(meta) + "</div>" : "") +
+      '<div class="muted small" style="margin-top:6px"><b>' + (c.followers_count || 0) + "</b> " + esc(t("companyFollowers")) + "</div>" +
+      (c.verification_requested && isOwner ? '<div class="muted small" style="margin-top:6px">' + esc(t("verificationPending")) + "</div>" : "") +
+      "</div></div>" +
+      '<div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">' +
+      (isOwner
+        ? '<button class="btn btn-outline" id="comp-edit">' + esc(t("editCompany")) + '</button><button class="btn btn-danger" id="comp-del">' + esc(t("deleteCompany")) + "</button>" +
+          (!c.verified && !c.verification_requested ? '<button class="btn-accent" id="comp-verify">' + esc(t("requestVerification")) + "</button>" : "")
+        : '<button class="btn-accent" id="comp-follow">' + esc(c.isFollowing ? t("followingCompany") : t("followCompany")) + "</button>") +
+      "</div></div>" +
+      '<div id="comp-jobs"><div class="page muted">' + esc(t("loading")) + "</div></div>";
+    var jl = $("#comp-jobs");
+    try {
+      var jd = await api("/api/companies/" + encodeURIComponent(c.handle) + "/jobs");
+      var jobs = jd.jobs || [];
+      jl.innerHTML = '<div class="page"><h2 style="font-size:18px;margin:0 0 10px">' + esc(t("companyJobs")) + "</h2>" +
+        (jobs.length ? jobs.map(jobCardHtml).join("") : '<p class="muted">' + esc(t("noJobs")) + "</p>") + "</div>";
+      $$("[data-job]", jl).forEach(function (row) { row.onclick = function () { go("job", row.getAttribute("data-job")); }; });
+      $$("[data-comp-link]", jl).forEach(function (a) { a.onclick = function (ev) { ev.stopPropagation(); }; });
+    } catch (e) { jl.innerHTML = '<div class="page err-msg">' + esc(e.message) + "</div>"; }
+    var fb = $("#comp-follow");
+    if (fb) fb.onclick = function () { api("/api/companies/" + encodeURIComponent(c.handle) + "/follow", { method: "POST" }).then(function () { render(); }).catch(function (e) { toast(e.message); }); };
+    var eb = $("#comp-edit"); if (eb) eb.onclick = function () { go("companyForm", c.handle); };
+    var db = $("#comp-del"); if (db) db.onclick = function () { if (!confirm(t("confirmDeleteCompany"))) return; api("/api/companies/" + encodeURIComponent(c.handle), { method: "DELETE" }).then(function () { toast(t("companyDeleted")); go("companies"); }).catch(function (e) { toast(e.message); }); };
+    var vb = $("#comp-verify"); if (vb) vb.onclick = function () { api("/api/companies/" + encodeURIComponent(c.handle) + "/request-verification", { method: "POST" }).then(function () { toast(t("verificationRequested")); render(); }).catch(function (e) { toast(e.message); }); };
+  } catch (e) {
+    wrap.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="history.back()">' + esc(t("back")) + "</button></div>";
+  }
+}
+async function renderCompanyForm(handle) {
+  var existing = null;
+  if (handle) { try { var d = await api("/api/companies/" + encodeURIComponent(handle)); existing = d.company; } catch (e) {} }
+  if (handle && !existing) {
+    layout('<div class="topbar"><h1>' + esc(t("companies")) + '</h1></div><div class="page"><p class="err-msg">' + esc(t("errorGeneric")) + '</p><button class="btn-accent" onclick="history.back()">' + esc(t("back")) + "</button></div>");
+    return;
+  }
+  var sizeOpts = ["", "1-10", "11-50", "51-200", "201-1000", "1000+"].map(function (s) {
+    return '<option value="' + s + '"' + (existing && existing.size === s ? " selected" : "") + ">" + (s ? esc(companySizeLabel(s)) : "") + "</option>";
+  }).join("");
+  layout('<div class="topbar"><h1>' + esc(existing ? t("editCompany") : t("createCompany")) + '</h1></div><div class="page">' +
+    '<label>' + esc(t("companyName")) + '</label><input id="cf-name" maxlength="100" value="' + escAttr(existing ? existing.name : "") + '">' +
+    (existing ? "" : '<label>' + esc(t("companyHandle")) + '</label><input id="cf-handle" dir="ltr" style="text-align:left" maxlength="24" placeholder="acme">') +
+    '<label>' + esc(t("companyBio")) + '</label><textarea id="cf-bio" maxlength="500">' + esc(existing ? existing.bio : "") + "</textarea>" +
+    '<label>' + esc(t("companyWebsite")) + '</label><input id="cf-website" dir="ltr" style="text-align:left" maxlength="300" placeholder="https://…" value="' + escAttr(existing ? existing.website : "") + '">' +
+    '<label>' + esc(t("companyLocation")) + '</label><input id="cf-location" maxlength="100" value="' + escAttr(existing ? existing.location : "") + '">' +
+    '<label>' + esc(t("companyIndustry")) + '</label><input id="cf-industry" maxlength="100" value="' + escAttr(existing ? existing.industry : "") + '">' +
+    '<label>' + esc(t("companySize")) + '</label><select id="cf-size">' + sizeOpts + "</select>" +
+    '<label>' + esc(t("companyLogo")) + '</label><input type="file" id="cf-logo-file" accept="image/*">' +
+    '<div id="cf-err" class="err-msg"></div>' +
+    '<button class="btn-accent" id="cf-save" style="margin-top:12px">' + esc(t("save")) + "</button></div>");
+  $("#cf-save").onclick = function () {
+    var body = { name: $("#cf-name").value.trim(), bio: $("#cf-bio").value.trim(), website: $("#cf-website").value.trim(), location: $("#cf-location").value.trim(), industry: $("#cf-industry").value.trim(), size: $("#cf-size").value || null };
+    if (!existing) body.handle = $("#cf-handle").value.trim();
+    var file = $("#cf-logo-file").files[0];
+    function submit(logoUri) {
+      if (logoUri !== undefined) body.logo = logoUri;
+      var p = existing
+        ? api("/api/companies/" + encodeURIComponent(existing.handle), { method: "PATCH", body: body })
+        : api("/api/companies", { method: "POST", body: body });
+      p.then(function (dd) { toast(existing ? t("companyUpdated") : t("companyCreated")); go("company", dd.company.handle); }).catch(function (e) { $("#cf-err").textContent = e.message; });
+    }
+    if (file) { compressImage(file).then(function (uri) { submit(uri); }).catch(function (e) { $("#cf-err").textContent = e.message; }); }
+    else submit(undefined);
+  };
+}
+
 /* ---------- jobs ---------- */
 function jobTypeLabel(jt) { return { "full-time": t("jobTypeFullTime"), "part-time": t("jobTypePartTime"), remote: t("jobTypeRemote"), freelance: t("jobTypeFreelance") }[jt] || jt; }
 function jobCardHtml(j) {
   var a = j.author || {};
+  var compName = (j.company && typeof j.company === "object")
+    ? '<a href="#/company/' + escAttr(j.company.handle) + '" data-comp-link style="color:var(--muted)">' + esc(j.company.name) + "</a> " + goldBadge(j.company)
+    : esc(j.company);
   return '<div class="post" data-job="' + j.id + '" style="cursor:pointer"><div class="post-body">' +
     '<div class="post-head"><span class="nm">' + esc(j.title) + "</span>" +
     (j.is_open ? '<span class="badge badge-ai">' + esc(t("open")) + "</span>" : '<span class="badge badge-paid">' + esc(t("closed")) + "</span>") + "</div>" +
-    '<div class="muted">' + esc(j.company) + (j.location ? " • " + esc(j.location) : "") + " • " + esc(jobTypeLabel(j.job_type)) + (j.salary ? " • " + esc(j.salary) : "") + "</div>" +
+    '<div class="muted">' + compName + (j.location ? " • " + esc(j.location) : "") + " • " + esc(jobTypeLabel(j.job_type)) + (j.salary ? " • " + esc(j.salary) : "") + "</div>" +
     '<div class="muted small">' + esc(t("postedBy")) + " " + esc(a.name || "?") + " • " + fmtTime(j.created_at) + "</div></div></div>";
 }
 async function renderJobs() {
@@ -2287,6 +2424,7 @@ async function renderJobs() {
     '<div id="job-form" class="hidden" style="margin-top:14px">' +
     '<label>' + esc(t("jobTitle")) + '</label><input id="nj-title" maxlength="120">' +
     '<label>' + esc(t("company")) + '</label><input id="nj-company" maxlength="120">' +
+    '<label>' + esc(t("postJobAsCompany")) + '</label><select id="nj-company-id"><option value="">' + esc(t("personalAccount")) + "</option></select>" +
     '<label>' + esc(t("jobLocation")) + '</label><input id="nj-location" maxlength="120">' +
     '<label>' + esc(t("jobType")) + '</label><select id="nj-type"><option value="full-time">' + esc(t("jobTypeFullTime")) + '</option><option value="part-time">' + esc(t("jobTypePartTime")) + '</option><option value="remote">' + esc(t("jobTypeRemote")) + '</option><option value="freelance">' + esc(t("jobTypeFreelance")) + "</option></select>" +
     '<label>' + esc(t("salary")) + '</label><input id="nj-salary" maxlength="100">' +
@@ -2296,8 +2434,22 @@ async function renderJobs() {
     '<button class="btn-accent" id="nj-submit" style="margin-top:10px">' + esc(t("postJob")) + "</button></div>" +
     '<div id="jobs-list" style="margin-top:16px"><div class="muted">' + esc(t("loading")) + "</div></div></div>");
   $("#jobs-new").onclick = function () { $("#job-form").classList.toggle("hidden"); };
+  // Company picker: if the poster owns companies, they can post the job
+  // as one of them (the server fills the company name from the company).
+  api("/api/companies?mine=1").then(function (d) {
+    var sel = $("#nj-company-id"); if (!sel) return;
+    (d.companies || []).forEach(function (c) {
+      var o = document.createElement("option"); o.value = c.id; o.textContent = c.name + " (@" + c.handle + ")"; sel.appendChild(o);
+    });
+  }).catch(function () {});
+  $("#nj-company-id").onchange = function () {
+    var sel = $("#nj-company-id"), inp = $("#nj-company");
+    var picked = sel.options[sel.selectedIndex];
+    if (sel.value) { inp.value = picked.textContent.replace(/ \(@[^)]+\)$/, ""); inp.disabled = true; }
+    else { inp.value = ""; inp.disabled = false; }
+  };
   $("#nj-submit").onclick = function () {
-    var body = { title: $("#nj-title").value.trim(), company: $("#nj-company").value.trim(), location: $("#nj-location").value.trim(), job_type: $("#nj-type").value, salary: $("#nj-salary").value.trim() || null, description: $("#nj-desc").value.trim(), apply_url: $("#nj-apply").value.trim() || null };
+    var body = { title: $("#nj-title").value.trim(), company: $("#nj-company").value.trim(), location: $("#nj-location").value.trim(), job_type: $("#nj-type").value, salary: $("#nj-salary").value.trim() || null, description: $("#nj-desc").value.trim(), apply_url: $("#nj-apply").value.trim() || null, company_id: $("#nj-company-id").value ? Number($("#nj-company-id").value) : null };
     api("/api/jobs", { method: "POST", body: body }).then(function (d) { toast(t("jobPosted")); go("job", d.job.id); }).catch(function (e) { $("#nj-err").textContent = e.message; });
   };
   var el = $("#jobs-list");
@@ -2306,6 +2458,7 @@ async function renderJobs() {
     var jobs = d.jobs || [];
     el.innerHTML = jobs.length ? jobs.map(jobCardHtml).join("") : '<p class="muted">' + esc(t("noJobs")) + "</p>";
     $$("[data-job]", el).forEach(function (row) { row.onclick = function () { go("job", row.getAttribute("data-job")); }; });
+    $$("[data-comp-link]", el).forEach(function (a) { a.onclick = function (ev) { ev.stopPropagation(); }; });
   } catch (e) { el.innerHTML = '<div class="err-msg">' + esc(e.message) + "</div>"; }
 }
 async function renderJob(id) {
@@ -2315,8 +2468,11 @@ async function renderJob(id) {
     var d = await api("/api/jobs/" + encodeURIComponent(id));
     var j = d.job, a = j.author || {};
     var isOwner = state.user && state.user.id === j.user_id;
+    var compName = (j.company && typeof j.company === "object")
+      ? '<a href="#/company/' + escAttr(j.company.handle) + '" style="color:var(--muted)">' + esc(j.company.name) + "</a> " + goldBadge(j.company)
+      : esc(j.company);
     wrap.innerHTML = '<div class="page"><h2 style="margin:0 0 4px">' + esc(j.title) + "</h2>" +
-      '<div class="muted">' + esc(j.company) + (j.location ? " • " + esc(j.location) : "") + " • " + esc(jobTypeLabel(j.job_type)) + (j.salary ? " • " + esc(j.salary) : "") + "</div>" +
+      '<div class="muted">' + compName + (j.location ? " • " + esc(j.location) : "") + " • " + esc(jobTypeLabel(j.job_type)) + (j.salary ? " • " + esc(j.salary) : "") + "</div>" +
       '<div class="muted small" style="margin-top:6px">' + esc(t("postedBy")) + ' <a href="#/profile/' + escAttr(a.handle || "") + '">' + esc(a.name || "?") + "</a> • " + fmtDate(j.created_at) + " • " + (j.is_open ? esc(t("open")) : esc(t("closed"))) + "</div>" +
       '<div class="article-body">' + linkify(j.description) + "</div>" +
       '<div style="display:flex;gap:8px;margin-top:16px">' +
@@ -2442,6 +2598,9 @@ function render() {
   else if (state.view === "explore") renderExplore();
   else if (state.view === "communities") renderCommunities();
   else if (state.view === "community") renderCommunity(state.viewParam);
+  else if (state.view === "companies") renderCompanies();
+  else if (state.view === "company") renderCompany(state.viewParam);
+  else if (state.view === "companyForm") renderCompanyForm(state.viewParam);
   else if (state.view === "jobs") renderJobs();
   else if (state.view === "job") renderJob(state.viewParam);
   else if (state.view === "articles") renderArticles();

@@ -444,6 +444,10 @@ async function main() {
     check('client: 2FA code screen + settings security section', appJs.text.includes('function renderTwoFactor') && appJs.text.includes('twoFaChallenge') && appJs.text.includes('/api/auth/2fa/setup') && appJs.text.includes('/api/auth/2fa/enable') && appJs.text.includes('/api/auth/2fa/disable') && appJs.text.includes('/api/auth/2fa/verify') && appJs.text.includes('needs2fa') && appJs.text.includes('tfaBoxHtml'));
     check('client: profile shows portfolio sections + settings portfolio editor', appJs.text.includes('pf-section') && appJs.text.includes('/portfolio') && appJs.text.includes('skill-chip') && appJs.text.includes('pf-editor') && appJs.text.includes('/api/profile/skills') && appJs.text.includes('/api/profile/experience') && appJs.text.includes('/api/profile/projects'));
     check('portfolio + 2FA styles exist', css.text.includes('.skill-chip') && css.text.includes('.pf-section') && css.text.includes('.tfa-codes') && css.text.includes('.exp-item') && css.text.includes('.proj-card'));
+    check('client: companies browse + page + gold badge + company form', appJs.text.includes('renderCompanies') && appJs.text.includes('renderCompany(') && appJs.text.includes('renderCompanyForm') && appJs.text.includes('function goldBadge') && appJs.text.includes('/api/companies/') && appJs.text.includes('data-comp-follow') && appJs.text.includes('#/company/'));
+    check('client: job form has a company picker (post as a company)', appJs.text.includes('nj-company-id') && appJs.text.includes('/api/companies?mine=1') && appJs.text.includes('postJobAsCompany') && appJs.text.includes('company_id'));
+    check('client: job cards show the linked company with a gold badge', appJs.text.includes('j.company') && appJs.text.includes('goldBadge(j.company)') && appJs.text.includes('data-comp-link'));
+    check('client: gold badge + company logo styles exist', css.text.includes('.g-badge') && css.text.includes('color:#d4a017') && css.text.includes('.company-logo') && css.text.includes('.company-logo-fallback'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
     check('vercel function runs in Frankfurt (fra1, next to Supabase) with rewrites intact', Array.isArray(vercelCfg?.functions?.['api/index.js']?.regions) && vercelCfg.functions['api/index.js'].regions.includes('fra1') && Array.isArray(vercelCfg?.rewrites) && vercelCfg.rewrites.some((r) => r.source === '/api/:path*'));
     const assetsJs = await api('GET', '/assets.js', null);
@@ -452,6 +456,7 @@ async function main() {
     check('main site i18n has no admin strings', i18nJs.status === 200 && !i18nJs.text.includes('adminTitle') && !i18nJs.text.includes('لوحة تحكم'));
     check('i18n carries the new feature strings (ar + en)', i18nJs.text.includes('notifications: "الإشعارات"') && i18nJs.text.includes('notifications: "Notifications"') && i18nJs.text.includes('myAnalytics: "إحصائياتي"') && i18nJs.text.includes('createCommunity: "Create community"') && i18nJs.text.includes('quote: "اقتباس"') && i18nJs.text.includes('quote: "Quote"') && i18nJs.text.includes('notifQuote: "اقتبس منشورك"') && i18nJs.text.includes('notifQuote: "quoted your post"'));
     check('i18n carries 2FA + portfolio strings (ar + en)', i18nJs.text.includes('twoFactorSetup: "تفعيل التحقق بخطوتين"') && i18nJs.text.includes('twoFactorSetup: "Turn on two-factor authentication"') && i18nJs.text.includes('portfolio: "البورتفوليو"') && i18nJs.text.includes('portfolio: "Portfolio"') && i18nJs.text.includes('twoFactorWrongCode: "الرمز غير صحيح، حاول مرة أخرى"') && i18nJs.text.includes('twoFactorWrongCode: "Wrong code, try again"'));
+    check('i18n carries company strings (ar + en)', i18nJs.text.includes('companies: "الشركات"') && i18nJs.text.includes('companies: "Companies"') && i18nJs.text.includes('createCompany: "إنشاء شركة"') && i18nJs.text.includes('createCompany: "Create company"') && i18nJs.text.includes('companyVerified: "شركة موثّقة"') && i18nJs.text.includes('companyVerified: "Verified company"') && i18nJs.text.includes('requestVerification: "طلب التوثيق"') && i18nJs.text.includes('requestVerification: "Request verification"'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -716,6 +721,79 @@ async function main() {
     const jobMissing = await api('GET', '/api/jobs/999999', laylaToken);
     check('missing job (404)', jobMissing.status === 404);
 
+    // --- companies (organization pages, gold badge) ---
+    const seedCo = await api('GET', '/api/companies/coders', adminToken);
+    check('seed company: Coders itself exists, verified (gold), owned by @coders', seedCo.status === 200 && seedCo.json?.company?.handle === 'coders' && seedCo.json?.company?.verified === true && seedCo.json?.company?.owner_id === 1 && seedCo.json?.company?.website === 'https://codersapp.site' && seedCo.json?.company?.name === 'كودرز', JSON.stringify(seedCo.json?.company));
+    const compListAll = await api('GET', '/api/companies', adminToken);
+    check('companies browse lists the seeded Coders company first', (compListAll.json?.companies || [])[0]?.handle === 'coders', JSON.stringify((compListAll.json?.companies || []).map((c) => c.handle)));
+    const compBad = await api('POST', '/api/companies', laylaToken, { name: 'x', handle: 'bad handle!', bio: '' });
+    check('company with an invalid handle is rejected (400)', compBad.status === 400);
+    const compBadSize = await api('POST', '/api/companies', laylaToken, { name: 'Bad', handle: 'badsize', size: 'huge' });
+    check('company with a bad size is rejected (400)', compBadSize.status === 400);
+    const comp1 = await api('POST', '/api/companies', laylaToken, { name: 'Acme Corp', handle: 'acme', bio: 'We build things', website: 'https://acme.example', location: 'Cairo', industry: 'Software', size: '11-50' });
+    check('company created (unverified, no gold)', comp1.status === 201 && comp1.json?.company?.handle === 'acme' && comp1.json?.company?.verified === false, JSON.stringify(comp1.json));
+    const compId = comp1.json.company.id;
+    const compDup = await api('POST', '/api/companies', adminToken, { name: 'Acme 2', handle: 'acme' });
+    check('duplicate company handle rejected (400)', compDup.status === 400);
+    const compGet = await api('GET', '/api/companies/acme', laylaToken);
+    check('company page loads with follower count + isOwner for the owner', compGet.status === 200 && compGet.json?.company?.followers_count === 0 && compGet.json?.company?.isOwner === true, JSON.stringify(compGet.json?.company));
+    const compFollow = await api('POST', '/api/companies/acme/follow', adminToken);
+    check('follow a company', compFollow.status === 200 && compFollow.json?.following === true && compFollow.json?.followersCount === 1, JSON.stringify(compFollow.json));
+    const compFollow2 = await api('POST', '/api/companies/acme/follow', adminToken);
+    check('follow toggles off', compFollow2.status === 200 && compFollow2.json?.following === false && compFollow2.json?.followersCount === 0);
+    const compPatchOther = await api('PATCH', '/api/companies/acme', adminToken, { bio: 'hacked' });
+    check('only the owner can edit a company (403)', compPatchOther.status === 403);
+    const compPatch = await api('PATCH', '/api/companies/acme', laylaToken, { bio: 'We build great things', size: '51-200' });
+    check('owner edits the company', compPatch.status === 200 && compPatch.json?.company?.bio === 'We build great things' && compPatch.json?.company?.size === '51-200', JSON.stringify(compPatch.json));
+    const compJobOther = await api('POST', '/api/jobs', adminToken, { title: 'Dev', company_id: compId, job_type: 'remote', description: 'x' });
+    check('cannot post a job for a company you do not own (400)', compJobOther.status === 400);
+    const compJob = await api('POST', '/api/jobs', laylaToken, { title: 'Backend Dev', company_id: compId, job_type: 'full-time', description: 'Join us' });
+    check('job posted as a company (name filled from the company)', compJob.status === 201 && compJob.json?.job?.company_id === compId && compJob.json?.job?.company?.name === 'Acme Corp' && compJob.json?.job?.company?.handle === 'acme', JSON.stringify(compJob.json));
+    const compJobs = await api('GET', '/api/companies/acme/jobs', adminToken);
+    check('company jobs list carries the job with its company', compJobs.status === 200 && (compJobs.json?.jobs || []).some((j) => j.id === compJob.json.job.id && j.company?.handle === 'acme'));
+    const jobListCo = await api('GET', '/api/jobs', adminToken);
+    check('jobs list enriches the linked company', (jobListCo.json?.jobs || []).some((j) => j.id === compJob.json.job.id && j.company?.handle === 'acme'));
+    const reqVerOther = await api('POST', '/api/companies/acme/request-verification', adminToken);
+    check('only the owner can request verification (403)', reqVerOther.status === 403);
+    const reqVer = await api('POST', '/api/companies/acme/request-verification', laylaToken);
+    check('owner requests verification', reqVer.status === 200 && reqVer.json?.company?.verification_requested === true);
+    const admListNo = await api('GET', '/api/admin/companies?status=pending', laylaToken);
+    check('non-admin cannot list admin companies (403)', admListNo.status === 403);
+    const admList = await api('GET', '/api/admin/companies?status=pending', adminToken);
+    check('admin lists pending company verifications', admList.status === 200 && (admList.json?.companies || []).some((c) => c.handle === 'acme' && c.verification_requested === true), JSON.stringify(admList.json));
+    const admVerifyNo = await api('POST', `/api/admin/companies/${compId}/verify`, laylaToken);
+    check('non-admin cannot verify a company (403)', admVerifyNo.status === 403);
+    const admVerify = await api('POST', `/api/admin/companies/${compId}/verify`, adminToken);
+    check('admin verifies a company (gold)', admVerify.status === 200 && admVerify.json?.company?.verified === true, JSON.stringify(admVerify.json));
+    const compGet2 = await api('GET', '/api/companies/acme', adminToken);
+    check('verified company shows verified on the page', compGet2.status === 200 && compGet2.json?.company?.verified === true);
+    const comp2 = await api('POST', '/api/companies', laylaToken, { name: 'Beta Ltd', handle: 'beta' });
+    const comp2Id = comp2.json.company.id;
+    await api('POST', '/api/companies/beta/request-verification', laylaToken);
+    const admReject = await api('POST', `/api/admin/companies/${comp2Id}/reject-verification`, adminToken);
+    check('admin rejects a verification request', admReject.status === 200 && admReject.json?.company?.verified === false);
+    const comp2Get = await api('GET', '/api/companies/beta', laylaToken);
+    check('rejected company is not verified and no longer pending (owner view)', comp2Get.status === 200 && comp2Get.json?.company?.verified === false && comp2Get.json?.company?.verification_requested === false, JSON.stringify(comp2Get.json?.company));
+    const logoMissing = await api('GET', '/api/company-logo/999999', null);
+    check('logo of a missing company (404)', logoMissing.status === 404);
+    const logoNoLogo = await api('GET', `/api/company-logo/${compId}`, null);
+    check('logo of a company without a logo (404)', logoNoLogo.status === 404);
+    const tinyCompanyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const compLogo = await api('PATCH', '/api/companies/acme', laylaToken, { logo: tinyCompanyPng });
+    check('owner sets a company logo (returned as a URL)', compLogo.status === 200 && typeof compLogo.json?.company?.logo === 'string' && compLogo.json.company.logo.startsWith('/api/company-logo/'), JSON.stringify(compLogo.json?.company?.logo));
+    const logoRaw = await apiRaw('GET', `/api/company-logo/${compId}`, null);
+    check('logo endpoint serves the image (200, image/png)', logoRaw.status === 200 && (logoRaw.headers.get('content-type') || '').startsWith('image/png'));
+    const compSearch = await api('GET', '/api/companies?q=acme', adminToken);
+    check('companies search finds by name/handle', (compSearch.json?.companies || []).some((c) => c.handle === 'acme'));
+    const compMine = await api('GET', '/api/companies?mine=1', laylaToken);
+    check('companies ?mine=1 lists only my companies', (compMine.json?.companies || []).length >= 1 && (compMine.json?.companies || []).every((c) => c.owner_id === s2.json.user.id), JSON.stringify(compMine.json?.companies));
+    const compDelOther = await api('DELETE', '/api/companies/acme', adminToken);
+    check('only the owner can delete a company (403)', compDelOther.status === 403);
+    const compDel = await api('DELETE', '/api/companies/beta', laylaToken);
+    check('owner deletes a company', compDel.status === 200);
+    const compGone = await api('GET', '/api/companies/beta', adminToken);
+    check('deleted company is gone (404)', compGone.status === 404);
+
     // --- features batch: articles ---
     const art1 = await api('POST', '/api/articles', laylaToken, { title: 'My first article', body: 'Hello world, this is a long article body.' });
     check('article created', art1.status === 201 && art1.json?.article?.title === 'My first article', JSON.stringify(art1.json));
@@ -841,7 +919,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=5)', home.text.includes('/style.css?v=5') && home.text.includes('/app.js?v=5'));
+    check('index.html references the new asset versions (?v=6)', home.text.includes('/style.css?v=6') && home.text.includes('/app.js?v=6'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {

@@ -189,6 +189,12 @@ img{max-width:100%}
 /* Verified badge: X-style blue check next to the name. */
 .v-badge{width:18px;height:18px;vertical-align:-3px;color:#1d9bf0;flex:none;margin-inline-start:2px}
 .profile-head .v-badge{width:22px;height:22px;vertical-align:-4px}
+/* Gold badge for verified companies (X organizations style). */
+.g-badge{width:18px;height:18px;vertical-align:-3px;color:#d4a017;flex:none;margin-inline-start:2px}
+.company-logo{width:40px;height:40px;border-radius:10px;object-fit:cover;background:var(--surface3);flex:none}
+.company-logo.avatar-lg{width:72px;height:72px;border-radius:14px}
+.company-logo-fallback{width:40px;height:40px;border-radius:10px;background:var(--accent);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:20px;flex:none}
+.company-logo-fallback.avatar-lg{width:72px;height:72px;border-radius:14px;font-size:32px}
 .comment-form{display:flex;gap:10px;margin-top:10px}
 .comment-form input{flex:1;border-radius:999px}
 .reply-note{color:var(--muted);font-size:13px;padding:10px;background:var(--surface2);border-radius:10px;margin-top:10px}

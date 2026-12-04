@@ -52,6 +52,38 @@ The TOTP secret is stripped from every user object the API returns.
 { title, description?, url? }` (url must be http(s)),
 `DELETE /api/profile/projects/:id`.
 
+**Companies (organization pages, gold badge):** `POST /api/companies
+{ name, handle, bio?, website?, location?, industry?, size?, logo? }`
+(name 1–100, handle 3–24 lowercase letters/digits/_, bio ≤500, website
+http(s), location/industry ≤100, size one of 1-10/11-50/51-200/201-1000/
+1000+, logo a valid image data URI) — handle unique, one user may own
+several companies. `GET /api/companies?q=&mine=1` lists oldest first (so
+the seeded Coders company is first) with `followers_count` +
+`isFollowing`; `GET /api/companies/:handle` returns
+the company with `followers_count`, `isFollowing`, `isOwner` (and
+`verification_requested` only for the owner). `PATCH
+/api/companies/:handle` and `DELETE /api/companies/:handle` are owner-only
+(the handle never changes; deleting a company unlinks its jobs).
+`POST /api/companies/:handle/follow` toggles the follow and returns
+`{ following, followersCount }`. `GET /api/companies/:handle/jobs` lists
+that company's jobs. `POST /api/companies/:handle/request-verification`
+(owner-only) flags a pending request. Admin: `GET
+/api/admin/companies?status=pending` (admin only), `POST
+/api/admin/companies/:id/verify` (verified=true, gold badge) and `POST
+/api/admin/companies/:id/reject-verification` (clears the pending flag,
+verified untouched) — both audited. Logos are served at
+`GET /api/company-logo/:companyId` (same pattern as avatars, immutable
+1-year cache, 404 when missing) and company objects carry the logo as
+that URL. Jobs can be attached: `POST /api/jobs` accepts an optional
+`company_id` (must be a company the poster owns, else 400; the job's
+`company` text is filled from the company), and job responses carry a
+`company` object `{ handle, name, logo, verified }` when attached
+(otherwise the plain text name). The platform's own company page —
+handle `coders`, name `كودرز`, website https://codersapp.site,
+verified=true — is seeded by `lib/seed.js` (owner = the @coders seed
+account, id 1) and must be inserted on the live DB with the same
+owner_id/handle.
+
 **Password on sign-in:** the sign-in form sends `password` when typed.
 An account that set a password during onboarding (email signups) is
 rejected with `401` without it; a Google account (no password) signs in
