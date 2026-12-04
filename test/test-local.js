@@ -245,6 +245,30 @@ async function main() {
     const seoMapStatic = await api('GET', '/sitemap.xml');
     check('static sitemap still serves the 7 static pages', seoMapStatic.status === 200 && (seoMapStatic.text || '').includes('https://codersapp.site/about'));
 
+    // --- edit a post (PATCH) ---
+    const editPost = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'edit me' });
+    check('setup: post created for edit tests', editPost.status === 201 && editPost.json?.post?.id);
+    const editId = editPost.json.post.id;
+    const editImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const editOwn = await api('PATCH', `/api/posts/${editId}`, laylaToken, { content: 'edited text', images: [editImg] });
+    check('owner can edit own post text + add an image', editOwn.status === 200 && editOwn.json?.post?.content === 'edited text' && (editOwn.json?.post?.images || []).length === 1, JSON.stringify(editOwn.json));
+    const editImgGet = await api('GET', `/api/images/${editOwn.json.post.images[0]}`, null);
+    check('edited post image serves', editImgGet.status === 200);
+    const editAdmin = await api('PATCH', `/api/posts/${editId}`, adminToken, { content: 'admin edit' });
+    check('admin can edit someone else\'s post', editAdmin.status === 200 && editAdmin.json?.post?.content === 'admin edit');
+    const s4 = await api('POST', '/api/auth/signin', null, { name: 'Karim', email: 'karim@gmail.com', provider: 'google' });
+    await api('POST', '/api/onboarding/complete', s4.json.token, { birthDate: '1997-03-10', gender: 'male', name: 'Karim', handle: 'karim_dev' });
+    const editForbidden = await api('PATCH', `/api/posts/${editId}`, s4.json.token, { content: 'nope' });
+    check('a non-owner regular user cannot edit the post (403)', editForbidden.status === 403);
+    const editBadImg = await api('PATCH', `/api/posts/${editId}`, laylaToken, { images: ['not-an-image'] });
+    check('edit rejects an invalid image (400)', editBadImg.status === 400);
+    const editLong = await api('PATCH', `/api/posts/${editId}`, laylaToken, { content: 'x'.repeat(501) });
+    check('edit rejects text over 500 chars (400)', editLong.status === 400);
+    const edit404 = await api('PATCH', '/api/posts/999999', laylaToken, { content: 'x' });
+    check('edit 404s for a missing post', edit404.status === 404);
+    const editClear = await api('PATCH', `/api/posts/${editId}`, laylaToken, { images: [] });
+    check('owner can remove all images from a post', editClear.status === 200 && (editClear.json?.post?.images || []).length === 0);
+
     // --- posts ---
     const p1 = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'Hello Coders! #test' });
     check('text post created', p1.status === 201 && p1.json?.post?.id, JSON.stringify(p1.json));
@@ -1249,7 +1273,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=18 app, ?v=15 css)', home.text.includes('/style.css?v=15') && home.text.includes('/app.js?v=18') && home.text.includes('/i18n.js?v=6'));
+    check('index.html references the new asset versions (?v=19 app, ?v=16 css)', home.text.includes('/style.css?v=16') && home.text.includes('/app.js?v=19') && home.text.includes('/i18n.js?v=6'));
     check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---

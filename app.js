@@ -935,6 +935,41 @@ app.delete('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => 
   res.json({ ok: true });
 });
 
+// ---- edit a post (owner or admin/moderator, same rule as delete) ----
+// Partial update: only the fields present in the body change. Images
+// replace the whole set (max 4, same validation as creation), so an
+// author can add pictures to a post that is already live or scheduled
+// without deleting and re-creating it.
+app.patch('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const post = await db.getPostById(req.params.id);
+    if (!post) return bad(res, 404, 'post not found');
+    if (post.user_id !== req.user.id && userRole(req.user) === 'user') return bad(res, 403, 'not allowed');
+    const { content, code, codeLang, images } = req.body || {};
+    const patch = {};
+    if (content !== undefined) {
+      if (String(content).length > 500) return bad(res, 400, 'post text is limited to 500 characters');
+      patch.content = String(content);
+    }
+    if (post.type === 'code' && code !== undefined) {
+      if (!code || String(code).length > 4000) return bad(res, 400, 'code is required (max 4000 characters)');
+      patch.code = String(code);
+      if (codeLang !== undefined) {
+        if (codeLang && String(codeLang).length > 30) return bad(res, 400, 'language name is too long');
+        patch.code_lang = codeLang ? String(codeLang) : null;
+      }
+    }
+    if (images !== undefined) {
+      if (!Array.isArray(images) || images.length > 4) return bad(res, 400, 'at most 4 images per post');
+      if (images.some((im) => !validImageDataUri(im))) return bad(res, 400, 'images must be valid images under 2MB each');
+    }
+    if (Object.keys(patch).length) await db.updatePost(post.id, patch);
+    if (images !== undefined) await db.replacePostImages(post.id, images);
+    if (post.user_id !== req.user.id) audit(req, 'post_edit', 'post', post.id, { author_id: post.user_id });
+    res.json({ post: (await enrichPosts([await db.getPostById(post.id)], req.user))[0] });
+  } catch (e) { console.error(e); bad(res, 500, 'could not edit post'); }
+});
+
 app.get('/api/scheduled', requireAuth, requireOnboarded, async (req, res) => {
   const posts = await db.listScheduledPosts(req.user.id);
   res.json({ posts: await enrichPosts(posts, req.user) });
