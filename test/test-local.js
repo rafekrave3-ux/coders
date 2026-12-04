@@ -389,7 +389,7 @@ async function main() {
     const report = await api('POST', `/api/posts/${postId}/report`, laylaToken, { reason: 'test report' });
     check('report created', report.status === 201);
     const reports = await api('GET', '/api/admin/reports', adminToken);
-    check('admin sees open reports', reports.json?.reports?.length >= 1);
+    check('admin sees open reports with the reported account (post author)', reports.json?.reports?.length >= 1 && reports.json?.reports?.some((r) => r.id === report.json.report.id && r.postAuthor?.handle === 'admin' && r.reporter?.handle === 'layla_dev'));
     const resolve = await api('POST', `/api/admin/reports/${report.json.report.id}/resolve`, adminToken, { action: 'dismiss' });
     check('admin resolves report', resolve.status === 200 && resolve.json?.report?.status === 'dismissed');
     // reactions counted in overview stats
@@ -1190,7 +1190,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=15 app, ?v=13 css)', home.text.includes('/style.css?v=13') && home.text.includes('/app.js?v=15') && home.text.includes('/i18n.js?v=5'));
+    check('index.html references the new asset versions (?v=16 app, ?v=13 css)', home.text.includes('/style.css?v=13') && home.text.includes('/app.js?v=16') && home.text.includes('/i18n.js?v=5'));
     check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---

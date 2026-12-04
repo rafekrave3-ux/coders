@@ -1661,13 +1661,19 @@ app.get('/api/admin/posts', requireAuth, requireOnboarded, requireModerator, asy
 
 app.get('/api/admin/reports', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
   const reports = await db.listReports({ status: req.query.status || null });
-  const userIds = [...new Set(reports.flatMap((r) => [r.reporter_id, r.reported_user_id]).filter(Boolean))];
   const postIds = [...new Set(reports.map((r) => r.post_id).filter(Boolean))];
-  const users = await db.getUsersByIds(userIds);
-  const userMap = new Map(users.map((u) => [u.id, publicUser(u)]));
   const posts = postIds.length ? await Promise.all(postIds.map((id) => db.getPostById(id))) : [];
   const postMap = new Map(posts.filter(Boolean).map((p) => [p.id, p]));
-  res.json({ reports: reports.map((r) => ({ ...r, reporter: userMap.get(r.reporter_id) || null, reportedUser: userMap.get(r.reported_user_id) || null, post: postMap.get(r.post_id) || null })) });
+  // The reported account: the reported user, or the author of the reported
+  // post. The card used to carry only the reporter, so an admin could not
+  // tell whose account a report was about.
+  const userIds = [...new Set(reports.flatMap((r) => [r.reporter_id, r.reported_user_id]).filter(Boolean).concat(posts.filter(Boolean).map((p) => p.user_id)))];
+  const users = await db.getUsersByIds(userIds);
+  const userMap = new Map(users.map((u) => [u.id, publicUser(u)]));
+  res.json({ reports: reports.map((r) => {
+    const post = postMap.get(r.post_id) || null;
+    return { ...r, reporter: userMap.get(r.reporter_id) || null, reportedUser: userMap.get(r.reported_user_id) || null, post, postAuthor: post ? (userMap.get(post.user_id) || null) : null };
+  }) });
 });
 
 app.post('/api/admin/reports/:id/resolve', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
