@@ -953,6 +953,22 @@ async function main() {
     const suExists = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', mode: 'signup' });
     check('signup mode: registered email is 409 (log in instead)', suExists.status === 409, JSON.stringify(suExists.json));
 
+    // --- official @coders account sign-in ---
+    // team@coders.local is the only non-Gmail email allowed to sign in,
+    // but only after the owner sets a password from the admin panel.
+    const offNoPw = await api('POST', '/api/auth/signin', null, { email: 'team@coders.local', password: 'whatever12', mode: 'login' });
+    check('official account: no password yet is 400 (set one from admin first)', offNoPw.status === 400, JSON.stringify(offNoPw.json));
+    const offProfile = await api('GET', '/api/profile/coders', adminToken);
+    const offId = offProfile.json?.profile?.id;
+    check('setup: @coders profile resolves', !!offId, JSON.stringify(offProfile.json));
+    const offReset = await api('POST', `/api/admin/users/${offId}/reset-password`, adminToken, { password: 'coders-official-1' });
+    check('setup: admin resets the official account password', offReset.status === 200, JSON.stringify(offReset.json));
+    const offLogin = await api('POST', '/api/auth/signin', null, { email: 'team@coders.local', password: 'coders-official-1', mode: 'login' });
+    check('official account: signs in with team@coders.local + password', offLogin.status === 200 && offLogin.json?.user?.handle === 'coders' && !!offLogin.json?.token, JSON.stringify(offLogin.json));
+    const offWrong = await api('POST', '/api/auth/signin', null, { email: 'team@coders.local', password: 'wrong-pass-1', mode: 'login' });
+    check('official account: wrong password is 401', offWrong.status === 401);
+    check('client: login form allows the official team@coders.local email', appJs.text.includes('email !== "team@coders.local"'));
+
     // --- AI code explainer ("اشرح الكود") ---
     const exPost = await api('POST', '/api/posts', adminToken, { type: 'code', content: 'explain me', code: 'console.log("hello")', codeLang: 'js' });
     check('setup: code post for explaining', exPost.status === 201 && !!exPost.json?.post?.id, JSON.stringify(exPost.json));
@@ -1006,7 +1022,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=11 app, ?v=10 css)', home.text.includes('/style.css?v=10') && home.text.includes('/app.js?v=11'));
+    check('index.html references the new asset versions (?v=12 app, ?v=10 css)', home.text.includes('/style.css?v=10') && home.text.includes('/app.js?v=12'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {

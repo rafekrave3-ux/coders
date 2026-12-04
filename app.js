@@ -48,6 +48,10 @@ const COMPANY_SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
 const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
 const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
+// The platform's own official account signs in with its @coders.local
+// email (seed accounts have no Gmail). It still needs a password set
+// from the admin panel — see the guard in /api/auth/signin.
+const OFFICIAL_EMAIL = 'team@coders.local';
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // after client-side compression
 
 const app = express();
@@ -352,10 +356,14 @@ async function createNewUser({ name, email, authProvider }) {
 app.post('/api/auth/signin', async (req, res) => {
   try {
     const { name, email, provider = 'email', password, mode } = req.body || {};
-    if (!email || !GMAIL_RE.test(String(email))) return bad(res, 400, 'a Gmail address is required');
+    if (!email || (!GMAIL_RE.test(String(email)) && String(email).toLowerCase() !== OFFICIAL_EMAIL)) return bad(res, 400, 'a Gmail address is required');
     const cleanEmail = String(email).toLowerCase();
     const cleanProvider = provider === 'google' ? 'google' : 'email';
     let user = await db.getUserByEmail(cleanEmail);
+    // The official @coders account has no password by default (seed):
+    // it must never sign in password-less — the owner sets one from the
+    // admin panel first (Users -> @coders -> reset password).
+    if (user && cleanEmail === OFFICIAL_EMAIL && !user.password_hash) return bad(res, 400, 'the official @coders account needs a password — set one from the admin panel first');
     // The login and signup pages are separate screens now:
     // - mode "login": the account must already exist — a mistyped email
     //   must NOT silently register a new account.

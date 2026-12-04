@@ -540,7 +540,7 @@ function renderLogin() {
     ev.preventDefault();
     var email = $("#lg-email").value.trim().toLowerCase();
     var errEl = $("#lg-err");
-    if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
+    if (!/^[^\s@]+@gmail\.com$/.test(email) && email !== "team@coders.local") { errEl.textContent = t("emailGmail"); return; }
     var pw = $("#lg-pass").value;
     if (!pw) { errEl.textContent = t("passwordRequired"); return; }
     errEl.textContent = "";
