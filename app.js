@@ -1393,6 +1393,13 @@ app.post('/api/jobs/:id/close', requireAuth, requireOnboarded, async (req, res) 
   const closed = await db.closeJob(job.id);
   res.json({ job: { ...closed, author: publicUser(req.user) } });
 });
+app.delete('/api/jobs/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const job = await db.getJobById(req.params.id);
+  if (!job) return bad(res, 404, 'job not found');
+  if (job.user_id !== req.user.id) return bad(res, 403, 'you can only delete your own job');
+  await db.deleteJob(job.id, req.user.id);
+  res.json({ ok: true });
+});
 
 // ---- articles (long-form) ----
 app.get('/api/articles', optionalAuth, requireOnboardedOrGuest, async (req, res) => {

@@ -429,7 +429,7 @@ async function main() {
     check('client: DMs list + chat view polling every 10s', appJs.text.includes('renderMessages') && appJs.text.includes('renderChat') && appJs.text.includes('/api/conversations/') && appJs.text.includes('loadChatMessages') && appJs.text.includes('setInterval(function () { loadChatMessages(convId, true); }, 10000)'));
     check('client: explore view with trends + popular posts', appJs.text.includes('renderExplore') && appJs.text.includes('/api/explore') && appJs.text.includes('popularPosts'));
     check('client: communities list + page + join/leave', appJs.text.includes('renderCommunities') && appJs.text.includes('renderCommunity') && appJs.text.includes('/api/communities/') && appJs.text.includes('data-comm-join'));
-    check('client: jobs list + detail + post-a-job form', appJs.text.includes('renderJobs') && appJs.text.includes('renderJob') && appJs.text.includes('/api/jobs') && appJs.text.includes('jobCardHtml'));
+    check('client: jobs list + detail + post-a-job form', appJs.text.includes('renderJobs') && appJs.text.includes('renderJob') && appJs.text.includes('/api/jobs') && appJs.text.includes('jobCardHtml') && appJs.text.includes('id="job-del"') && appJs.text.includes('"/api/jobs/" + j.id, { method: "DELETE" }'));
     check('client: articles list + read + write views', appJs.text.includes('renderArticles') && appJs.text.includes('renderArticle') && appJs.text.includes('renderWriteArticle') && appJs.text.includes('/api/articles'));
     check('client: my analytics view + daily chart', appJs.text.includes('renderMyAnalytics') && appJs.text.includes('/api/analytics/me') && appJs.text.includes('profileViews30d'));
     check('client: profile has a message button + my-analytics link', appJs.text.includes('id="pf-msg"') && appJs.text.includes('id="pf-analytics"') && appJs.text.includes('/api/conversations", { method: "POST"'));
@@ -718,6 +718,12 @@ async function main() {
     check('only the poster can close a job (403)', jobCloseOther.status === 403);
     const jobClose = await api('POST', `/api/jobs/${jobId}/close`, adminToken, {});
     check('poster closes the job', jobClose.status === 200 && jobClose.json?.job?.is_open === false);
+    const jobDelOther = await api('DELETE', `/api/jobs/${jobId}`, laylaToken);
+    check('only the poster can delete a job (403)', jobDelOther.status === 403);
+    const jobDel = await api('DELETE', `/api/jobs/${jobId}`, adminToken);
+    check('poster deletes the job', jobDel.status === 200 && jobDel.json?.ok === true);
+    const jobGone = await api('GET', `/api/jobs/${jobId}`, laylaToken);
+    check('deleted job is gone (404)', jobGone.status === 404);
     const jobMissing = await api('GET', '/api/jobs/999999', laylaToken);
     check('missing job (404)', jobMissing.status === 404);
 
@@ -919,7 +925,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=6)', home.text.includes('/style.css?v=6') && home.text.includes('/app.js?v=6'));
+    check('index.html references the new asset versions (?v=7)', home.text.includes('/style.css?v=7') && home.text.includes('/app.js?v=7'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {

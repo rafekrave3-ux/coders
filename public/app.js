@@ -2479,11 +2479,14 @@ async function renderJob(id) {
       (j.is_open && j.apply_url ? '<a class="btn-accent" href="' + escAttr(j.apply_url) + '" target="_blank" rel="noopener" style="text-decoration:none">' + esc(t("applyNow")) + "</a>" : "") +
       (j.is_open && !j.apply_url && !isOwner ? '<button class="btn-accent" id="job-msg">' + esc(t("message")) + "</button>" : "") +
       (isOwner && j.is_open ? '<button class="btn btn-danger" id="job-close">' + esc(t("closeJob")) + "</button>" : "") +
+      (isOwner ? '<button class="btn btn-danger" id="job-del">' + esc(t("deleteJob")) + "</button>" : "") +
       "</div></div>";
     var mg = $("#job-msg");
     if (mg) mg.onclick = function () { api("/api/conversations", { method: "POST", body: { userId: j.user_id } }).then(function (dd) { go("chat", dd.conversation.id); }).catch(function (e) { toast(e.message); }); };
     var cl = $("#job-close");
     if (cl) cl.onclick = function () { if (!confirm(t("closeJobConfirm"))) return; api("/api/jobs/" + j.id + "/close", { method: "POST" }).then(function () { render(); }).catch(function (e) { toast(e.message); }); };
+    var jd = $("#job-del");
+    if (jd) jd.onclick = function () { if (!confirm(t("deleteJobConfirm"))) return; api("/api/jobs/" + j.id, { method: "DELETE" }).then(function () { go("jobs"); }).catch(function (e) { toast(e.message); }); };
   } catch (e) {
     wrap.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="history.back()">' + esc(t("back")) + "</button></div>";
   }
