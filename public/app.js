@@ -15,7 +15,7 @@ var state = {
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
   wiz: null, compose: null, composeOpen: false, composeFocus: false, profileData: null,
-  feedTimer: null, dmTimer: null, myCommunities: null, _badgeAt: 0
+  feedTimer: null, dmTimer: null, myCommunities: null, _badgeAt: 0, inviteCode: null
 };
 function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
 function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
@@ -382,6 +382,14 @@ async function loadServerPrefs() {
    (boot called go(view) without the param). Setting the hash fires a
    hashchange event — the _skipHash flag tells that handler the render
    already happened in this go() call. */
+/* Invite links: a shared signup URL carries ?invite=CODE in the hash
+   (#/signup?invite=CODE). go("signup") rewrites the hash to "#/signup",
+   so the code is captured into state.inviteCode BEFORE any navigation
+   (boot + hashchange) and written back by go() when present. */
+function readInviteFromHash() {
+  var m = (location.hash || "").match(/invite=([A-Za-z0-9]{8})/);
+  state.inviteCode = m ? m[1] : null;
+}
 function go(view, param) {
   state.view = view; state.viewParam = param || null; state.drawer = false; state.modal = null; window.scrollTo(0, 0);
   var h = "";
@@ -395,7 +403,7 @@ function go(view, param) {
   else if (view === "search") h = "#/search?q=" + encodeURIComponent(param || "");
   else if (view === "tools") h = "#/tools";
   else if (view === "login") h = "#/login";
-  else if (view === "signup") h = "#/signup";
+  else if (view === "signup") h = "#/signup" + (state.inviteCode ? "?invite=" + state.inviteCode : "");
   if (h !== (location.hash || "")) { state._skipHash = true; location.hash = h; }
   render();
 }
@@ -416,6 +424,7 @@ function parseHash() {
 }
 window.addEventListener("hashchange", function () {
   if (state._skipHash) { state._skipHash = false; return; }
+  readInviteFromHash();
   var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
   else if (r && !state.user && (r.view === "login" || r.view === "signup")) { state.view = r.view; render(); }
 });
@@ -445,6 +454,7 @@ async function signOut() {
 }
 async function boot() {
   applyPrefs();
+  readInviteFromHash(); // capture ?invite=CODE before go() rewrites the hash
   // Google OAuth return: the callback redirects to /#google=<token> — the
   // token rides in the fragment, so it never hits the server or its logs.
   // Pick it up, store it like a normal sign-in, strip it from the URL,
@@ -560,7 +570,9 @@ function renderLogin() {
 }
 function renderSignup() {
   var root = $("#app");
+  var inv = state.inviteCode || "";
   root.innerHTML = authShell(t("signupTitle"), t("signupSub"),
+    '<div id="su-invite" class="invite-banner' + (inv ? "" : " hidden") + '">' + (inv ? esc(t("loading")) : "") + "</div>" +
     '<form id="su-form" style="text-align:start">' +
     '<label>' + esc(t("email")) + '</label><input id="su-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
     '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
@@ -572,14 +584,21 @@ function renderSignup() {
     langToggleHtml("su-lang"));
   $("#su-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
   $("#su-login").onclick = function () { go("login"); };
-  $("#au-google").onclick = function () { location.href = "/api/auth/google"; };
+  $("#au-google").onclick = function () { location.href = "/api/auth/google" + (inv ? "?invite=" + inv : ""); };
+  if (inv) {
+    api("/api/invite/" + encodeURIComponent(inv)).then(function (d) {
+      var b = $("#su-invite"); if (!b) return;
+      if (d && d.valid && d.inviter) b.textContent = t("invitedBy").replace("@handle", "@" + d.inviter.handle);
+      else { b.classList.add("hidden"); state.inviteCode = null; }
+    }).catch(function () { var b = $("#su-invite"); if (b) b.classList.add("hidden"); });
+  }
   $("#su-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
     var email = $("#su-email").value.trim().toLowerCase();
     var errEl = $("#su-err");
     if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
     errEl.textContent = "";
-    api("/api/auth/signin", { method: "POST", body: { email: email, provider: "email", mode: "signup" } })
+    api("/api/auth/signin", { method: "POST", body: { email: email, provider: "email", mode: "signup", invite: state.inviteCode || undefined } })
       .then(handleAuthSuccess)
       .catch(function (e) {
         errEl.textContent = e.status === 409 ? t("signupExists") : (e.message || t("errorGeneric"));
@@ -898,6 +917,7 @@ function drawerHtml() {
     { v: "people", icon: "users", label: t("people") },
     { v: "bookmarks", icon: "bookmark", label: t("bookmarks") },
     { v: "scheduled", icon: "clock", label: t("scheduled") },
+    { v: "invite", icon: "users", label: t("inviteFriends") },
     { v: "settings", icon: "gear", label: t("settings") }
   ];
   var h = '<div class="drawer-back" id="drawer-back"></div><div class="drawer">' +
@@ -917,6 +937,7 @@ function bindDrawer() {
       state.drawer = false;
       var v = b.getAttribute("data-dnav");
       if (v === "profile") go("profile", b.getAttribute("data-param"));
+      else if (v === "invite") { state._scrollToInvite = true; go("settings"); }
       else go(v);
     };
   });
@@ -2063,6 +2084,7 @@ async function renderSettings() {
     '<div id="links-editor">' + linksEditorHtml(links) + "</div>" +
     '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn-ghost" id="links-add">' + esc(t("addLink")) + '</button><button class="btn-accent" id="links-save">' + esc(t("save")) + "</button></div>" +
     '<div id="links-msg" class="ok-msg" style="margin-top:8px"></div>' +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("inviteFriends")) + '</h2><div id="invite-box"><div class="muted small">' + esc(t("loading")) + "</div></div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("editProfile")) + "</h2>" +
     '<button class="btn-ghost" id="set-edit" style="width:100%">' + esc(t("editProfile")) + "</button>" +
     '<button class="btn-danger-big" id="set-logout">' + esc(t("logout")) + "</button></div>");
@@ -2083,6 +2105,36 @@ async function renderSettings() {
   var scrm = $("#set-cover-rm"); if (scrm) scrm.onclick = function () { api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
   var curLinks = links.slice();
   function repaintLinks() { $("#links-editor").innerHTML = linksEditorHtml(curLinks); bindLinkRows(); }
+  /* ---- invite links box: personal link + copy + share + who joined ---- */
+  function loadInviteBox() {
+    var box = $("#invite-box"); if (!box) return;
+    Promise.all([api("/api/invite/me"), api("/api/invite/stats")]).then(function (rs) {
+      var me = rs[0], st = rs[1];
+      var shareText = t("inviteShareText") + " " + me.link;
+      var encLink = encodeURIComponent(me.link), encText = encodeURIComponent(shareText);
+      var rows = (st.invitedUsers || []).map(function (u) {
+        return '<div class="inv-row"><b>@' + esc(u.handle) + '</b> <span class="muted">' + esc(u.name || "") + '</span> <span class="muted small">' + esc(String(u.created_at || "").slice(0, 10)) + "</span></div>";
+      }).join("");
+      box.innerHTML =
+        '<p class="small muted">' + esc(t("inviteHint")) + "</p>" +
+        '<div class="tfa-secret"><input id="inv-link" type="text" readonly dir="ltr" value="' + escAttr(me.link) + '"><button class="btn-ghost" id="inv-copy">' + esc(t("copy")) + "</button></div>" +
+        '<div class="share-row">' +
+        '<a class="btn-ghost" target="_blank" rel="noopener" href="https://wa.me/?text=' + encText + '">واتساب</a>' +
+        '<a class="btn-ghost" target="_blank" rel="noopener" href="https://t.me/share/url?url=' + encLink + "&text=" + encText + '">تيليجرام</a>' +
+        '<a class="btn-ghost" target="_blank" rel="noopener" href="https://twitter.com/intent/tweet?text=' + encText + '">إكس</a>' +
+        '<a class="btn-ghost" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=' + encLink + '">فيسبوك</a></div>' +
+        '<p style="margin-top:12px"><b>' + esc(t("inviteCount").replace("{n}", String(st.invitedCount || 0))) + "</b></p>" +
+        (rows || '<p class="muted small">' + esc(t("inviteEmpty")) + "</p>");
+      $("#inv-copy").onclick = function () {
+        var inp = $("#inv-link"); inp.select();
+        try { document.execCommand("copy"); } catch (e) {}
+        if (navigator.clipboard) navigator.clipboard.writeText(me.link).catch(function () {});
+        toast(t("copied"));
+      };
+    }).catch(function () { box.innerHTML = '<p class="muted small">' + esc(t("errorGeneric")) + "</p>"; });
+  }
+  loadInviteBox();
+  if (state._scrollToInvite) { state._scrollToInvite = false; var ib = $("#invite-box"); if (ib) ib.scrollIntoView(); }
   function bindLinkRows() {
     $$("[data-lrm]").forEach(function (b) { b.onclick = function () { curLinks.splice(Number(b.getAttribute("data-lrm")), 1); repaintLinks(); }; });
     $$("[data-lplat]").forEach(function (s) { s.addEventListener("change", function () { curLinks[Number(s.getAttribute("data-lplat"))].platform = s.value; }); });

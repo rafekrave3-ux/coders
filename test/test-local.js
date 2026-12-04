@@ -194,6 +194,28 @@ async function main() {
     });
     check('google signup completes without a password', onb2.status === 200 && onb2.json?.user?.onboarded === true, JSON.stringify(onb2.json));
 
+    // --- invite links ---
+    const inviterAdminId = s1.json?.user?.id;
+    const invMe = await api('GET', '/api/invite/me', adminToken);
+    check('invite/me returns a stable 8-char code + signup link', invMe.status === 200 && /^[A-Za-z0-9]{8}$/.test(invMe.json?.code || '') && (invMe.json?.link || '') === `https://codersapp.site/#/signup?invite=${invMe.json?.code}`, JSON.stringify(invMe.json));
+    const invMe2 = await api('GET', '/api/invite/me', adminToken);
+    check('invite/me returns the same code on repeat calls', invMe2.status === 200 && invMe2.json?.code === invMe.json?.code);
+    const invNoAuth = await api('GET', '/api/invite/me');
+    check('invite/me requires auth', invNoAuth.status === 401);
+    const invStatsNoAuth = await api('GET', '/api/invite/stats');
+    check('invite/stats requires auth', invStatsNoAuth.status === 401);
+    const invOk = await api('GET', '/api/invite/' + invMe.json.code);
+    check('valid invite code resolves the inviter', invOk.status === 200 && invOk.json?.valid === true && invOk.json?.inviter?.handle === 'admin', JSON.stringify(invOk.json));
+    const invBad = await api('GET', '/api/invite/ZZZZZZZZ');
+    check('unknown invite code resolves valid:false', invBad.status === 200 && invBad.json?.valid === false);
+    const sInv = await api('POST', '/api/auth/signin', null, { email: 'invited@gmail.com', provider: 'email', mode: 'signup', invite: invMe.json.code });
+    check('email signup with a valid invite succeeds', sInv.status === 200 && !!sInv.json?.token, JSON.stringify(sInv.json));
+    check('invited user carries invited_by of the inviter', sInv.json?.user?.invited_by === inviterAdminId, JSON.stringify(sInv.json?.user));
+    const invStats = await api('GET', '/api/invite/stats', adminToken);
+    check('invite stats counts the invited user', invStats.status === 200 && invStats.json?.invitedCount === 1 && invStats.json?.invitedUsers?.[0]?.handle === 'invited', JSON.stringify(invStats.json));
+    const sBadInv = await api('POST', '/api/auth/signin', null, { email: 'badinv@gmail.com', provider: 'email', mode: 'signup', invite: 'ZZZZZZZZ' });
+    check('signup with an unknown invite still succeeds unattributed', sBadInv.status === 200 && !!sBadInv.json?.token && sBadInv.json?.user?.invited_by == null, JSON.stringify(sBadInv.json));
+
     // --- posts ---
     const p1 = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'Hello Coders! #test' });
     check('text post created', p1.status === 201 && p1.json?.post?.id, JSON.stringify(p1.json));
@@ -504,11 +526,18 @@ async function main() {
     check('client: announcements section on the notifications page (megaphone + auto-mark)', appJs.text.includes('announceRowHtml') && appJs.text.includes('/api/announcements') && appJs.text.includes('megaphone') && appJs.text.includes('/api/announcements/read') && css.text.includes('.announce-ic'));
     check('client: bell badge counts unread announcements too', appJs.text.includes('state.annUnread') && appJs.text.includes('/api/announcements?limit=1'));
     check('i18n carries announcement + admin-notification strings (ar + en)', i18nJs.text.includes('adminAnnouncements: "إعلانات الإدارة"') && i18nJs.text.includes('adminAnnouncements: "Admin announcements"') && i18nJs.text.includes('notifAdminReport: "بلّغ عن محتوى — يحتاج مراجعة"') && i18nJs.text.includes('notifAdminReport: "reported content — needs review"') && i18nJs.text.includes('notifAdminVerification: "طلب توثيق حساب"') && i18nJs.text.includes('notifAdminCompanyVerification: "طلب توثيق شركة"'));
+    check('i18n carries invite strings (ar + en)', i18nJs.text.includes('inviteFriends: "ادعُ أصدقاءك"') && i18nJs.text.includes('inviteFriends: "Invite friends"') && i18nJs.text.includes('invitedBy: "دعوة من @handle"') && i18nJs.text.includes('invitedBy: "Invited by @handle"') && i18nJs.text.includes('inviteCount: "انضم عن طريقك: {n}"') && i18nJs.text.includes('inviteCount: "Joined through you: {n}"'));
+    check('client: signup page shows the inviter + passes the code (email + Google)', appJs.text.includes('su-invite') && appJs.text.includes('readInviteFromHash') && appJs.text.includes('/api/invite/') && appJs.text.includes('"?invite="') && appJs.text.includes('invite: state.inviteCode'));
+    check('client: Settings invite box has copy + WhatsApp/Telegram/X/Facebook share', appJs.text.includes('loadInviteBox') && appJs.text.includes('inv-copy') && appJs.text.includes('wa.me/?text=') && appJs.text.includes('t.me/share/url') && appJs.text.includes('twitter.com/intent/tweet') && appJs.text.includes('facebook.com/sharer/sharer.php') && appJs.text.includes('invite-box'));
+    check('client: drawer has an invite entry opening the Settings section', appJs.text.includes('v: "invite"') && appJs.text.includes('_scrollToInvite'));
+    check('client: invite banner + share-row styles exist', css.text.includes('.invite-banner') && css.text.includes('.share-row') && css.text.includes('.inv-row'));
     const schemaSql = await fs.readFile(path.join(ROOT, 'supabase', 'schema.sql'), 'utf8');
     const postAnMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-post-analytics.sql'), 'utf8');
     check('schema + migration define the post_views table', schemaSql.includes('create table if not exists post_views') && postAnMigration.includes('create table if not exists post_views') && postAnMigration.includes('post_views_post_id_idx'));
     const adminNotifMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-admin-notifications.sql'), 'utf8');
     check('schema + migration define admin announcements + admin notification types', schemaSql.includes('create table if not exists admin_announcements') && schemaSql.includes('create table if not exists announcement_reads') && schemaSql.includes('admin_report') && adminNotifMigration.includes('create table if not exists admin_announcements') && adminNotifMigration.includes('admin_company_verification') && adminNotifMigration.includes('target_id'));
+    const inviteMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-invite-links.sql'), 'utf8');
+    check('schema + migration define invite_code + invited_by', schemaSql.includes('invite_code text unique') && schemaSql.includes('invited_by bigint references users(id) on delete set null') && inviteMigration.includes('invite_code') && inviteMigration.includes('invited_by'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -1190,7 +1219,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=16 app, ?v=13 css)', home.text.includes('/style.css?v=13') && home.text.includes('/app.js?v=16') && home.text.includes('/i18n.js?v=5'));
+    check('index.html references the new asset versions (?v=17 app, ?v=14 css)', home.text.includes('/style.css?v=14') && home.text.includes('/app.js?v=17') && home.text.includes('/i18n.js?v=6'));
     check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
@@ -1268,6 +1297,17 @@ async function main() {
     const gToken2 = fragToken(cb2.headers.get('location'));
     const gSess2 = await api('GET', '/api/session', gToken2);
     check('second Google login signs into the SAME account (no duplicate)', gSess2.json?.user?.id === gUserId, JSON.stringify(gSess2.json));
+
+    // invite code carried through the Google OAuth state
+    const gStartInv = await fetch(`${LOCAL_BASE}/api/auth/google?invite=${invMe.json.code}`, { redirect: 'manual' });
+    const stateInv = locState(gStartInv.headers.get('location'));
+    check('google start carries the invite code in state', gStartInv.status === 302 && typeof stateInv === 'string' && stateInv.endsWith('.' + invMe.json.code), String(stateInv));
+    Object.assign(stubProfile, { aud: 'test-client-id', iss: 'https://accounts.google.com', email_verified: 'true', email: 'ginvited@gmail.com', name: 'Google Invited' });
+    const cbInv = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-inv&state=${stateInv}`, { redirect: 'manual' });
+    const gTokInv = fragToken(cbInv.headers.get('location'));
+    const gSessInv = await api('GET', '/api/session', gTokInv);
+    check('Google signup through an invite link attributes the inviter', gSessInv.status === 200 && gSessInv.json?.user?.invited_by === inviterAdminId, JSON.stringify(gSessInv.json?.user));
+    Object.assign(stubProfile, { email: 'guser@gmail.com', name: 'Google User' });
 
     // 2FA on a Google account: enable it, then the callback must redirect
     // to #/2fa= instead of issuing a session.

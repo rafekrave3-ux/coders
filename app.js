@@ -12,7 +12,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb, publicUser, privateUser, publicCompany, userRole, ROLES } from './lib/db.js';
+import { createDb, publicUser, privateUser, publicCompany, userRole, ROLES, INVITE_CODE_RE } from './lib/db.js';
 import { hashPassword, checkPassword, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge } from './lib/auth.js';
 import { generateTotpSecret, verifyTotp, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
 import { seedIfEmpty } from './lib/seed.js';
@@ -55,6 +55,15 @@ const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
 // from the admin panel — see the guard in /api/auth/signin.
 const OFFICIAL_EMAIL = 'team@coders.local';
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // after client-side compression
+// Canonical public URL — invite links always point here (not at the
+// vercel.app deployment URL), so shared links stay stable.
+const SITE_URL = 'https://codersapp.site';
+// Invite attribution: resolve a code to its inviter, or null. An unknown
+// or malformed code is never an error — signup just proceeds unattributed.
+async function resolveInvite(code) {
+  if (!code || !INVITE_CODE_RE.test(String(code))) return null;
+  return db.getUserByInviteCode(String(code));
+}
 
 const app = express();
 app.use(express.json({ limit: '12mb' }));
@@ -344,7 +353,7 @@ async function enrichPosts(posts, viewer) {
 app.get('/api/health', (req, res) => res.json({ ok: true, db: db.kind, now: new Date().toISOString() }));
 
 // ---- auth ----
-async function createNewUser({ name, email, authProvider }) {
+async function createNewUser({ name, email, authProvider, invitedBy = null }) {
   // New account: handle derived from the email prefix, made unique.
   const base = email.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 20) || 'user';
   let handle = base.length >= 3 ? base : `${base}01`;
@@ -364,12 +373,13 @@ async function createNewUser({ name, email, authProvider }) {
     verified: false, is_admin: isAdmin, role: isAdmin ? 'admin' : 'user',
     suspended: false, onboarded: false, discoverable_by_email: true,
     two_factor_secret: null, two_factor_enabled: false,
+    invited_by: invitedBy || null,
   });
 }
 
 app.post('/api/auth/signin', async (req, res) => {
   try {
-    const { name, email, provider = 'email', password, mode } = req.body || {};
+    const { name, email, provider = 'email', password, mode, invite } = req.body || {};
     if (!email || (!GMAIL_RE.test(String(email)) && String(email).toLowerCase() !== OFFICIAL_EMAIL)) return bad(res, 400, 'a Gmail address is required');
     const cleanEmail = String(email).toLowerCase();
     const cleanProvider = provider === 'google' ? 'google' : 'email';
@@ -401,18 +411,23 @@ app.post('/api/auth/signin', async (req, res) => {
       // Email account whose wizard never set a password yet: let it in —
       // the wizard (step 2) sets the password.
     } else if (mode === 'signup') {
+      // Invite attribution: a valid code credits the inviter; an unknown
+      // code is ignored silently so a bad link never blocks signup.
+      const inviter = await resolveInvite(invite);
       if (user) {
         if (user.suspended) return bad(res, 403, 'this account is suspended');
         // Already registered (has a password or finished onboarding):
         // point at the login page instead of silently signing in.
         if (user.password_hash || user.onboarded) return bad(res, 409, 'email already registered');
         // Half-registered (wizard abandoned before a password was set):
-        // let it back in to finish the steps.
+        // let it back in to finish the steps — and attach the invite if
+        // the account has none yet (never to oneself).
+        if (inviter && !user.invited_by && inviter.id !== user.id) user = await db.updateUser(user.id, { invited_by: inviter.id });
       } else {
         // The name comes from the wizard (step 2); until then use the
         // email prefix as a placeholder the user can edit there.
         const placeholder = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '') || 'user';
-        user = await createNewUser({ name: placeholder.length >= 2 ? placeholder : `${placeholder}01`, email: cleanEmail, authProvider: cleanProvider });
+        user = await createNewUser({ name: placeholder.length >= 2 ? placeholder : `${placeholder}01`, email: cleanEmail, authProvider: cleanProvider, invitedBy: inviter ? inviter.id : null });
       }
     } else {
       if (!name || String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
@@ -557,7 +572,11 @@ app.get('/api/auth/google', (req, res) => {
   if (!cfg.configured) return res.redirect('/#google-error=not-configured');
   const redirectUri = getRedirectUri(req);
   if (!redirectUri) return bad(res, 400, 'unsupported host for google sign-in');
-  const state = createState(SECRET);
+  // Invite attribution rides in the state as a third segment
+  // (`exp.sig.CODE`): verifyState only checks the first two, and the
+  // code itself is public anyway (it is the inviter's shared link).
+  const inv = typeof req.query.invite === 'string' && INVITE_CODE_RE.test(req.query.invite) ? req.query.invite : '';
+  const state = createState(SECRET) + (inv ? `.${inv}` : '');
   return res.redirect(buildAuthUrl({ clientId: cfg.clientId, redirectUri, state }));
 });
 
@@ -570,6 +589,9 @@ app.get('/api/auth/google/callback', async (req, res) => {
     const { code, state } = req.query || {};
     if (!verifyState(state, SECRET)) return bad(res, 400, 'invalid or expired state');
     if (!code || typeof code !== 'string') return bad(res, 400, 'missing authorization code');
+    // Invite code carried in the state's third segment (see the start
+    // route above); a bad code just means no attribution.
+    const inviter = await resolveInvite(String(state).split('.')[2] || '');
     let tokens;
     try {
       tokens = await exchangeCodeForTokens({
@@ -590,7 +612,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
       // with it; a Google-registered account stays password-less.
     } else {
       const displayName = profile.name || profile.email.split('@')[0];
-      user = await createNewUser({ name: displayName, email: profile.email, authProvider: 'google' });
+      user = await createNewUser({ name: displayName, email: profile.email, authProvider: 'google', invitedBy: inviter ? inviter.id : null });
     }
     // 2FA (opt-in only): a 2FA-enabled account gets a challenge in the
     // fragment instead of a session token — the client shows the same
@@ -610,6 +632,35 @@ app.get('/api/auth/google/callback', async (req, res) => {
 
 app.get('/api/session', requireAuth, (req, res) => {
   res.json({ user: privateUser(req.user) });
+});
+
+// ---- invite links ----
+// Every user has a personal signup link (codersapp.site/#/signup?invite=CODE).
+// GET /api/invite/me creates the code lazily (stable per user afterwards);
+// GET /api/invite/stats lists who signed up through it; the public
+// GET /api/invite/:code lets the signup page show "invited by @handle".
+app.get('/api/invite/me', requireAuth, async (req, res) => {
+  try {
+    const code = await db.ensureInviteCode(req.user.id);
+    if (!code) return bad(res, 500, 'could not create invite code');
+    res.json({ code, link: `${SITE_URL}/#/signup?invite=${code}` });
+  } catch (e) { console.error(e); bad(res, 500, 'invite link failed'); }
+});
+app.get('/api/invite/stats', requireAuth, async (req, res) => {
+  try {
+    const invited = await db.listInvitedBy(req.user.id);
+    res.json({
+      invitedCount: invited.length,
+      invitedUsers: invited.map((u) => ({ handle: u.handle, name: u.name, created_at: u.created_at })),
+    });
+  } catch (e) { console.error(e); bad(res, 500, 'invite stats failed'); }
+});
+app.get('/api/invite/:code', async (req, res) => {
+  try {
+    const inviter = await resolveInvite(req.params.code);
+    if (!inviter) return res.json({ valid: false });
+    res.json({ valid: true, inviter: { handle: inviter.handle, name: inviter.name } });
+  } catch (e) { console.error(e); bad(res, 500, 'invite lookup failed'); }
 });
 
 app.get('/api/users/check-handle', async (req, res) => {

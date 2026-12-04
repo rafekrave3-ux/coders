@@ -435,3 +435,10 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 .ai-explain-head{display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:8px}
 .ai-explain-head img{width:26px;height:26px;border-radius:50%}
 .ai-explain-body{font-size:14px;line-height:1.8}
+
+/* Invite links: banner on the signup page + share row in Settings. */
+.invite-banner{background:#e8f5fe;border:1px solid #b9dff9;color:#0b5cab;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-weight:700}
+.share-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.share-row a{text-decoration:none}
+.inv-row{display:flex;gap:8px;align-items:baseline;padding:6px 0;border-top:1px solid var(--border)}
+body.dark .invite-banner{background:#0b2a44;border-color:#14486e;color:#a8d8ff}

@@ -30,6 +30,8 @@ create table if not exists users (
   discoverable_by_email boolean not null default true,
   two_factor_secret text,
   two_factor_enabled boolean not null default false,
+  invite_code text unique,
+  invited_by bigint references users(id) on delete set null,
   created_at timestamptz not null default now()
 );
 
