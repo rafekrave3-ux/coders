@@ -2233,6 +2233,13 @@ async function renderNotifications() {
     var d = await api("/api/notifications?limit=50");
     var rows = d.notifications || [];
     state.notifUnread = d.unreadCount || 0; paintNavBadges();
+    if (d.unreadCount > 0) {
+      // auto-mark read on open (like X): the badge clears by itself
+      api("/api/notifications/read", { method: "POST", body: {} }).then(function () {
+        state.notifUnread = 0; paintNavBadges();
+        $$(".notif-unread", el).forEach(function (r) { r.classList.remove("notif-unread"); });
+      }).catch(function () {});
+    }
     el.innerHTML = rows.length ? rows.map(function (n) {
       var target = n.post_id ? 'data-notif-post="' + n.post_id + '"' : (n.actor && n.actor.handle ? 'data-notif-user="' + escAttr(n.actor.handle) + '"' : "");
       return '<div class="sugg-row notif-row' + (n.is_read ? "" : " notif-unread") + '" ' + target + ' style="cursor:pointer">' + avatarHtml(n.actor) +

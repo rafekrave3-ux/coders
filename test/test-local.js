@@ -453,6 +453,7 @@ async function main() {
     check('mobile FAB sits above the bottom nav (safe-area aware, higher z-index)', css.status === 200 && css.text.includes('bottom:calc(76px + env(safe-area-inset-bottom))') && css.text.includes('z-index:60'));
     check('client: Koby custom emoji in the picker + :koby: renders inline', appJs.text.includes('id: "koby"') && appJs.text.includes('data-emoji=":koby: "') && appJs.text.includes('inline-emoji') && appJs.text.includes('A.kobyEmoji'));
     check('client: notifications view + bell nav + unread badge', appJs.text.includes('renderNotifications') && appJs.text.includes('/api/notifications') && appJs.text.includes('badge: "notif"') && appJs.text.includes('markAllRead'));
+    check('client: opening notifications auto-marks them read (badge clears by itself)', appJs.text.includes('auto-mark read on open') && appJs.text.includes('/api/notifications/read'));
     check('client: DMs list + chat view polling every 10s', appJs.text.includes('renderMessages') && appJs.text.includes('renderChat') && appJs.text.includes('/api/conversations/') && appJs.text.includes('loadChatMessages') && appJs.text.includes('setInterval(function () { loadChatMessages(convId, true); }, 10000)'));
     check('client: explore view with trends + popular posts', appJs.text.includes('renderExplore') && appJs.text.includes('/api/explore') && appJs.text.includes('popularPosts'));
     check('client: communities list + page + join/leave', appJs.text.includes('renderCommunities') && appJs.text.includes('renderCommunity') && appJs.text.includes('/api/communities/') && appJs.text.includes('data-comm-join'));
@@ -1005,7 +1006,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=10)', home.text.includes('/style.css?v=10') && home.text.includes('/app.js?v=10'));
+    check('index.html references the new asset versions (?v=11 app, ?v=10 css)', home.text.includes('/style.css?v=10') && home.text.includes('/app.js?v=11'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {
