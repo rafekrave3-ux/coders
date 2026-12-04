@@ -746,6 +746,123 @@ app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res
   res.json({ post: (await enrichPosts([post], req.user || null))[0] });
 });
 
+// ---- public post pages (SEO) ----
+// GET /post/:id returns a server-rendered HTML page for one post, so
+// Google and link previews (WhatsApp, Facebook, X) can read it without
+// JavaScript: the SPA's #/post/:id hash routes are invisible to
+// crawlers. The page exposes exactly what GET /api/posts/:id already
+// shows guests — a scheduled post 404s for everyone but its author,
+// and here there is no author, so scheduled posts always 404.
+// Served through the vercel.json rewrite "/post/:id" -> /api/index
+// (only /api/* reaches Express on Vercel).
+// GET /sitemap.xml is generated the same way (same URL as before, now
+// dynamic): the 7 static pages + the newest 500 public posts.
+// Community posts are excluded from the sitemap — communities are
+// in-app spaces, not public content. The static public/sitemap.xml
+// file stays as a fallback if the rewrite is ever removed.
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function publicPostDescription(p) {
+  const raw = String(p.content || '').trim() || String(p.code || '').trim();
+  const one = raw.replace(/\s+/g, ' ');
+  return one.length > 160 ? one.slice(0, 157) + '…' : one;
+}
+function publicNotFoundHtml() {
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>المنشور غير موجود — كودرز</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:60px 20px;color:#0f1419"><h1>المنشور غير موجود</h1><p>ممكن يكون اتحذف أو لسه مجدول.</p><p><a href="${SITE_URL}/" style="color:#1d9bf0">ارجع لكودرز</a></p></body></html>`;
+}
+function publicPostHtml(p, comments) {
+  const author = p.author || {};
+  const url = `${SITE_URL}/post/${p.id}`;
+  const desc = publicPostDescription(p) || `منشور من @${author.handle || 'coders'} على كودرز — منصة المطورين العرب.`;
+  const title = desc.length > 70 ? desc.slice(0, 67) + '…' : desc;
+  const img = (p.images && p.images.length) ? `${SITE_URL}/api/images/${p.images[0]}` : `${SITE_URL}/api/mascot.png`;
+  const totalR = Object.values(p.reactions || {}).reduce((s, n) => s + (n || 0), 0);
+  const date = String(p.created_at || '').slice(0, 10);
+  const avatar = author.avatar
+    ? `<img class="av" src="${escHtml(author.avatar)}" alt="">`
+    : `<span class="av fb">${escHtml(String(author.name || '?').trim().charAt(0) || '?')}</span>`;
+  const body = escHtml(p.content || '').replace(/\n/g, '<br>');
+  const code = p.type === 'code' && p.code
+    ? `<div class="code-h">${escHtml(p.code_lang || 'code')}</div><pre dir="ltr">${escHtml(p.code)}</pre>` : '';
+  const poll = p.type === 'poll' && p.pollOptions && p.pollOptions.length
+    ? '<div class="poll">' + p.pollOptions.map((o) => `<div class="opt"><div class="opt-t"><span>${escHtml(o.text)}</span><b>${o.percent || 0}%</b></div><div class="bar"><i style="width:${o.percent || 0}%"></i></div><div class="votes">${o.votes || 0} صوت</div></div>`).join('') + `<div class="muted">${p.totalVotes || 0} صوت</div></div>` : '';
+  const imgs = (p.images || []).map((id) => `<img class="pimg" src="${SITE_URL}/api/images/${id}" alt="" loading="lazy">`).join('');
+  const quote = p.quote
+    ? `<a class="quote" href="${SITE_URL}/post/${p.quote.id}"><b>${escHtml(p.quote.author?.name || '')} @${escHtml(p.quote.author?.handle || '')}</b><span>${escHtml(String(p.quote.content || '').slice(0, 200))}</span></a>` : '';
+  const commentRows = (comments || []).map((c) => {
+    const a = c.author || {};
+    return `<div class="cmt"><b>${escHtml(a.name || '')} <span class="muted">@${escHtml(a.handle || '')}</span></b><p>${escHtml(c.content || '')}</p></div>`;
+  }).join('');
+  const jsonLd = {
+    '@context': 'https://schema.org', '@type': 'BlogPosting',
+    headline: title, description: desc, image: img,
+    author: { '@type': 'Person', name: author.name || '', url: `${SITE_URL}/#/profile/${author.handle || ''}` },
+    datePublished: p.created_at, mainEntityOfPage: url,
+  };
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`
+    + `<title>${escHtml(title)} — كودرز</title><meta name="description" content="${escHtml(desc)}">`
+    + `<link rel="canonical" href="${url}"><meta name="robots" content="index, follow">`
+    + `<meta property="og:title" content="${escHtml(title)}"><meta property="og:description" content="${escHtml(desc)}">`
+    + `<meta property="og:image" content="${img}"><meta property="og:url" content="${url}">`
+    + `<meta property="og:type" content="article"><meta property="og:site_name" content="كودرز">`
+    + `<meta name="twitter:card" content="summary_large_image">`
+    + `<link rel="icon" href="/api/favicon.ico?v=2">`
+    + `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`
+    + `<style>body{font-family:system-ui,-apple-system,sans-serif;background:#fff;color:#0f1419;margin:0}header{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid #eff3f4}header img{width:34px;height:34px}header a{color:#0f1419;text-decoration:none;font-weight:800;font-size:19px}header a b{color:#1d9bf0}main{max-width:600px;margin:0 auto;padding:20px}.who{display:flex;gap:10px;align-items:center;margin-bottom:12px}.av{width:44px;height:44px;border-radius:50%;object-fit:cover}.av.fb{display:inline-flex;align-items:center;justify-content:center;background:#1d9bf0;color:#fff;font-weight:800;font-size:20px}.muted{color:#536471}.txt{font-size:17px;line-height:1.8;white-space:pre-wrap}.code-h{font-size:13px;color:#536471;margin:12px 0 4px}pre{background:#0f1419;color:#e6edf3;padding:14px;border-radius:12px;overflow-x:auto;font-size:14px;line-height:1.6}.pimg{width:100%;border-radius:12px;margin-top:10px}.poll{margin-top:12px}.opt{margin-bottom:10px}.opt-t{display:flex;justify-content:space-between}.bar{height:8px;background:#eff3f4;border-radius:99px;margin:4px 0}.bar i{display:block;height:8px;background:#1d9bf0;border-radius:99px}.votes{font-size:13px;color:#536471}.quote{display:block;border:1px solid #eff3f4;border-radius:12px;padding:12px;margin-top:12px;text-decoration:none;color:#0f1419}.quote span{display:block;color:#536471;margin-top:4px}.stats{color:#536471;font-size:14px;border-top:1px solid #eff3f4;margin-top:16px;padding-top:12px}.cmt{border-top:1px solid #eff3f4;padding:10px 0}.cmt p{margin:4px 0 0;line-height:1.7}.cta{margin-top:24px;background:#f7f9f9;border:1px solid #eff3f4;border-radius:16px;padding:20px;text-align:center}.cta a{display:inline-block;background:#0f1419;color:#fff;text-decoration:none;font-weight:700;border-radius:99px;padding:12px 22px;margin:6px 4px 0}.cta a.blue{background:#1d9bf0}</style></head><body>`
+    + `<header><img src="${SITE_URL}/api/mascot.png" alt="Koby"><a href="${SITE_URL}/">كودرز<b>&lt;/&gt;</b></a></header><main>`
+    + `<div class="who">${avatar}<div><b>${escHtml(author.name || '')}${author.verified ? ' ✓' : ''}</b><div class="muted">@${escHtml(author.handle || '')} • ${escHtml(date)}</div></div></div>`
+    + (body ? `<div class="txt">${body}</div>` : '') + code + poll + imgs + quote
+    + `<div class="stats">${totalR} تفاعل • ${p.commentsCount || 0} تعليق • ${p.repostsCount || 0} إعادة نشر • ${p.views || 0} مشاهدة</div>`
+    + (commentRows ? `<h2 style="font-size:17px;margin:20px 0 6px">التعليقات</h2>${commentRows}` : '')
+    + `<div class="cta"><h2 style="margin:0 0 6px">كمّل النقاش على كودرز</h2><p class="muted" style="margin:0">منصة المطورين العرب — شارك كودك، اتعلم، اشتغل.</p><a class="blue" href="${SITE_URL}/#/post/${p.id}">افتح المنشور في كودرز</a><a href="${SITE_URL}/#/signup">إنشاء حساب مجاني</a></div>`
+    + `</main></body></html>`;
+}
+
+app.get('/post/:id', async (req, res) => {
+  try {
+    const post = await db.getPostById(req.params.id);
+    if (!post) return res.status(404).send(publicNotFoundHtml());
+    if (post.created_at > new Date().toISOString()) return res.status(404).send(publicNotFoundHtml());
+    const [enriched] = await enrichPosts([post], null);
+    let comments = [];
+    try {
+      const all = await db.listComments(post.id);
+      const top = (all || []).filter((c) => !c.parent_id).slice(0, 5);
+      const authors = await db.getUsersByIds([...new Set(top.map((c) => c.user_id))]);
+      const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
+      comments = top.map((c) => ({ ...c, author: map.get(c.user_id) || null }));
+    } catch (e) { console.error('[public-post] comments failed:', e.message); }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(publicPostHtml(enriched, comments));
+  } catch (e) { console.error(e); res.status(500).send(publicNotFoundHtml()); }
+});
+
+const SITEMAP_STATIC = [
+  { loc: `${SITE_URL}/`, changefreq: 'daily', priority: '1.0' },
+  { loc: `${SITE_URL}/about`, changefreq: 'monthly', priority: '0.6' },
+  { loc: `${SITE_URL}/faq`, changefreq: 'monthly', priority: '0.6' },
+  { loc: `${SITE_URL}/privacy`, changefreq: 'monthly', priority: '0.4' },
+  { loc: `${SITE_URL}/terms`, changefreq: 'monthly', priority: '0.4' },
+  { loc: `${SITE_URL}/contact`, changefreq: 'monthly', priority: '0.5' },
+  { loc: `${SITE_URL}/ads`, changefreq: 'monthly', priority: '0.5' },
+];
+app.get('/sitemap.xml', async (req, res) => {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    let posts = [];
+    try { posts = await db.listFeed({ tab: 'foryou', viewerId: null, limit: 500, offset: 0 }); }
+    catch (e) { console.error('[sitemap] listFeed failed:', e.message); }
+    const pub = (posts || []).filter((p) => p.community_id == null);
+    const staticXml = SITEMAP_STATIC.map((u) => `  <url><loc>${u.loc}</loc><lastmod>${u.loc === `${SITE_URL}/` ? today : '2026-12-04'}</lastmod><changefreq>${u.changefreq}</changefreq><priority>${u.priority}</priority></url>`).join('\n');
+    const postXml = pub.map((p) => `  <url><loc>${SITE_URL}/post/${p.id}</loc><lastmod>${String(p.created_at || '').slice(0, 10) || today}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`).join('\n');
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${staticXml}\n${postXml}\n</urlset>`);
+  } catch (e) { console.error(e); bad(res, 500, 'sitemap failed'); }
+});
+
 // ---- per-post analytics: owner-only totals + a 14-day daily chart ----
 app.get('/api/posts/:id/stats', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);

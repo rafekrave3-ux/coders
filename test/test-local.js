@@ -216,6 +216,33 @@ async function main() {
     const sBadInv = await api('POST', '/api/auth/signin', null, { email: 'badinv@gmail.com', provider: 'email', mode: 'signup', invite: 'ZZZZZZZZ' });
     check('signup with an unknown invite still succeeds unattributed', sBadInv.status === 200 && !!sBadInv.json?.token && sBadInv.json?.user?.invited_by == null, JSON.stringify(sBadInv.json));
 
+    // --- public post pages (SEO) ---
+    const seoPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'SEO test post — public page should show this text' });
+    check('setup: text post created for public page', seoPost.status === 201 && seoPost.json?.post?.id);
+    const seoId = seoPost.json.post.id;
+    const seoPageRes = await apiRaw('GET', `/post/${seoId}`);
+    const seoHtml = await seoPageRes.text();
+    check('GET /post/:id returns a public HTML page (no auth)', seoPageRes.status === 200 && (seoPageRes.headers.get('content-type') || '').includes('text/html') && seoHtml.includes('SEO test post') && seoHtml.includes(`rel="canonical" href="https://codersapp.site/post/${seoId}"`) && seoHtml.includes('og:title') && seoHtml.includes('BlogPosting') && seoHtml.includes(`/#/post/${seoId}`) && seoHtml.includes('/#/signup'), seoHtml.slice(0, 300));
+    const seo404 = await apiRaw('GET', '/post/999999');
+    check('public page 404s for a missing post', seo404.status === 404);
+    const seoCode = await api('POST', '/api/posts', adminToken, { type: 'code', content: 'prints hello', code: 'console.log("<hello>")', codeLang: 'javascript' });
+    const seoCodeRes = await apiRaw('GET', `/post/${seoCode.json.post.id}`);
+    const seoCodeHtml = await seoCodeRes.text();
+    check('public code page escapes code + shows language (LTR)', seoCodeRes.status === 200 && seoCodeHtml.includes('console.log(&quot;&lt;hello&gt;&quot;)') && seoCodeHtml.includes('javascript') && seoCodeHtml.includes('dir="ltr"'), seoCodeHtml.slice(0, 300));
+    const seoSched = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'scheduled seo', scheduledFor: new Date(Date.now() + 86400000).toISOString() });
+    const seoSchedId = seoSched.json?.post?.id;
+    const seoSchedPage = await apiRaw('GET', `/post/${seoSchedId}`);
+    check('public page 404s for a scheduled post', seoSchedPage.status === 404);
+    const seoComm = await api('POST', '/api/communities', adminToken, { name: 'SEO Comm', handle: 'seocomm' });
+    check('setup: community created for sitemap exclusion', seoComm.status === 201 && seoComm.json?.community?.id);
+    const seoCommPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'community seo post', community_id: seoComm.json.community.id });
+    check('setup: post inside a community', seoCommPost.status === 201 && seoCommPost.json?.post?.id);
+    const seoCommPage = await apiRaw('GET', `/post/${seoCommPost.json.post.id}`);
+    check('public page still renders a community post by id (same as the API)', seoCommPage.status === 200);
+    const seoMap = await api('GET', '/sitemap.xml');
+    check('dynamic sitemap lists static pages + public posts', seoMap.status === 200 && (seoMap.text || '').includes('https://codersapp.site/about') && seoMap.text.includes(`https://codersapp.site/post/${seoId}`) && seoMap.text.includes(`https://codersapp.site/post/${seoCode.json.post.id}`), (seoMap.text || '').slice(0, 300));
+    check('dynamic sitemap excludes scheduled + community posts', !seoMap.text.includes(`https://codersapp.site/post/${seoSchedId}`) && !seoMap.text.includes(`https://codersapp.site/post/${seoCommPost.json.post.id}`));
+
     // --- posts ---
     const p1 = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'Hello Coders! #test' });
     check('text post created', p1.status === 201 && p1.json?.post?.id, JSON.stringify(p1.json));
