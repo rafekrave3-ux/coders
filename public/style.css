@@ -390,3 +390,26 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
   .cover{height:140px}
   .stat-grid{grid-template-columns:repeat(2,1fr)}
 }
+
+/* ---------- dev tools hub: «مساعد» ---------- */
+.nav-koby{width:24px;height:24px;border-radius:50%;object-fit:cover;flex:none}
+.tools-brand{display:flex;gap:12px;align-items:center;margin-bottom:16px}
+.tools-logo{width:52px;height:52px;border-radius:14px;object-fit:cover;flex:none}
+.tools-name{font-size:22px;font-weight:800;line-height:1.2}
+.tools-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:16px}
+.tool-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:start;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px;cursor:pointer;color:var(--text)}
+.tool-card.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.tool-ic{font-family:monospace;font-weight:800;font-size:15px;color:var(--accent)}
+.tool-nm{font-weight:700;font-size:14px}
+.tool-ds{font-size:12px;line-height:1.4}
+.tool-panel{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px}
+.tool-panel h3{margin:0 0 10px;font-size:16px}
+.tool-io{width:100%;min-height:90px;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font-family:monospace;font-size:13px;resize:vertical}
+.tool-line{width:100%;box-sizing:border-box;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font-family:monospace;font-size:13px}
+.tool-btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.tool-btn{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:8px 16px;font-weight:700;cursor:pointer}
+.tool-btn.ghost{background:var(--surface3);color:var(--text)}
+.tool-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.tool-row input[type=text],.tool-row input[type=number]{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+.tool-swatch{width:44px;height:44px;border-radius:10px;border:1px solid var(--border);flex:none}
+.tool-match{font-family:monospace;font-size:13px;white-space:pre-wrap;word-break:break-all;margin-top:10px}

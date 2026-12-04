@@ -158,6 +158,7 @@ var ICONS = {
   grid: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>',
   briefcase: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 6V4a2 2 0 012-2h2a2 2 0 012 2v2h5a1 1 0 011 1v11a2 2 0 01-2 2H5a2 2 0 01-2-2V7a1 1 0 011-1h5zm2 0h2V4h-2v2z"/></svg>',
   building: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 21h18v-2h-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14H3v2zm4-16h2v2H7V5zm4 0h2v2h-2V5zm4 0h2v2h-2V5zM7 9h2v2H7V9zm4 0h2v2h-2V9zm4 0h2v2h-2V9zM7 13h2v2H7v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2z"/></svg>',
+  wrench: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z"/></svg>',
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>',
   chart: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 20V10h3v10H4zm6.5 0V4h3v16h-3zM17 20v-7h3v7h-3z"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.9 2H22l-6.8 7.8L23.3 22h-6.3l-4.9-6.4L6.4 22H3.3l7.3-8.3L1 2h6.5l4.4 5.9L18.9 2zm-1.1 18h1.7L7.1 3.9H5.3L17.8 20z"/></svg>'
@@ -390,6 +391,7 @@ function go(view, param) {
   else if (view === "chat" && param) h = "#/chat/" + param;
   else if (view === "post" && param) h = "#/post/" + param;
   else if (view === "search") h = "#/search?q=" + encodeURIComponent(param || "");
+  else if (view === "tools") h = "#/tools";
   if (h !== (location.hash || "")) { state._skipHash = true; location.hash = h; }
   render();
 }
@@ -403,6 +405,7 @@ function parseHash() {
   var mch = h.match(/^#\/chat\/(\d+)/); if (mch) return { view: "chat", param: mch[1] };
   var mp = h.match(/^#\/post\/(\d+)/); if (mp) return { view: "post", param: mp[1] };
   if (h.indexOf("#/search") === 0) { var q = ""; var qm = h.match(/q=([^&]*)/); if (qm) q = decodeURIComponent(qm[1]); return { view: "search", param: q }; }
+  if (h === "#/tools" || h.indexOf("#/tools") === 0) return { view: "tools" };
   return null;
 }
 window.addEventListener("hashchange", function () {
@@ -747,6 +750,7 @@ function navItems() {
     { v: "explore", icon: "compass", label: t("explore") },
     { v: "communities", icon: "grid", label: t("communities") },
     { v: "companies", icon: "building", label: t("companies") },
+    { v: "tools", icon: "wrench", label: t("devTools") },
     { v: "jobs", icon: "briefcase", label: t("jobs") },
     { v: "articles", icon: "file", label: t("articles") },
     { v: "search", icon: "search", label: t("search") },
@@ -783,7 +787,9 @@ function layout(mainHtml, opts) {
   var nav = navItems().map(function (it) {
     var active = state.view === it.v;
     var badge = it.badge ? ' <span class="badge hidden" data-badge="' + it.badge + '"></span>' : "";
-    return '<button class="nav-item' + (active ? " active" : "") + '" data-nav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ICONS[it.icon] + '<span class="nav-label">' + esc(it.label) + "</span>" + badge + "</button>";
+    /* "مساعد" carries the small Koby robot as its nav icon, not an SVG. */
+    var ic = it.v === "tools" ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
+    return '<button class="nav-item' + (active ? " active" : "") + '" data-nav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ic + '<span class="nav-label">' + esc(it.label) + "</span>" + badge + "</button>";
   }).join("");
   root.innerHTML =
     '<div class="app">' +
@@ -833,6 +839,7 @@ function drawerHtml() {
     { v: "explore", icon: "compass", label: t("explore") },
     { v: "communities", icon: "grid", label: t("communities") },
     { v: "companies", icon: "building", label: t("companies") },
+    { v: "tools", icon: "wrench", label: t("devTools") },
     { v: "jobs", icon: "briefcase", label: t("jobs") },
     { v: "articles", icon: "file", label: t("articles") },
     { v: "myAnalytics", icon: "chart", label: t("myAnalytics") },
@@ -845,7 +852,8 @@ function drawerHtml() {
     '<div class="d-user">' + avatarHtml(u, "avatar-lg") + '<div><div class="bold">' + esc(u.name || "") + ' ' + verifiedBadge(u) + '</div><div class="muted">@' + esc(u.handle || "") + "</div></div></div>";
   items.forEach(function (it) {
     var badge = it.badge ? ' <span class="badge hidden" data-badge="' + it.badge + '"></span>' : "";
-    h += '<button class="d-item" data-dnav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ICONS[it.icon] + "<span>" + esc(it.label) + "</span>" + badge + "</button>";
+    var ic = it.v === "tools" ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
+    h += '<button class="d-item" data-dnav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ic + "<span>" + esc(it.label) + "</span>" + badge + "</button>";
   });
   h += '<button class="d-item d-logout" id="drawer-logout">' + ICONS.logout + "<span>" + esc(t("logout")) + "</span></button></div>";
   return h;
@@ -2577,6 +2585,209 @@ async function renderMyAnalytics() {
   } catch (e) { wrap.innerHTML = '<div class="page err-msg">' + esc(e.message) + "</div>"; }
 }
 
+/* ---------- dev tools hub: «مساعد» ---------- */
+/* Brand: the small Koby robot with «مساعد» written beside it.
+   Every tool runs 100% client-side — no request leaves the device. */
+var DEV_TOOLS = [
+  { id: "json", icon: "{}", key: "toolJson", descKey: "toolJsonDesc" },
+  { id: "base64", icon: "B64", key: "toolBase64", descKey: "toolBase64Desc" },
+  { id: "url", icon: "%", key: "toolUrl", descKey: "toolUrlDesc" },
+  { id: "jwt", icon: "JWT", key: "toolJwt", descKey: "toolJwtDesc" },
+  { id: "regex", icon: ".*", key: "toolRegex", descKey: "toolRegexDesc" },
+  { id: "hash", icon: "#", key: "toolHash", descKey: "toolHashDesc" },
+  { id: "uuid", icon: "ID", key: "toolUuid", descKey: "toolUuidDesc" },
+  { id: "time", icon: "Unix", key: "toolTime", descKey: "toolTimeDesc" },
+  { id: "pass", icon: "Key", key: "toolPass", descKey: "toolPassDesc" },
+  { id: "color", icon: "HEX", key: "toolColor", descKey: "toolColorDesc" }
+];
+function toolIn() { var el = $("#tool-in"); return el ? el.value : ""; }
+function toolOut(v) { var el = $("#tool-out"); if (el) el.value = v; }
+function toolOutVal() { var el = $("#tool-out"); return el ? el.value : ""; }
+function fallbackCopy(v) {
+  var ta = document.createElement("textarea"); ta.value = v; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); toast(t("copied")); } catch (e) { toast(t("errorGeneric")); }
+  document.body.removeChild(ta);
+}
+function copyText(v) {
+  if (!v) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(function () { toast(t("copied")); }).catch(function () { fallbackCopy(v); });
+  else fallbackCopy(v);
+}
+function b64enc(s) { var bytes = new TextEncoder().encode(s); var bin = ""; bytes.forEach(function (b) { bin += String.fromCharCode(b); }); return btoa(bin); }
+function b64dec(s) { var bin = atob(s.replace(/\s+/g, "")); var bytes = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return new TextDecoder().decode(bytes); }
+function b64urlDec(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return b64dec(s); }
+function shaHex(algo, str) {
+  return crypto.subtle.digest(algo, new TextEncoder().encode(str)).then(function (buf) {
+    return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+  });
+}
+function genUuid() {
+  var b = new Uint8Array(16); crypto.getRandomValues(b);
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  var h = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+  return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
+}
+function hexToRgb(hex) {
+  hex = hex.replace("#", "").trim();
+  if (hex.length === 3) hex = hex.split("").map(function (c) { return c + c; }).join("");
+  if (!/^[0-9a-fA-F]{6}$/.test(hex)) return null;
+  return { r: parseInt(hex.slice(0, 2), 16), g: parseInt(hex.slice(2, 4), 16), b: parseInt(hex.slice(4, 6), 16) };
+}
+function rgbToHsl(r, g, b) {
+  r /= 255; g /= 255; b /= 255;
+  var max = Math.max(r, g, b), min = Math.min(r, g, b), h = 0, s = 0, l = (max + min) / 2;
+  if (max !== min) {
+    var d = max - min; s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0); else if (max === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
+}
+function renderTools() {
+  var sel = state.toolsSel || "json";
+  var cards = DEV_TOOLS.map(function (tl) {
+    return '<button class="tool-card' + (sel === tl.id ? " active" : "") + '" data-tool="' + tl.id + '">' +
+      '<span class="tool-ic">' + esc(tl.icon) + '</span><span class="tool-nm">' + esc(t(tl.key)) + '</span>' +
+      '<span class="tool-ds muted">' + esc(t(tl.descKey)) + "</span></button>";
+  }).join("");
+  layout('<div class="topbar"><h1>' + esc(t("devTools")) + '</h1></div><div class="page">' +
+    '<div class="tools-brand"><img class="tools-logo" src="' + escAttr(A.mascot || "") + '" alt="Koby">' +
+    '<div><div class="tools-name">' + esc(t("devTools")) + '</div><div class="muted small">' + esc(t("devToolsSub")) + "</div></div></div>" +
+    '<div class="tools-grid">' + cards + '</div><div id="tool-panel"></div></div>');
+  $$("[data-tool]").forEach(function (b) { b.onclick = function () { state.toolsSel = b.getAttribute("data-tool"); renderTools(); }; });
+  renderToolPanel(sel);
+}
+function toolIoBlock(btnsHtml) {
+  return '<label class="muted small">' + esc(t("toolInput")) + '</label><textarea id="tool-in" class="tool-io" dir="ltr" placeholder="' + escAttr(t("toolPaste")) + '"></textarea>' +
+    '<div class="tool-btns">' + btnsHtml + '</div>' +
+    '<label class="muted small">' + esc(t("toolOutput")) + '</label><textarea id="tool-out" class="tool-io" dir="ltr" readonly placeholder="' + escAttr(t("toolEmptyOut")) + '"></textarea>';
+}
+function toolStdBtns(extra) {
+  return extra + '<button class="tool-btn ghost" id="tl-copy">' + esc(t("toolCopy")) + '</button><button class="tool-btn ghost" id="tl-clear">' + esc(t("toolClear")) + "</button>";
+}
+function renderToolPanel(id) {
+  var p = $("#tool-panel"); if (!p) return;
+  var tl = null; DEV_TOOLS.forEach(function (x) { if (x.id === id) tl = x; });
+  if (!tl) return;
+  var h = '<div class="tool-panel"><h3>' + esc(t(tl.key)) + "</h3>";
+  if (id === "regex") {
+    h += '<label class="muted small">' + esc(t("toolPattern")) + '</label><input id="tl-pattern" type="text" class="tool-line" dir="ltr" placeholder="\\d+">' +
+      '<div class="tool-row"><label class="muted small">' + esc(t("toolFlags")) + '</label><input id="tl-flags" type="text" value="g" dir="ltr" style="width:80px">' +
+      '<button class="tool-btn" id="tl-run">' + esc(t("toolRun")) + '</button><button class="tool-btn ghost" id="tl-clear2">' + esc(t("toolClear")) + "</button></div>" +
+      '<label class="muted small">' + esc(t("toolTestText")) + '</label><textarea id="tl-test" class="tool-io" dir="ltr" placeholder="' + escAttr(t("toolPaste")) + '"></textarea>' +
+      '<div id="tool-matches" class="tool-match muted">' + esc(t("toolMatches")) + ": 0</div>";
+  } else if (id === "pass") {
+    h += '<div class="tool-row"><label class="muted small">' + esc(t("toolLength")) + '</label><input id="tl-len" type="number" value="16" min="6" max="128" style="width:80px">' +
+      '<label><input id="tl-upper" type="checkbox" checked> ' + esc(t("toolUpper")) + '</label>' +
+      '<label><input id="tl-digits" type="checkbox" checked> ' + esc(t("toolDigits")) + '</label>' +
+      '<label><input id="tl-symbols" type="checkbox" checked> ' + esc(t("toolSymbols")) + "</label>" +
+      '<button class="tool-btn" id="tl-gen">' + esc(t("toolGenerate")) + "</button></div>" +
+      '<textarea id="tool-out" class="tool-io" dir="ltr" readonly placeholder="' + escAttr(t("toolEmptyOut")) + '"></textarea>' +
+      '<div class="tool-btns"><button class="tool-btn ghost" id="tl-copy">' + esc(t("toolCopy")) + "</button></div>";
+  } else if (id === "color") {
+    h += '<div class="tool-row"><label class="muted small">' + esc(t("toolHex")) + '</label><input id="tl-hex" type="text" value="#1d9bf0" dir="ltr" style="width:120px">' +
+      '<button class="tool-btn" id="tl-run">' + esc(t("toolRun")) + '</button><div id="tl-swatch" class="tool-swatch" style="background:#1d9bf0"></div></div>' +
+      '<textarea id="tool-out" class="tool-io" dir="ltr" readonly placeholder="' + escAttr(t("toolEmptyOut")) + '"></textarea>' +
+      '<div class="tool-btns"><button class="tool-btn ghost" id="tl-copy">' + esc(t("toolCopy")) + "</button></div>";
+  } else if (id === "json") {
+    h += toolIoBlock(toolStdBtns('<button class="tool-btn" id="tl-format">' + esc(t("toolFormat")) + '</button><button class="tool-btn ghost" id="tl-minify">' + esc(t("toolMinify")) + "</button>"));
+  } else if (id === "base64" || id === "url") {
+    h += toolIoBlock(toolStdBtns('<button class="tool-btn" id="tl-enc">' + esc(t("toolEncode")) + '</button><button class="tool-btn ghost" id="tl-dec">' + esc(t("toolDecode")) + "</button>"));
+  } else if (id === "jwt") {
+    h += toolIoBlock(toolStdBtns('<button class="tool-btn" id="tl-run">' + esc(t("toolRun")) + "</button>"));
+  } else if (id === "hash") {
+    h += toolIoBlock(toolStdBtns('<button class="tool-btn" data-hash="SHA-1">SHA-1</button><button class="tool-btn" data-hash="SHA-256">SHA-256</button><button class="tool-btn" data-hash="SHA-384">SHA-384</button><button class="tool-btn" data-hash="SHA-512">SHA-512</button>'));
+  } else if (id === "uuid") {
+    h += toolIoBlock(toolStdBtns('<button class="tool-btn" id="tl-gen1">1</button><button class="tool-btn ghost" id="tl-gen5">5</button><button class="tool-btn ghost" id="tl-gen10">10</button>'));
+  } else if (id === "time") {
+    h += toolIoBlock(toolStdBtns('<button class="tool-btn" id="tl-run">' + esc(t("toolRun")) + '</button><button class="tool-btn ghost" id="tl-now">' + esc(t("toolNow")) + "</button>"));
+  }
+  h += "</div>";
+  p.innerHTML = h;
+  var on = function (bid, fn) { var b = document.getElementById(bid); if (b) b.onclick = fn; };
+  on("tl-copy", function () { copyText(toolOutVal()); });
+  on("tl-clear", function () { var a = $("#tool-in"); if (a) a.value = ""; toolOut(""); });
+  on("tl-clear2", function () { var a = $("#tl-pattern"); if (a) a.value = ""; var b = $("#tl-test"); if (b) b.value = ""; var o = $("#tool-matches"); if (o) o.textContent = t("toolMatches") + ": 0"; });
+  if (id === "json") {
+    on("tl-format", function () { try { toolOut(JSON.stringify(JSON.parse(toolIn()), null, 2)); } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); } });
+    on("tl-minify", function () { try { toolOut(JSON.stringify(JSON.parse(toolIn()))); } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); } });
+  } else if (id === "base64") {
+    on("tl-enc", function () { try { toolOut(b64enc(toolIn())); } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); } });
+    on("tl-dec", function () { try { toolOut(b64dec(toolIn())); } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); } });
+  } else if (id === "url") {
+    on("tl-enc", function () { try { toolOut(encodeURIComponent(toolIn())); } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); } });
+    on("tl-dec", function () { try { toolOut(decodeURIComponent(toolIn())); } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); } });
+  } else if (id === "jwt") {
+    on("tl-run", function () {
+      try {
+        var parts = toolIn().trim().split(".");
+        if (parts.length !== 3) throw new Error("3 parts");
+        var head = JSON.parse(b64urlDec(parts[0])), pay = JSON.parse(b64urlDec(parts[1]));
+        toolOut("header:\n" + JSON.stringify(head, null, 2) + "\npayload:\n" + JSON.stringify(pay, null, 2));
+      } catch (e) { toolOut(t("toolInvalid") + ": " + e.message); }
+    });
+  } else if (id === "regex") {
+    on("tl-run", function () {
+      var pat = ($("#tl-pattern") || {}).value || "", fl = ($("#tl-flags") || {}).value || "g", txt = ($("#tl-test") || {}).value || "";
+      var out = $("#tool-matches"); if (!out) return;
+      var re; try { re = new RegExp(pat, fl.indexOf("g") === -1 ? fl + "g" : fl); } catch (e) { out.textContent = t("toolInvalid") + ": " + e.message; return; }
+      var lines = [], m, n = 0;
+      while ((m = re.exec(txt)) !== null) {
+        n++;
+        lines.push("#" + n + "  @" + m.index + "  " + JSON.stringify(m[0]) + (m.length > 1 ? "  (" + m.slice(1).map(function (g) { return JSON.stringify(g); }).join(", ") + ")" : ""));
+        if (m[0] === "") re.lastIndex++;
+        if (n >= 200) break;
+      }
+      out.textContent = n === 0 ? t("toolMatches") + ": 0" : t("toolMatches") + ": " + n + "\n" + lines.join("\n");
+    });
+  } else if (id === "hash") {
+    $$("[data-hash]").forEach(function (b) {
+      b.onclick = function () {
+        var algo = b.getAttribute("data-hash");
+        if (!window.crypto || !crypto.subtle) { toolOut(t("toolInvalid")); return; }
+        shaHex(algo, toolIn()).then(function (hex) { toolOut(hex); }).catch(function (e) { toolOut(t("toolInvalid") + ": " + e.message); });
+      };
+    });
+  } else if (id === "uuid") {
+    var genN = function (n) { var arr = []; for (var i = 0; i < n; i++) arr.push(genUuid()); toolOut(arr.join("\n")); };
+    on("tl-gen1", function () { genN(1); }); on("tl-gen5", function () { genN(5); }); on("tl-gen10", function () { genN(10); });
+  } else if (id === "time") {
+    on("tl-now", function () { var a = $("#tool-in"); if (a) a.value = String(Math.floor(Date.now() / 1000)); });
+    on("tl-run", function () {
+      var v = toolIn().trim(); if (!v) return;
+      if (/^-?\d+$/.test(v)) {
+        var n = parseInt(v, 10), ms = Math.abs(n) < 1e11 ? n * 1000 : n, d = new Date(ms);
+        toolOut(isNaN(d.getTime()) ? t("toolInvalid") : d.toLocaleString() + "\n" + d.toISOString());
+      } else {
+        var d2 = new Date(v);
+        toolOut(isNaN(d2.getTime()) ? t("toolInvalid") : String(Math.floor(d2.getTime() / 1000)) + " (s)\n" + String(d2.getTime()) + " (ms)");
+      }
+    });
+  } else if (id === "pass") {
+    on("tl-gen", function () {
+      var len = parseInt(($("#tl-len") || {}).value || "16", 10); if (!(len > 0)) len = 16; if (len > 128) len = 128;
+      var chars = "abcdefghijklmnopqrstuvwxyz";
+      if ($("#tl-upper") && $("#tl-upper").checked) chars += "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      if ($("#tl-digits") && $("#tl-digits").checked) chars += "0123456789";
+      if ($("#tl-symbols") && $("#tl-symbols").checked) chars += "!@#$%^&*()-_=+[]{};:,.<>?";
+      var rnd = new Uint32Array(len); crypto.getRandomValues(rnd);
+      var out = ""; for (var i = 0; i < len; i++) out += chars[rnd[i] % chars.length];
+      toolOut(out);
+    });
+  } else if (id === "color") {
+    on("tl-run", function () {
+      var rgb = hexToRgb(($("#tl-hex") || {}).value || "");
+      if (!rgb) { toolOut(t("toolInvalid")); return; }
+      var hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+      var sw = $("#tl-swatch"); if (sw) sw.style.background = "rgb(" + rgb.r + "," + rgb.g + "," + rgb.b + ")";
+      toolOut("HEX  #" + [rgb.r, rgb.g, rgb.b].map(function (x) { return ("0" + x.toString(16)).slice(-2); }).join("") +
+        "\nRGB  rgb(" + rgb.r + ", " + rgb.g + ", " + rgb.b + ")" +
+        "\nHSL  hsl(" + hsl.h + ", " + hsl.s + "%, " + hsl.l + "%)");
+    });
+  }
+}
+
 /* ---------- render dispatcher ---------- */
 function render() {
   applyPrefs();
@@ -2610,6 +2821,7 @@ function render() {
   else if (state.view === "article") renderArticle(state.viewParam);
   else if (state.view === "writeArticle") renderWriteArticle(state.viewParam);
   else if (state.view === "myAnalytics") renderMyAnalytics();
+  else if (state.view === "tools") renderTools();
   else if (state.view === "post") renderPost(state.viewParam);
   else renderHome();
   if (state.composeOpen) renderComposeModal();

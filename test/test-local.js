@@ -446,6 +446,7 @@ async function main() {
     check('portfolio + 2FA styles exist', css.text.includes('.skill-chip') && css.text.includes('.pf-section') && css.text.includes('.tfa-codes') && css.text.includes('.exp-item') && css.text.includes('.proj-card'));
     check('client: companies browse + page + gold badge + company form', appJs.text.includes('renderCompanies') && appJs.text.includes('renderCompany(') && appJs.text.includes('renderCompanyForm') && appJs.text.includes('function goldBadge') && appJs.text.includes('/api/companies/') && appJs.text.includes('data-comp-follow') && appJs.text.includes('#/company/'));
     check('client: job form has a company picker (post as a company)', appJs.text.includes('nj-company-id') && appJs.text.includes('/api/companies?mine=1') && appJs.text.includes('postJobAsCompany') && appJs.text.includes('company_id'));
+    check('client: dev tools hub (مساعد) with 10 client-side tools', appJs.text.includes('renderTools') && appJs.text.includes('renderToolPanel') && appJs.text.includes('DEV_TOOLS') && appJs.text.includes('nav-koby') && appJs.text.includes('#/tools') && appJs.text.includes('toolJson') && appJs.text.includes('genUuid') && appJs.text.includes('shaHex'));
     check('client: job cards show the linked company with a gold badge', appJs.text.includes('j.company') && appJs.text.includes('goldBadge(j.company)') && appJs.text.includes('data-comp-link'));
     check('client: gold badge + company logo styles exist', css.text.includes('.g-badge') && css.text.includes('color:#d4a017') && css.text.includes('.company-logo') && css.text.includes('.company-logo-fallback'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
@@ -457,6 +458,7 @@ async function main() {
     check('i18n carries the new feature strings (ar + en)', i18nJs.text.includes('notifications: "الإشعارات"') && i18nJs.text.includes('notifications: "Notifications"') && i18nJs.text.includes('myAnalytics: "إحصائياتي"') && i18nJs.text.includes('createCommunity: "Create community"') && i18nJs.text.includes('quote: "اقتباس"') && i18nJs.text.includes('quote: "Quote"') && i18nJs.text.includes('notifQuote: "اقتبس منشورك"') && i18nJs.text.includes('notifQuote: "quoted your post"'));
     check('i18n carries 2FA + portfolio strings (ar + en)', i18nJs.text.includes('twoFactorSetup: "تفعيل التحقق بخطوتين"') && i18nJs.text.includes('twoFactorSetup: "Turn on two-factor authentication"') && i18nJs.text.includes('portfolio: "البورتفوليو"') && i18nJs.text.includes('portfolio: "Portfolio"') && i18nJs.text.includes('twoFactorWrongCode: "الرمز غير صحيح، حاول مرة أخرى"') && i18nJs.text.includes('twoFactorWrongCode: "Wrong code, try again"'));
     check('i18n carries company strings (ar + en)', i18nJs.text.includes('companies: "الشركات"') && i18nJs.text.includes('companies: "Companies"') && i18nJs.text.includes('createCompany: "إنشاء شركة"') && i18nJs.text.includes('createCompany: "Create company"') && i18nJs.text.includes('companyVerified: "شركة موثّقة"') && i18nJs.text.includes('companyVerified: "Verified company"') && i18nJs.text.includes('requestVerification: "طلب التوثيق"') && i18nJs.text.includes('requestVerification: "Request verification"'));
+    check('i18n carries dev tools strings (ar + en)', i18nJs.text.includes('devTools: "مساعد"') && i18nJs.text.includes('devTools: "Assistant"') && i18nJs.text.includes('toolJson: "منسّق JSON"') && i18nJs.text.includes('toolJson: "JSON formatter"') && i18nJs.text.includes('toolRegex: "اختبار Regex"') && i18nJs.text.includes('toolRegex: "Regex tester"') && i18nJs.text.includes('toolHash: "توليد هاش"') && i18nJs.text.includes('toolHash: "Hash generator"'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -925,7 +927,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=7)', home.text.includes('/style.css?v=7') && home.text.includes('/app.js?v=7'));
+    check('index.html references the new asset versions (?v=8)', home.text.includes('/style.css?v=8') && home.text.includes('/app.js?v=8'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {
