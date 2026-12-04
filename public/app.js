@@ -843,9 +843,9 @@ function layout(mainHtml, opts) {
     '<div class="app">' +
     '<aside class="sidebar">' +
     '<div class="logo-row"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>' +
-    nav +
-    '<button class="compose-btn" id="side-compose">' + ICONS.pen + ' <span class="lbl">' + esc(t("compose")) + "</span></button>" +
     '<button class="side-user" id="side-user-btn">' + avatarHtml(state.user) + '<span class="who"><div class="bold">' + esc(state.user ? state.user.name : "") + ' ' + verifiedBadge(state.user) + '</div><div class="muted small">@' + esc(state.user ? state.user.handle : "") + '</div></span></button>' +
+    '<nav class="side-nav">' + nav + '</nav>' +
+    '<button class="compose-btn" id="side-compose">' + ICONS.pen + ' <span class="lbl">' + esc(t("compose")) + "</span></button>" +
     "</aside>" +
     '<main class="main">' + mainHtml + "</main>" +
     (opts.rail === false ? "" : '<aside class="rail" id="rail"></aside>') +

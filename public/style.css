@@ -37,13 +37,17 @@ img{max-width:100%}
 
 /* ---------- layout ---------- */
 .app{display:flex;justify-content:center;min-height:100vh}
-.sidebar{width:275px;padding:8px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:2px}
-.logo-row{display:flex;align-items:center;gap:10px;padding:12px;border-radius:999px}
+.sidebar{width:275px;padding:8px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:2px;overflow:hidden}
+.logo-row{display:flex;align-items:center;gap:10px;padding:12px;border-radius:999px;flex:none}
 .logo-row img{width:42px;height:42px;border-radius:50%;object-fit:cover}
 .logo-row .mark{font-size:26px;font-weight:800}
 .logo-row .mark b{color:var(--accent)}
-.nav-item{display:flex;align-items:center;gap:16px;padding:12px 16px;border-radius:999px;
+.nav-item{display:flex;align-items:center;gap:16px;padding:10px 14px;border-radius:999px;
   font-size:20px;font-weight:400;color:var(--text);background:none;border:0;width:100%;text-align:start}
+/* The nav list scrolls inside the sidebar: logo + user chip (top) and the
+   Post button (bottom) stay visible on short screens instead of the user
+   chip sliding below the fold. */
+.side-nav{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
 .nav-item:hover{background:var(--surface3)}
 .nav-item.active{font-weight:800}
 .nav-item svg{width:26px;height:26px;flex:none}
@@ -51,12 +55,15 @@ img{max-width:100%}
 /* X-style Post button: black pill in light mode, white pill in dark mode.
    The pen icon MUST be sized — an unsized SVG defaults to 300x150 and
    blew the button up into a giant circle. */
-.compose-btn{margin:14px 0;background:var(--text);color:var(--bg);border:0;border-radius:999px;
+.compose-btn{margin:14px 0;background:var(--text);color:var(--bg);border:0;border-radius:999px;flex:none;
   padding:14px;font-size:17px;font-weight:700;width:100%;
   display:flex;align-items:center;justify-content:center;gap:8px}
 .compose-btn:hover{opacity:.9}
 .compose-btn svg{width:24px;height:24px;flex:none}
-.side-user{margin-top:auto;display:flex;align-items:center;gap:10px;padding:10px;border-radius:999px;border:0;background:none;color:var(--text);width:100%;text-align:start}
+/* The account chip sits at the TOP of the sidebar now (under the logo),
+   so it is always visible — it used to sit at the bottom and slide below
+   the fold on short screens. */
+.side-user{display:flex;align-items:center;gap:10px;padding:10px;border-radius:999px;border:0;background:none;color:var(--text);width:100%;text-align:start;flex:none;margin-bottom:4px}
 .side-user:hover{background:var(--surface3)}
 .main{width:600px;min-height:100vh;border-inline:1px solid var(--border)}
 .rail{width:350px;padding:8px 16px;position:sticky;top:0;height:100vh;overflow:auto}
