@@ -392,6 +392,8 @@ function go(view, param) {
   else if (view === "post" && param) h = "#/post/" + param;
   else if (view === "search") h = "#/search?q=" + encodeURIComponent(param || "");
   else if (view === "tools") h = "#/tools";
+  else if (view === "login") h = "#/login";
+  else if (view === "signup") h = "#/signup";
   if (h !== (location.hash || "")) { state._skipHash = true; location.hash = h; }
   render();
 }
@@ -406,11 +408,14 @@ function parseHash() {
   var mp = h.match(/^#\/post\/(\d+)/); if (mp) return { view: "post", param: mp[1] };
   if (h.indexOf("#/search") === 0) { var q = ""; var qm = h.match(/q=([^&]*)/); if (qm) q = decodeURIComponent(qm[1]); return { view: "search", param: q }; }
   if (h === "#/tools" || h.indexOf("#/tools") === 0) return { view: "tools" };
+  if (h === "#/login" || h.indexOf("#/login") === 0) return { view: "login" };
+  if (h === "#/signup" || h.indexOf("#/signup") === 0) return { view: "signup" };
   return null;
 }
 window.addEventListener("hashchange", function () {
   if (state._skipHash) { state._skipHash = false; return; }
   var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
+  else if (r && !state.user && (r.view === "login" || r.view === "signup")) { state.view = r.view; render(); }
 });
 /* Escape closes the compose modal (asks first if the draft has content) —
    but if the emoji picker is open, Escape closes the picker first. */
@@ -434,7 +439,7 @@ document.addEventListener("click", function (ev) {
 async function signOut() {
   try { await api("/api/auth/signout", { method: "POST" }); } catch (e) {}
   state.token = null; state.user = null; localStorage.removeItem("coders_token");
-  go("signin");
+  go("login");
 }
 async function boot() {
   applyPrefs();
@@ -476,64 +481,110 @@ async function boot() {
       return;
     } catch (e) { state.token = null; localStorage.removeItem("coders_token"); }
   }
-  go("signin");
+  // Logged out with no usable token: the login page, unless the URL
+  // already points at the signup page (#/signup).
+  var r0 = parseHash(); go(r0 && r0.view === "signup" ? "signup" : "login");
 }
 function freshWizard() {
   return { step: 1, dobDay: "", dobMonth: "", dobYear: "", gender: "", name: state.user ? state.user.name : "", handle: "", handleState: null, password: "", discoverable: true, interests: [], suggestions: [], avatar: null };
 }
 
-/* ---------- sign-in screen ---------- */
-function renderSignin() {
-  var root = $("#app");
-  root.innerHTML =
-    '<div class="center-wrap"><div class="auth-card">' +
+/* ---------- login + signup screens (separate pages) ---------- */
+/* Login (#/login): email + password, or Google. It never creates an
+   account — a mistyped email gets "no account" instead of a silent
+   new account. Signup (#/signup): email only (or Google); after
+   that the onboarding wizard walks the new account through the
+   steps one by one (date of birth, name + username + password, …).
+   The Google button is the real OAuth flow on both pages. */
+function handleAuthSuccess(d) {
+  // 2FA (opt-in only): a 2FA-enabled account gets a challenge, not
+  // a token — show the code screen; accounts without 2FA sign in
+  // exactly as before.
+  if (d.needs2fa) { state.twoFaChallenge = d.challenge; go("2fa"); return; }
+  state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
+  loadServerPrefs();
+  if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
+  else go("home");
+}
+function authShell(title, sub, inner) {
+  return '<div class="center-wrap"><div class="auth-card">' +
     '<img class="mascot" src="' + escAttr(A.mascot || "") + '" alt="Koby">' +
-    '<h1>' + esc(t("signinTitle")) + '</h1><p class="muted">' + esc(t("signinSub")) + '</p>' +
-    '<form id="signin-form" style="text-align:start">' +
-    '<label>' + esc(t("name")) + '</label><input id="si-name" type="text" placeholder="' + escAttr(t("namePh")) + '" autocomplete="name">' +
-    '<label>' + esc(t("email")) + '</label><input id="si-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
+    '<h1>' + esc(title) + '</h1><p class="muted">' + esc(sub) + '</p>' + inner + "</div></div>";
+}
+function googleBtnHtml() {
+  return '<button class="google-btn" id="au-google"><svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-6-2.2-7-5.1L1.2 17.2C3.2 21.2 7.3 24 12 24z"/><path fill="#FBBC05" d="M5 14.3c-.2-.7-.4-1.5-.4-2.3s.2-1.6.4-2.3L1.2 6.8C.4 8.4 0 10.1 0 12s.4 3.6 1.2 5.2L5 14.3z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.2 2.8 1.2 6.8L5 9.7c1-2.9 3.8-5 7-5z"/></svg>' + esc(t("googleBtn")) + "</button>" +
+    '<div class="google-note">' + esc(t("googleNote")) + "</div>";
+}
+function langToggleHtml(id) {
+  return '<div style="margin-top:10px"><button class="link-btn" id="' + id + '">' + (state.lang === "ar" ? "English" : "العربية") + "</button></div>";
+}
+function renderLogin() {
+  var root = $("#app");
+  root.innerHTML = authShell(t("loginTitle"), t("loginSub"),
+    '<form id="lg-form" style="text-align:start">' +
+    '<label>' + esc(t("email")) + '</label><input id="lg-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
     '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
-    '<label>' + esc(t("password")) + '</label><input id="si-pass" type="password" placeholder="' + escAttr(t("passwordPh")) + '" autocomplete="current-password">' +
-    '<div class="small muted" style="margin-top:6px">' + esc(t("passwordHint")) + '</div>' +
-    '<div id="si-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<label>' + esc(t("password")) + '</label><input id="lg-pass" type="password" placeholder="' + escAttr(t("passwordPh")) + '" autocomplete="current-password">' +
+    '<div id="lg-err" class="err-msg" style="margin-top:10px"></div>' +
     '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("signinBtn")) + '</button>' +
     '</form>' +
-    '<button class="google-btn" id="si-google"><svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.2-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-6-2.2-7-5.1L1.2 17.2C3.2 21.2 7.3 24 12 24z"/><path fill="#FBBC05" d="M5 14.3c-.2-.7-.4-1.5-.4-2.3s.2-1.6.4-2.3L1.2 6.8C.4 8.4 0 10.1 0 12s.4 3.6 1.2 5.2L5 14.3z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.2 2.8 1.2 6.8L5 9.7c1-2.9 3.8-5 7-5z"/></svg>' + esc(t("googleBtn")) + '</button>' +
-    '<div class="google-note">' + esc(t("googleNote")) + '</div>' +
-    '<div style="margin-top:18px"><button class="link-btn" id="si-lang">' + (state.lang === "ar" ? "English" : "العربية") + '</button></div>' +
-    '</div></div>';
-  $("#si-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
-  function doSignin(provider) {
-    var name = $("#si-name").value.trim();
-    var email = $("#si-email").value.trim().toLowerCase();
-    var errEl = $("#si-err");
-    if (name.length < 2) { errEl.textContent = t("nameMin"); return; }
-    if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
-    errEl.textContent = "";
-    // Password: sent only when typed. Email-registered accounts set a
-    // password during onboarding, so signing in without it is a 401;
-    // Google-registered accounts have no password and sign in empty.
-    var pwEl = $("#si-pass");
-    var body = { name: name, email: email, provider: provider };
-    if (pwEl && pwEl.value) body.password = pwEl.value;
-    api("/api/auth/signin", { method: "POST", body: body })
-      .then(function (d) {
-        // 2FA (opt-in only): a 2FA-enabled account gets a challenge, not
-        // a token — show the code screen; accounts without 2FA sign in
-        // exactly as before.
-        if (d.needs2fa) { state.twoFaChallenge = d.challenge; go("2fa"); return; }
-        state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
-        loadServerPrefs();
-        if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
-        else go("home");
-      })
-      .catch(function (e) { errEl.textContent = e.status === 401 ? t("wrongPassword") : (e.message || t("errorGeneric")); });
-  }
-  $("#signin-form").addEventListener("submit", function (ev) { ev.preventDefault(); doSignin("email"); });
+    googleBtnHtml() +
+    '<div style="margin-top:18px"><button class="link-btn" id="lg-signup">' + esc(t("noAccount")) + '</button></div>' +
+    langToggleHtml("lg-lang"));
+  $("#lg-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
+  $("#lg-signup").onclick = function () { go("signup"); };
   // Real Google OAuth: the server redirects to accounts.google.com and
   // back with a session token in the URL fragment (handled in boot()).
-  $("#si-google").onclick = function () { location.href = "/api/auth/google"; };
-  if (state.googleError) { state.googleError = false; var ge = $("#si-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
+  $("#au-google").onclick = function () { location.href = "/api/auth/google"; };
+  $("#lg-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var email = $("#lg-email").value.trim().toLowerCase();
+    var errEl = $("#lg-err");
+    if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
+    var pw = $("#lg-pass").value;
+    if (!pw) { errEl.textContent = t("passwordRequired"); return; }
+    errEl.textContent = "";
+    api("/api/auth/signin", { method: "POST", body: { email: email, password: pw, provider: "email", mode: "login" } })
+      .then(handleAuthSuccess)
+      .catch(function (e) {
+        errEl.textContent = e.status === 404 ? t("loginNoAccount")
+          : e.status === 401 ? t("wrongPassword")
+          : (e.status === 403 && (e.message || "").indexOf("Google") >= 0) ? t("loginUseGoogle")
+          : (e.message || t("errorGeneric"));
+      });
+  });
+  if (state.googleError) { state.googleError = false; var ge = $("#lg-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
+  var em = $("#lg-email"); if (em) em.focus();
+}
+function renderSignup() {
+  var root = $("#app");
+  root.innerHTML = authShell(t("signupTitle"), t("signupSub"),
+    '<form id="su-form" style="text-align:start">' +
+    '<label>' + esc(t("email")) + '</label><input id="su-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
+    '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
+    '<div id="su-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("signupBtn")) + '</button>' +
+    '</form>' +
+    googleBtnHtml() +
+    '<div style="margin-top:18px"><button class="link-btn" id="su-login">' + esc(t("haveAccount")) + '</button></div>' +
+    langToggleHtml("su-lang"));
+  $("#su-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
+  $("#su-login").onclick = function () { go("login"); };
+  $("#au-google").onclick = function () { location.href = "/api/auth/google"; };
+  $("#su-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var email = $("#su-email").value.trim().toLowerCase();
+    var errEl = $("#su-err");
+    if (!/^[^\s@]+@gmail\.com$/.test(email)) { errEl.textContent = t("emailGmail"); return; }
+    errEl.textContent = "";
+    api("/api/auth/signin", { method: "POST", body: { email: email, provider: "email", mode: "signup" } })
+      .then(handleAuthSuccess)
+      .catch(function (e) {
+        errEl.textContent = e.status === 409 ? t("signupExists") : (e.message || t("errorGeneric"));
+      });
+  });
+  if (state.googleError) { state.googleError = false; var ge = $("#su-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
+  var em2 = $("#su-email"); if (em2) em2.focus();
 }
 
 /* ---------- two-factor code screen ---------- */
@@ -566,7 +617,7 @@ function renderTwoFactor(challenge) {
     $("#tfa-label").textContent = backup ? t("twoFactorBackupCode") : t("twoFactorCode");
     input.focus();
   };
-  $("#tfa-back").onclick = function () { state.twoFaChallenge = null; go("signin"); };
+  $("#tfa-back").onclick = function () { state.twoFaChallenge = null; go("login"); };
   $("#tfa-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
     var code = input.value.trim();
@@ -575,15 +626,12 @@ function renderTwoFactor(challenge) {
     errEl.textContent = "";
     api("/api/auth/2fa/verify", { method: "POST", body: { challenge: challenge, code: code } })
       .then(function (d) {
-        state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
         state.twoFaChallenge = null;
-        loadServerPrefs();
-        if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
-        else go("home");
+        handleAuthSuccess(d);
       })
       .catch(function (e) {
         errEl.textContent = (e.message || "").indexOf("too many") >= 0 ? t("twoFactorTooMany") : t("twoFactorWrongCode");
-        if ((e.message || "").indexOf("too many") >= 0) setTimeout(function () { state.twoFaChallenge = null; go("signin"); }, 1500);
+        if ((e.message || "").indexOf("too many") >= 0) setTimeout(function () { state.twoFaChallenge = null; go("login"); }, 1500);
       });
   });
   input.focus();
@@ -2794,7 +2842,7 @@ function render() {
   if (state.view !== "home") stopFeedPoll();
   if (state.view !== "chat") stopDmPoll();
   var oldModal = document.getElementById("compose-modal-root"); if (oldModal) oldModal.remove();
-  if (!state.user) { state.composeOpen = false; if (state.view === "2fa" && state.twoFaChallenge) renderTwoFactor(state.twoFaChallenge); else renderSignin(); return; }
+  if (!state.user) { state.composeOpen = false; if (state.view === "2fa" && state.twoFaChallenge) renderTwoFactor(state.twoFaChallenge); else if (state.view === "signup") renderSignup(); else renderLogin(); return; }
   if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
   if (state.view === "wizard") { renderWizard(); return; }
   /* Legacy "compose" view (e.g. a stale in-memory state): the full-page

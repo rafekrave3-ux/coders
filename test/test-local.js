@@ -447,6 +447,7 @@ async function main() {
     check('client: companies browse + page + gold badge + company form', appJs.text.includes('renderCompanies') && appJs.text.includes('renderCompany(') && appJs.text.includes('renderCompanyForm') && appJs.text.includes('function goldBadge') && appJs.text.includes('/api/companies/') && appJs.text.includes('data-comp-follow') && appJs.text.includes('#/company/'));
     check('client: job form has a company picker (post as a company)', appJs.text.includes('nj-company-id') && appJs.text.includes('/api/companies?mine=1') && appJs.text.includes('postJobAsCompany') && appJs.text.includes('company_id'));
     check('client: dev tools hub (مساعد) with 10 client-side tools', appJs.text.includes('renderTools') && appJs.text.includes('renderToolPanel') && appJs.text.includes('DEV_TOOLS') && appJs.text.includes('nav-koby') && appJs.text.includes('#/tools') && appJs.text.includes('toolJson') && appJs.text.includes('genUuid') && appJs.text.includes('shaHex'));
+    check('client: separate login + signup screens', appJs.text.includes('function renderLogin') && appJs.text.includes('function renderSignup') && appJs.text.includes('mode: "login"') && appJs.text.includes('mode: "signup"') && appJs.text.includes('#/login') && appJs.text.includes('#/signup') && appJs.text.includes('loginTitle') && appJs.text.includes('signupTitle') && !appJs.text.includes('function renderSignin'));
     check('client: job cards show the linked company with a gold badge', appJs.text.includes('j.company') && appJs.text.includes('goldBadge(j.company)') && appJs.text.includes('data-comp-link'));
     check('client: gold badge + company logo styles exist', css.text.includes('.g-badge') && css.text.includes('color:#d4a017') && css.text.includes('.company-logo') && css.text.includes('.company-logo-fallback'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
@@ -459,6 +460,7 @@ async function main() {
     check('i18n carries 2FA + portfolio strings (ar + en)', i18nJs.text.includes('twoFactorSetup: "تفعيل التحقق بخطوتين"') && i18nJs.text.includes('twoFactorSetup: "Turn on two-factor authentication"') && i18nJs.text.includes('portfolio: "البورتفوليو"') && i18nJs.text.includes('portfolio: "Portfolio"') && i18nJs.text.includes('twoFactorWrongCode: "الرمز غير صحيح، حاول مرة أخرى"') && i18nJs.text.includes('twoFactorWrongCode: "Wrong code, try again"'));
     check('i18n carries company strings (ar + en)', i18nJs.text.includes('companies: "الشركات"') && i18nJs.text.includes('companies: "Companies"') && i18nJs.text.includes('createCompany: "إنشاء شركة"') && i18nJs.text.includes('createCompany: "Create company"') && i18nJs.text.includes('companyVerified: "شركة موثّقة"') && i18nJs.text.includes('companyVerified: "Verified company"') && i18nJs.text.includes('requestVerification: "طلب التوثيق"') && i18nJs.text.includes('requestVerification: "Request verification"'));
     check('i18n carries dev tools strings (ar + en)', i18nJs.text.includes('devTools: "مساعد"') && i18nJs.text.includes('devTools: "Assistant"') && i18nJs.text.includes('toolJson: "منسّق JSON"') && i18nJs.text.includes('toolJson: "JSON formatter"') && i18nJs.text.includes('toolRegex: "اختبار Regex"') && i18nJs.text.includes('toolRegex: "Regex tester"') && i18nJs.text.includes('toolHash: "توليد هاش"') && i18nJs.text.includes('toolHash: "Hash generator"'));
+    check('i18n carries login/signup strings (ar + en)', i18nJs.text.includes('loginTitle: "تسجيل الدخول إلى كودرز"') && i18nJs.text.includes('loginTitle: "Log in to Coders"') && i18nJs.text.includes('signupTitle: "إنشاء حساب في كودرز"') && i18nJs.text.includes('signupTitle: "Create your Coders account"') && i18nJs.text.includes('loginNoAccount: "لا يوجد حساب بهذا البريد') && i18nJs.text.includes('signupExists: "هذا البريد مسجّل بالفعل'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -894,6 +896,29 @@ async function main() {
     const s1d = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com' });
     check('missing password is rejected for password accounts (401)', s1d.status === 401, JSON.stringify(s1d.json));
 
+    // --- split login / signup pages ---
+    // Login mode never creates an account: unknown email is 404.
+    const lgUnknown = await api('POST', '/api/auth/signin', null, { email: 'nobody@gmail.com', password: 'whatever12', mode: 'login' });
+    check('login mode: unknown email is 404 (no silent register)', lgUnknown.status === 404, JSON.stringify(lgUnknown.json));
+    const lgNoPw = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', mode: 'login' });
+    check('login mode: missing password is 401', lgNoPw.status === 401);
+    const lgWrong = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', password: 'wrong-pass', mode: 'login' });
+    check('login mode: wrong password is 401', lgWrong.status === 401);
+    const lgOk = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
+    check('login mode: correct password signs in', lgOk.status === 200 && !!lgOk.json?.token);
+    // A Google-only account (no password) can never sign in by email.
+    const gOnly = await api('POST', '/api/auth/signin', null, { name: 'GOnly', email: 'gonly@gmail.com', provider: 'google' });
+    check('setup: google-only account created', gOnly.status === 200 && gOnly.json?.onboarded === false);
+    const lgGoogle = await api('POST', '/api/auth/signin', null, { email: 'gonly@gmail.com', password: 'anything12', mode: 'login' });
+    check('login mode: Google-only account cannot sign in with email+password (403)', lgGoogle.status === 403, JSON.stringify(lgGoogle.json));
+    // Signup mode: email alone creates the account, then the wizard.
+    const suNew = await api('POST', '/api/auth/signin', null, { email: 'newsu@gmail.com', mode: 'signup' });
+    check('signup mode: new email creates an account (onboarded=false)', suNew.status === 200 && suNew.json?.onboarded === false && !!suNew.json?.token, JSON.stringify(suNew.json));
+    const suAgain = await api('POST', '/api/auth/signin', null, { email: 'newsu@gmail.com', mode: 'signup' });
+    check('signup mode: half-registered account can re-enter to finish the wizard', suAgain.status === 200 && !!suAgain.json?.token);
+    const suExists = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', mode: 'signup' });
+    check('signup mode: registered email is 409 (log in instead)', suExists.status === 409, JSON.stringify(suExists.json));
+
     // --- admin password reset (no email sender; admin sets it) ---
     const resetNo = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, laylaToken, { password: 'newpass123' });
     check('non-admin cannot reset passwords (403)', resetNo.status === 403);
@@ -927,7 +952,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=8)', home.text.includes('/style.css?v=8') && home.text.includes('/app.js?v=8'));
+    check('index.html references the new asset versions (?v=9)', home.text.includes('/style.css?v=9') && home.text.includes('/app.js?v=9'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {

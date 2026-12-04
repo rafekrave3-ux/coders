@@ -350,24 +350,62 @@ async function createNewUser({ name, email, authProvider }) {
 
 app.post('/api/auth/signin', async (req, res) => {
   try {
-    const { name, email, provider = 'email', password } = req.body || {};
-    if (!name || String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
+    const { name, email, provider = 'email', password, mode } = req.body || {};
     if (!email || !GMAIL_RE.test(String(email))) return bad(res, 400, 'a Gmail address is required');
     const cleanEmail = String(email).toLowerCase();
     const cleanProvider = provider === 'google' ? 'google' : 'email';
     let user = await db.getUserByEmail(cleanEmail);
-    if (user) {
+    // The login and signup pages are separate screens now:
+    // - mode "login": the account must already exist — a mistyped email
+    //   must NOT silently register a new account.
+    // - mode "signup": creates the account from the email alone; the
+    //   name, username and password come from the onboarding wizard,
+    //   one step at a time.
+    // - no mode: the old combined screen (cached clients) — behaviour
+    //   unchanged (name required, auto-create, name kept in sync).
+    if (mode === 'login') {
+      if (!user) return bad(res, 404, 'no account with this email');
       if (user.suspended) return bad(res, 403, 'this account is suspended');
       if (user.password_hash) {
         if (!password || !checkPassword(String(password), user.password_hash)) {
           return bad(res, 401, 'wrong password');
         }
+      } else if (user.auth_provider === 'google') {
+        // Google accounts have no password: email+password must never
+        // sign them in — only the Google button can.
+        return bad(res, 403, 'this account uses Google sign-in');
       }
-      if (String(name).trim() !== user.name) user = await db.updateUser(user.id, { name: String(name).trim() });
-      if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true, role: 'admin' });
+      // Email account whose wizard never set a password yet: let it in —
+      // the wizard (step 2) sets the password.
+    } else if (mode === 'signup') {
+      if (user) {
+        if (user.suspended) return bad(res, 403, 'this account is suspended');
+        // Already registered (has a password or finished onboarding):
+        // point at the login page instead of silently signing in.
+        if (user.password_hash || user.onboarded) return bad(res, 409, 'email already registered');
+        // Half-registered (wizard abandoned before a password was set):
+        // let it back in to finish the steps.
+      } else {
+        // The name comes from the wizard (step 2); until then use the
+        // email prefix as a placeholder the user can edit there.
+        const placeholder = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '') || 'user';
+        user = await createNewUser({ name: placeholder.length >= 2 ? placeholder : `${placeholder}01`, email: cleanEmail, authProvider: cleanProvider });
+      }
     } else {
-      user = await createNewUser({ name: String(name).trim(), email: cleanEmail, authProvider: cleanProvider });
+      if (!name || String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
+      if (user) {
+        if (user.suspended) return bad(res, 403, 'this account is suspended');
+        if (user.password_hash) {
+          if (!password || !checkPassword(String(password), user.password_hash)) {
+            return bad(res, 401, 'wrong password');
+          }
+        }
+        if (String(name).trim() !== user.name) user = await db.updateUser(user.id, { name: String(name).trim() });
+      } else {
+        user = await createNewUser({ name: String(name).trim(), email: cleanEmail, authProvider: cleanProvider });
+      }
     }
+    if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true, role: 'admin' });
     // 2FA (opt-in only): a 2FA-enabled account gets a short-lived
     // challenge instead of a session token — the client shows the code
     // screen and exchanges it at /api/auth/2fa/verify. Accounts without
