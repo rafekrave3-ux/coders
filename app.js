@@ -21,6 +21,7 @@ import {
   buildAuthUrl, exchangeCodeForTokens, verifyIdToken,
 } from './lib/google.js';
 import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
+import { explainCode, geminiConfigured } from './lib/gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -848,6 +849,25 @@ app.post('/api/posts/:id/react', requireAuth, requireOnboarded, async (req, res)
   if (kind) await notifyUser(post.user_id, req.user.id, kind === 'like' ? 'like' : 'reaction', { postId: post.id });
   const counts = (await db.countReactionsBulk([post.id]))[post.id] || {};
   res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
+});
+
+// ---- AI code explainer ("اشرح الكود") ----
+// A code post gets explained once in Arabic by Gemini (free tier) and the
+// explanation is cached in post_explanations, so every later reader gets
+// it instantly without another model call. Without GEMINI_API_KEY the
+// endpoint answers 503 so the client can say the setup is still pending.
+app.post('/api/posts/:id/explain', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const post = await db.getPostById(req.params.id);
+    if (!post) return bad(res, 404, 'post not found');
+    if (post.type !== 'code' || !post.code) return bad(res, 400, 'only code posts can be explained');
+    const cached = await db.getPostExplanation(post.id);
+    if (cached) return res.json({ explanation: cached.explanation, cached: true, model: cached.model || null });
+    if (!geminiConfigured()) return bad(res, 503, 'AI explanations are not configured yet');
+    const text = await explainCode({ code: post.code, lang: post.code_lang });
+    const saved = await db.savePostExplanation(post.id, text, process.env.GEMINI_MODEL || 'gemini-2.0-flash');
+    res.json({ explanation: saved.explanation, cached: false, model: saved.model || null });
+  } catch (e) { console.error(e); bad(res, e.status || 502, e.message || 'could not explain this code'); }
 });
 
 app.post('/api/posts/:id/vote', requireAuth, requireOnboarded, async (req, res) => {

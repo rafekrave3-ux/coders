@@ -342,3 +342,15 @@ create table if not exists user_projects (
   created_at timestamptz not null default now()
 );
 create index if not exists user_projects_user_id_idx on user_projects (user_id);
+
+-- AI code explanations ("اشرح الكود"): one cached Arabic explanation per
+-- code post, generated once by Gemini and read by every reader after that.
+create table if not exists post_explanations (
+  id bigint generated always as identity primary key,
+  post_id bigint not null references posts(id) on delete cascade,
+  explanation text not null,
+  model text,
+  created_at timestamptz not null default now(),
+  unique (post_id)
+);
+create index if not exists post_explanations_post_id_idx on post_explanations (post_id);

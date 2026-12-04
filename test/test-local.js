@@ -55,6 +55,30 @@ function startStubGoogle() {
   });
 }
 
+// --- stub Gemini (code explanations) --------------------------------------
+// The app's Gemini calls are overridable via env, so the explain endpoint
+// runs end to end against this stub instead of Google. geminiHits counts
+// model calls: the second explain of the same post must hit the cache.
+let geminiHits = 0;
+function startStubGemini() {
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url.includes(':generateContent') && req.method === 'POST') {
+        geminiHits += 1;
+        let body = '';
+        req.on('data', (d) => { body += d; });
+        req.on('end', () => {
+          res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'هذا الكود يطبع "أهلاً" في الكونسول.' }] } }] }));
+        });
+        return;
+      }
+      res.statusCode = 404; res.end(JSON.stringify({ error: 'not found' }));
+    });
+    srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+  });
+}
+
 let passed = 0;
 let failed = 0;
 function check(name, cond, extra = '') {
@@ -106,6 +130,7 @@ async function main() {
   await fs.rm(DATA_DIR, { recursive: true, force: true });
   await fs.rm('/tmp/coders-test-data-nogoogle', { recursive: true, force: true });
   const stub = await startStubGoogle();
+  const stubGemini = await startStubGemini();
   const servers = [];
   const server = spawn('node', ['server.js'], {
     cwd: ROOT,
@@ -116,6 +141,8 @@ async function main() {
       GOOGLE_CLIENT_ID: 'test-client-id', GOOGLE_CLIENT_SECRET: 'test-client-secret',
       GOOGLE_TOKEN_URL: `http://127.0.0.1:${stub.port}/token`,
       GOOGLE_TOKENINFO_URL: `http://127.0.0.1:${stub.port}/tokeninfo`,
+      GEMINI_API_BASE: `http://127.0.0.1:${stubGemini.port}`,
+      GEMINI_API_KEY: 'test-key',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -448,6 +475,8 @@ async function main() {
     check('client: job form has a company picker (post as a company)', appJs.text.includes('nj-company-id') && appJs.text.includes('/api/companies?mine=1') && appJs.text.includes('postJobAsCompany') && appJs.text.includes('company_id'));
     check('client: dev tools hub (مساعد) with 10 client-side tools', appJs.text.includes('renderTools') && appJs.text.includes('renderToolPanel') && appJs.text.includes('DEV_TOOLS') && appJs.text.includes('nav-koby') && appJs.text.includes('#/tools') && appJs.text.includes('toolJson') && appJs.text.includes('genUuid') && appJs.text.includes('shaHex'));
     check('client: separate login + signup screens', appJs.text.includes('function renderLogin') && appJs.text.includes('function renderSignup') && appJs.text.includes('mode: "login"') && appJs.text.includes('mode: "signup"') && appJs.text.includes('#/login') && appJs.text.includes('#/signup') && appJs.text.includes('loginTitle') && appJs.text.includes('signupTitle') && !appJs.text.includes('function renderSignin'));
+    check('client: AI code explainer button + box', appJs.text.includes('function explainBoxHtml') && appJs.text.includes('data-explain') && appJs.text.includes('"/explain"') && appJs.text.includes('explainCode') && appJs.text.includes('state.explanations'));
+    check('code explainer styles exist', css.text.includes('.ai-explain') && css.text.includes('.explain-btn') && css.text.includes('.ai-explain-head'));
     check('client: job cards show the linked company with a gold badge', appJs.text.includes('j.company') && appJs.text.includes('goldBadge(j.company)') && appJs.text.includes('data-comp-link'));
     check('client: gold badge + company logo styles exist', css.text.includes('.g-badge') && css.text.includes('color:#d4a017') && css.text.includes('.company-logo') && css.text.includes('.company-logo-fallback'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
@@ -461,6 +490,7 @@ async function main() {
     check('i18n carries company strings (ar + en)', i18nJs.text.includes('companies: "الشركات"') && i18nJs.text.includes('companies: "Companies"') && i18nJs.text.includes('createCompany: "إنشاء شركة"') && i18nJs.text.includes('createCompany: "Create company"') && i18nJs.text.includes('companyVerified: "شركة موثّقة"') && i18nJs.text.includes('companyVerified: "Verified company"') && i18nJs.text.includes('requestVerification: "طلب التوثيق"') && i18nJs.text.includes('requestVerification: "Request verification"'));
     check('i18n carries dev tools strings (ar + en)', i18nJs.text.includes('devTools: "مساعد"') && i18nJs.text.includes('devTools: "Assistant"') && i18nJs.text.includes('toolJson: "منسّق JSON"') && i18nJs.text.includes('toolJson: "JSON formatter"') && i18nJs.text.includes('toolRegex: "اختبار Regex"') && i18nJs.text.includes('toolRegex: "Regex tester"') && i18nJs.text.includes('toolHash: "توليد هاش"') && i18nJs.text.includes('toolHash: "Hash generator"'));
     check('i18n carries login/signup strings (ar + en)', i18nJs.text.includes('loginTitle: "تسجيل الدخول إلى كودرز"') && i18nJs.text.includes('loginTitle: "Log in to Coders"') && i18nJs.text.includes('signupTitle: "إنشاء حساب في كودرز"') && i18nJs.text.includes('signupTitle: "Create your Coders account"') && i18nJs.text.includes('loginNoAccount: "لا يوجد حساب بهذا البريد') && i18nJs.text.includes('signupExists: "هذا البريد مسجّل بالفعل'));
+    check('i18n carries code explainer strings (ar + en)', i18nJs.text.includes('explainCode: "✨ اشرح الكود"') && i18nJs.text.includes('explainCode: "✨ Explain this code"') && i18nJs.text.includes('explainByKoby: "كوبي يشرح لك الكود"') && i18nJs.text.includes('explainNotConfigured: "شرح الكود لسه بيتجهز'));
 
     // --- trends + search + people ---
     const trends = await api('GET', '/api/trends');
@@ -919,6 +949,26 @@ async function main() {
     const suExists = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', mode: 'signup' });
     check('signup mode: registered email is 409 (log in instead)', suExists.status === 409, JSON.stringify(suExists.json));
 
+    // --- AI code explainer ("اشرح الكود") ---
+    const exPost = await api('POST', '/api/posts', adminToken, { type: 'code', content: 'explain me', code: 'console.log("hello")', codeLang: 'js' });
+    check('setup: code post for explaining', exPost.status === 201 && !!exPost.json?.post?.id, JSON.stringify(exPost.json));
+    const exPostId = exPost.json?.post?.id;
+    const exUnauth = await api('POST', `/api/posts/${exPostId}/explain`, null, {});
+    check('explain requires sign-in (401)', exUnauth.status === 401);
+    const exMissing = await api('POST', '/api/posts/999999/explain', adminToken, {});
+    check('explain of a missing post is 404', exMissing.status === 404);
+    const exTextPost = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'just words' });
+    const exText = await api('POST', `/api/posts/${exTextPost.json?.post?.id}/explain`, adminToken, {});
+    check('explain of a text post is 400 (code only)', exText.status === 400);
+    const hits0 = geminiHits;
+    const xp1 = await api('POST', `/api/posts/${exPostId}/explain`, adminToken, {});
+    check('explain generates an Arabic explanation (stub Gemini)', xp1.status === 200 && xp1.json?.cached === false && (xp1.json?.explanation || '').includes('أهلاً'), JSON.stringify(xp1.json));
+    check('explain called the model once', geminiHits === hits0 + 1, `hits ${geminiHits}`);
+    const xp2 = await api('POST', `/api/posts/${exPostId}/explain`, adminToken, {});
+    check('second explain reads the cache (no second model call)', xp2.status === 200 && xp2.json?.cached === true && xp2.json?.explanation === xp1.json?.explanation && geminiHits === hits0 + 1, JSON.stringify(xp2.json));
+    const xpLayla = await api('POST', `/api/posts/${exPostId}/explain`, laylaToken, {});
+    check('another reader gets the same cached explanation', xpLayla.status === 200 && xpLayla.json?.cached === true && xpLayla.json?.explanation === xp1.json?.explanation);
+
     // --- admin password reset (no email sender; admin sets it) ---
     const resetNo = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, laylaToken, { password: 'newpass123' });
     check('non-admin cannot reset passwords (403)', resetNo.status === 403);
@@ -952,7 +1002,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=9)', home.text.includes('/style.css?v=9') && home.text.includes('/app.js?v=9'));
+    check('index.html references the new asset versions (?v=10)', home.text.includes('/style.css?v=10') && home.text.includes('/app.js?v=10'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---
     const noGoogle = spawn('node', ['server.js'], {
@@ -971,6 +1021,25 @@ async function main() {
     check('GET /api/auth/google redirects home without Google env vars', g503.status === 302 && (g503.headers.get('location') || '').includes('google-error=not-configured'), `got ${g503.status} ${g503.headers.get('location')}`);
     const g503cb = await fetch('http://127.0.0.1:3458/api/auth/google/callback?code=x&state=y', { redirect: 'manual' });
     check('callback 503s without Google env vars', g503cb.status === 503);
+
+    // --- AI explainer without a Gemini key: 503 "not configured" ---
+    async function ngApi(method, p, token, body) {
+      const res = await fetch(`http://127.0.0.1:3458${p}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      let json = null; try { json = JSON.parse(text); } catch { /* non-JSON */ }
+      return { status: res.status, json, text };
+    }
+    const ngSignin = await ngApi('POST', '/api/auth/signin', null, { email: 'nokey@gmail.com', mode: 'signup' });
+    const ngToken = ngSignin.json?.token;
+    const ngOnb = await ngApi('POST', '/api/onboarding/complete', ngToken, { birthDate: '2000-01-01', gender: 'male', name: 'NoKey', handle: 'nokey_dev', password: 'nokeypass1' });
+    check('setup: onboarded user on the key-less server', ngOnb.status === 200 && ngOnb.json?.user?.onboarded === true, JSON.stringify(ngOnb.json));
+    const ngPost = await ngApi('POST', '/api/posts', ngToken, { type: 'code', content: 'x', code: 'console.log(1)', codeLang: 'js' });
+    const ngEx = await ngApi('POST', `/api/posts/${ngPost.json?.post?.id}/explain`, ngToken, {});
+    check('explain without a Gemini key is 503 (not configured)', ngEx.status === 503, JSON.stringify(ngEx.json));
 
     const gStart = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
     const loc = gStart.headers.get('location') || '';
@@ -1056,6 +1125,7 @@ async function main() {
   } finally {
     for (const s of servers) s.kill();
     stub.srv.close();
+    stubGemini.srv.close();
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

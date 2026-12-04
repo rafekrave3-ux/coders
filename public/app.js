@@ -1021,6 +1021,12 @@ function quoteCardHtml(q) {
     '<div class="quote-head">' + avatarHtml(qa) + '<span class="nm">' + esc(qa.name || "") + "</span>" + verifiedBadge(qa) + '<span class="hd">@' + esc(qa.handle || "") + "</span></div>" +
     (snippet ? '<div class="quote-text">' + linkify(snippet) + "</div>" : "") + qcode + qimg + "</a>";
 }
+/* AI explanation box under a code post: Koby's small image + the Arabic
+   explanation. Text is escaped (the model must never inject HTML). */
+function explainBoxHtml(text) {
+  return '<div class="ai-explain-head"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span>' + esc(t("explainByKoby")) + '</span></div>' +
+    '<div class="ai-explain-body">' + esc(text).replace(/\n/g, "<br>") + "</div>";
+}
 function postCardHtml(p) {
   var a = p.author || {};
   var imgs = "";
@@ -1034,6 +1040,15 @@ function postCardHtml(p) {
     var nums = lines.map(function (_, i) { return i + 1; }).join("<br>");
     code = '<div class="code-block"><div class="code-head"><span>' + esc(p.code_lang || "code") + '</span><button class="link-btn" data-copy="' + p.id + '">' + ICONS.copy + " " + esc(t("copyCode")) + '</button></div>' +
       '<div class="code-body"><div class="code-lines">' + nums + "</div><pre>" + lines.join("\n") + "</pre></div></div>";
+  }
+  /* AI explainer: "اشرح الكود" under a code post. A post explained earlier
+     in this session (state.explanations) reopens from memory; otherwise the
+     tap asks the server, which answers from its cache when it has one. */
+  var explain = "";
+  if (p.type === "code" && p.code) {
+    var ex = p.explanation || (state.explanations && state.explanations[p.id]);
+    explain = '<button class="link-btn explain-btn" data-explain="' + p.id + '">' + esc(t(ex ? "hideExplanation" : "explainCode")) + "</button>" +
+      '<div class="ai-explain' + (ex ? "" : " hidden") + '" data-explain-box="' + p.id + '">' + (ex ? explainBoxHtml(ex) : "") + "</div>";
   }
   var poll = "";
   if (p.type === "poll" && p.pollOptions) {
@@ -1055,7 +1070,7 @@ function postCardHtml(p) {
     '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span>' + verifiedBadge(a) + '</a>' +
     '<span class="hd">@' + esc(a.handle || "") + '</span><span class="tm">' + fmtTime(p.created_at) + "</span></div>" +
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
-    badges + code + poll + imgs + quote +
+    badges + code + explain + poll + imgs + quote +
     '<div class="actions">' +
     '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
     '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
@@ -1125,6 +1140,28 @@ function bindPostCards(root) {
     b.onclick = function () {
       var postEl = b.closest(".post"); var pre = postEl ? postEl.querySelector("pre") : null;
       if (pre && navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(function () { toast(t("copied")); });
+    };
+  });
+  $$("[data-explain]", root).forEach(function (b) {
+    b.onclick = function () {
+      var pid = b.getAttribute("data-explain");
+      var box = root.querySelector('[data-explain-box="' + pid + '"]');
+      if (!box) return;
+      // Already explained: just toggle the box open/closed.
+      if (box.innerHTML) { box.classList.toggle("hidden"); b.textContent = box.classList.contains("hidden") ? t("explainCode") : t("hideExplanation"); return; }
+      b.textContent = t("explaining"); b.disabled = true;
+      api("/api/posts/" + pid + "/explain", { method: "POST" })
+        .then(function (d) {
+          state.explanations = state.explanations || {};
+          state.explanations[pid] = d.explanation || "";
+          b.disabled = false; b.textContent = t("hideExplanation");
+          box.innerHTML = explainBoxHtml(d.explanation || "");
+          box.classList.remove("hidden");
+        })
+        .catch(function (e) {
+          b.disabled = false; b.textContent = t("explainCode");
+          toast(e.status === 503 ? t("explainNotConfigured") : (e.message || t("errorGeneric")));
+        });
     };
   });
   $$("[data-vote]", root).forEach(function (b) {
