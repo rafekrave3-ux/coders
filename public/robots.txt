@@ -1,3 +1,4 @@
 User-agent: *
 Allow: /
 Sitemap: https://codersapp.site/sitemap.xml
+Sitemap: https://codersapp.site/sitemap-posts.xml

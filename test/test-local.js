@@ -239,9 +239,11 @@ async function main() {
     check('setup: post inside a community', seoCommPost.status === 201 && seoCommPost.json?.post?.id);
     const seoCommPage = await apiRaw('GET', `/post/${seoCommPost.json.post.id}`);
     check('public page still renders a community post by id (same as the API)', seoCommPage.status === 200);
-    const seoMap = await api('GET', '/sitemap.xml');
-    check('dynamic sitemap lists static pages + public posts', seoMap.status === 200 && (seoMap.text || '').includes('https://codersapp.site/about') && seoMap.text.includes(`https://codersapp.site/post/${seoId}`) && seoMap.text.includes(`https://codersapp.site/post/${seoCode.json.post.id}`), (seoMap.text || '').slice(0, 300));
-    check('dynamic sitemap excludes scheduled + community posts', !seoMap.text.includes(`https://codersapp.site/post/${seoSchedId}`) && !seoMap.text.includes(`https://codersapp.site/post/${seoCommPost.json.post.id}`));
+    const seoMap = await api('GET', '/sitemap-posts.xml');
+    check('dynamic posts sitemap lists public posts', seoMap.status === 200 && (seoMap.text || '').includes(`https://codersapp.site/post/${seoId}`) && seoMap.text.includes(`https://codersapp.site/post/${seoCode.json.post.id}`), (seoMap.text || '').slice(0, 300));
+    check('dynamic posts sitemap excludes scheduled + community posts', !seoMap.text.includes(`https://codersapp.site/post/${seoSchedId}`) && !seoMap.text.includes(`https://codersapp.site/post/${seoCommPost.json.post.id}`));
+    const seoMapStatic = await api('GET', '/sitemap.xml');
+    check('static sitemap still serves the 7 static pages', seoMapStatic.status === 200 && (seoMapStatic.text || '').includes('https://codersapp.site/about'));
 
     // --- posts ---
     const p1 = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'Hello Coders! #test' });

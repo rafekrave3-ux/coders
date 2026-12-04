@@ -755,11 +755,12 @@ app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res
 // and here there is no author, so scheduled posts always 404.
 // Served through the vercel.json rewrite "/post/:id" -> /api/index
 // (only /api/* reaches Express on Vercel).
-// GET /sitemap.xml is generated the same way (same URL as before, now
-// dynamic): the 7 static pages + the newest 500 public posts.
-// Community posts are excluded from the sitemap — communities are
-// in-app spaces, not public content. The static public/sitemap.xml
-// file stays as a fallback if the rewrite is ever removed.
+// GET /sitemap-posts.xml is generated on the fly: the newest 500 public
+// posts. Community posts are excluded — communities are in-app spaces,
+// not public content. It lives at its own URL because Vercel serves the
+// static public/sitemap.xml file (the 7 static pages) before any
+// rewrite, so a dynamic /sitemap.xml can never win; robots.txt lists
+// both sitemaps and Google reads both.
 function escHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -839,27 +840,17 @@ app.get('/post/:id', async (req, res) => {
   } catch (e) { console.error(e); res.status(500).send(publicNotFoundHtml()); }
 });
 
-const SITEMAP_STATIC = [
-  { loc: `${SITE_URL}/`, changefreq: 'daily', priority: '1.0' },
-  { loc: `${SITE_URL}/about`, changefreq: 'monthly', priority: '0.6' },
-  { loc: `${SITE_URL}/faq`, changefreq: 'monthly', priority: '0.6' },
-  { loc: `${SITE_URL}/privacy`, changefreq: 'monthly', priority: '0.4' },
-  { loc: `${SITE_URL}/terms`, changefreq: 'monthly', priority: '0.4' },
-  { loc: `${SITE_URL}/contact`, changefreq: 'monthly', priority: '0.5' },
-  { loc: `${SITE_URL}/ads`, changefreq: 'monthly', priority: '0.5' },
-];
-app.get('/sitemap.xml', async (req, res) => {
+app.get('/sitemap-posts.xml', async (req, res) => {
   try {
     const today = new Date().toISOString().slice(0, 10);
     let posts = [];
     try { posts = await db.listFeed({ tab: 'foryou', viewerId: null, limit: 500, offset: 0 }); }
     catch (e) { console.error('[sitemap] listFeed failed:', e.message); }
     const pub = (posts || []).filter((p) => p.community_id == null);
-    const staticXml = SITEMAP_STATIC.map((u) => `  <url><loc>${u.loc}</loc><lastmod>${u.loc === `${SITE_URL}/` ? today : '2026-12-04'}</lastmod><changefreq>${u.changefreq}</changefreq><priority>${u.priority}</priority></url>`).join('\n');
     const postXml = pub.map((p) => `  <url><loc>${SITE_URL}/post/${p.id}</loc><lastmod>${String(p.created_at || '').slice(0, 10) || today}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`).join('\n');
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${staticXml}\n${postXml}\n</urlset>`);
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${postXml}\n</urlset>`);
   } catch (e) { console.error(e); bad(res, 500, 'sitemap failed'); }
 });
 
