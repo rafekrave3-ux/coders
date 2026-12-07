@@ -437,8 +437,13 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 .ai-explain-head img{width:26px;height:26px;border-radius:50%}
 .ai-explain-body{font-size:14px;line-height:1.8}
 /* "اسأل كوبي" chat page — Muse-style: centered column, rounded bubbles,
-   animated Koby avatar (idle bob, excited wiggle while writing), sticky
-   pill composer. Chat list is a side panel on desktop, collapsible on mobile. */
+   animated Koby avatar (idle bob, excited wiggle while writing), composer
+   pinned to the viewport bottom. The AI view is a full-height flex shell:
+   hero on top, messages scroll inside, composer outside the scroll area
+   so it stays visible like the Muse input bar (100dvh rides above the
+   mobile keyboard). Chat list is a side panel on desktop, collapsible on mobile. */
+.ai-shell{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
+.ai-topbar{flex:none}
 .ai-hero{display:flex;align-items:center;gap:12px;padding:10px 16px}
 .ai-hero-txt{flex:1;min-width:0}
 .ai-hero h1{padding:0;font-size:18px}
@@ -450,16 +455,16 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 .koby-avatar.writing{animation:koby-wiggle .9s ease-in-out infinite}
 @keyframes koby-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
 @keyframes koby-wiggle{0%,100%{transform:rotate(-6deg) translateY(0)}25%{transform:rotate(5deg) translateY(-4px)}50%{transform:rotate(-4deg) translateY(-7px)}75%{transform:rotate(4deg) translateY(-3px)}}
-.ai-page{display:flex;justify-content:center}
-.ai-wrap{display:flex;gap:16px;align-items:flex-start;width:100%;max-width:980px;margin:0 auto}
-.ai-list{width:260px;flex:none}
+.ai-page{flex:1;min-height:0;display:flex;justify-content:center;padding:16px 16px 0}
+.ai-wrap{flex:1;min-height:0;display:flex;gap:16px;align-items:stretch;width:100%;max-width:980px;margin:0 auto}
+.ai-list{width:260px;flex:none;min-height:0;overflow-y:auto}
 .ai-chat-item{display:flex;align-items:center;gap:8px;width:100%;text-align:start;background:none;border:1px solid transparent;border-radius:10px;padding:10px;cursor:pointer;color:var(--text)}
 .ai-chat-item:hover{background:var(--surface2)}
 .ai-chat-item.active{background:var(--surface2);border-color:var(--border)}
 .ai-chat-item .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ai-chat-item .del{background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px;line-height:1;padding:0 2px}
-.ai-main{flex:1;min-width:0;max-width:720px;display:flex;flex-direction:column}
-.ai-msgs{flex:1;overflow-y:auto;padding:8px 4px;max-height:62vh}
+.ai-main{flex:1;min-width:0;max-width:720px;display:flex;flex-direction:column;min-height:0}
+.ai-msgs{flex:1;min-height:0;overflow-y:auto;padding:8px 4px}
 .ai-row{align-items:flex-start;gap:8px}
 .ai-row .msg-bubble{max-width:calc(100% - 46px)}
 .ai-empty{display:flex;flex-direction:column;align-items:center;gap:16px;padding:48px 16px;text-align:center;color:var(--muted)}
@@ -467,7 +472,7 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 .ai-empty-txt{font-size:15px;line-height:1.9;max-width:420px}
 .ai-code{background:#0d1117;color:#e6edf3;border-radius:10px;padding:12px;overflow-x:auto;font-size:13px;line-height:1.6;margin:8px 0;white-space:pre;direction:ltr;text-align:left;unicode-bidi:isolate}
 .ai-inline{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:1px 6px;font-size:13px;direction:ltr;unicode-bidi:isolate}
-.ai-composer{position:sticky;bottom:0;background:var(--bg);padding:10px 0 4px}
+.ai-composer{flex:none;background:var(--bg);padding:10px 0 calc(8px + env(safe-area-inset-bottom))}
 .ai-input-row{display:flex;gap:8px;align-items:flex-end;background:var(--surface2);border:1px solid var(--border);border-radius:26px;padding:6px 6px 6px 14px}
 .ai-input-row textarea{flex:1;resize:none;border:0;background:none;padding:9px 0;font:inherit;color:var(--text);outline:none;max-height:120px}
 .ai-input-row textarea:disabled,.ai-input-row button:disabled{opacity:.5}
@@ -478,7 +483,7 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 @keyframes ai-blink{0%,100%{opacity:.3}50%{opacity:1}}
 .bn-ai img{width:30px;height:30px}
 .bn-ai.active img{outline:2px solid var(--accent);outline-offset:2px}
-@media (max-width:700px){.ai-wrap{flex-direction:column}.ai-list{width:100%;display:none}.ai-list.open{display:block}.ai-msgs{max-height:52vh}.ai-chats-toggle{display:inline-block}.ai-hero{flex-wrap:wrap}.ai-hero-sub{display:none}.ai-hero h1{font-size:17px}.koby-avatar.lg{width:44px;height:44px}}
+@media (max-width:700px){.ai-shell{height:calc(100vh - 64px - env(safe-area-inset-bottom));height:calc(100dvh - 64px - env(safe-area-inset-bottom))}.ai-wrap{flex-direction:column}.ai-list{width:100%;display:none}.ai-list.open{display:block;flex:none;max-height:40%;overflow-y:auto}.ai-chats-toggle{display:inline-block}.ai-hero{flex-wrap:wrap}.ai-hero-sub{display:none}.ai-hero h1{font-size:17px}.koby-avatar.lg{width:44px;height:44px}}
 @media (prefers-reduced-motion:reduce){.koby-avatar,.ai-typing i{animation:none}}
 
 /* Invite links: banner on the signup page + share row in Settings. */

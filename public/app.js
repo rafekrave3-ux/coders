@@ -873,7 +873,7 @@ function layout(mainHtml, opts) {
     '<nav class="side-nav">' + nav + '</nav>' +
     '<button class="compose-btn" id="side-compose">' + ICONS.pen + ' <span class="lbl">' + esc(t("compose")) + "</span></button>" +
     "</aside>" +
-    '<main class="main">' + mainHtml + "</main>" +
+    '<main class="main' + (state.view === "ai" ? " ai-shell" : "") + '">' + mainHtml + "</main>" +
     (opts.rail === false ? "" : '<aside class="rail" id="rail"></aside>') +
     "</div>" +
     '<button class="fab" id="fab-compose" aria-label="' + escAttr(t("compose")) + '">' + ICONS.pen + "</button>" +
