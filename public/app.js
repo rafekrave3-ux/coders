@@ -2919,12 +2919,13 @@ function aiMsgHtml(text) {
 }
 function aiMsgsHtml() {
   var a = aiState();
-  if (!a.messages.length) return '<div class="page muted">' + esc(t("aiEmpty")) + "</div>";
+  if (!a.messages.length) return '<div class="ai-empty"><img class="koby-avatar lg" src="' + escAttr(A.mascot || "") + '" alt="Koby"><div class="ai-empty-txt">' + esc(t("aiEmpty")) + "</div></div>";
   var h = a.messages.map(function (m) {
     var mine = m.role === "user";
-    return '<div class="msg-row' + (mine ? " mine" : "") + '"><div class="msg-bubble">' + (mine ? linkify(m.content) : aiMsgHtml(m.content)) + '<div class="msg-time">' + fmtTime(m.created_at) + "</div></div></div>";
+    if (mine) return '<div class="msg-row mine"><div class="msg-bubble">' + linkify(m.content) + '<div class="msg-time">' + fmtTime(m.created_at) + "</div></div></div>";
+    return '<div class="msg-row ai-row"><img class="koby-avatar sm" src="' + escAttr(A.mascot || "") + '" alt="Koby"><div class="msg-bubble">' + aiMsgHtml(m.content) + '<div class="msg-time">' + fmtTime(m.created_at) + "</div></div></div>";
   }).join("");
-  if (a.busy) h += '<div class="msg-row"><div class="msg-bubble"><span class="ai-typing"><i></i><i></i><i></i></span> ' + esc(t("aiThinking")) + "</div></div>";
+  if (a.busy) h += '<div class="msg-row ai-row"><img class="koby-avatar sm writing" src="' + escAttr(A.mascot || "") + '" alt="Koby"><div class="msg-bubble"><span class="ai-typing"><i></i><i></i><i></i></span> ' + esc(t("aiThinking")) + "</div></div>";
   return h;
 }
 function aiScrollBottom() { var box = $("#ai-msgs"); if (box) box.scrollTop = box.scrollHeight; }
@@ -2995,16 +2996,19 @@ async function loadAiChat(id) {
 }
 function renderAi() {
   var a = aiState();
-  layout('<div class="topbar" style="display:flex;align-items:center;justify-content:space-between"><h1>' + esc(t("askKoby")) + '</h1><span class="muted small" id="ai-remaining" style="padding:0 16px"></span></div><div class="page"><div class="ai-wrap">' +
-    '<div class="ai-list"><button class="btn-accent" id="ai-new" style="width:100%">' + esc(t("aiNewChat")) + '</button><div id="ai-chats" style="margin-top:12px"><div class="muted">' + esc(t("loading")) + "</div></div></div>" +
+  layout('<div class="topbar ai-topbar"><div class="ai-hero"><img class="koby-avatar lg' + (a.busy ? " writing" : "") + '" src="' + escAttr(A.mascot || "") + '" alt="Koby"><div class="ai-hero-txt"><h1>' + esc(t("askKoby")) + '</h1><div class="ai-hero-sub muted small">' + esc(t("aiSub")) + '</div></div><span class="muted small" id="ai-remaining"></span><button class="ai-chats-toggle" id="ai-chats-toggle">' + esc(t("aiMyChats")) + '</button></div></div><div class="page ai-page"><div class="ai-wrap">' +
+    '<div class="ai-list" id="ai-list"><button class="btn-accent" id="ai-new" style="width:100%">' + esc(t("aiNewChat")) + '</button><div id="ai-chats" style="margin-top:12px"><div class="muted">' + esc(t("loading")) + "</div></div></div>" +
     '<div class="ai-main"><div id="ai-msgs" class="ai-msgs">' + aiMsgsHtml() + '</div>' +
-    '<div class="ai-input-row"><textarea id="ai-input" rows="2" maxlength="4000" placeholder="' + escAttr(t("aiPh")) + '"></textarea><button class="btn-accent" id="ai-send">' + esc(t("send")) + "</button></div>" +
-    '<div id="ai-err" class="err-msg"></div></div></div></div>');
+    '<div class="ai-composer"><div class="ai-input-row"><textarea id="ai-input" rows="1" maxlength="4000" placeholder="' + escAttr(t("aiPh")) + '"></textarea><button class="ai-send" id="ai-send" title="' + escAttr(t("send")) + '" aria-label="' + escAttr(t("send")) + '">➤</button></div>' +
+    '<div id="ai-err" class="err-msg"></div></div></div></div></div>');
   paintAiRemaining();
   paintAiChats();
   aiScrollBottom();
+  var tg = $("#ai-chats-toggle"); if (tg) tg.onclick = function () { var l = $("#ai-list"); if (l) l.classList.toggle("open"); };
   var nb = $("#ai-new"); if (nb) nb.onclick = function () { a.chatId = null; a.messages = []; renderAi(); var inp = $("#ai-input"); if (inp) inp.focus(); };
   var input = $("#ai-input"); var sendBtn = $("#ai-send");
+  function aiGrow() { if (!input) return; input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 120) + "px"; }
+  if (input) input.addEventListener("input", aiGrow);
   function sendAi() {
     if (!input || a.busy) return;
     var v = input.value.trim();
