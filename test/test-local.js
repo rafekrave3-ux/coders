@@ -69,7 +69,15 @@ function startStubGemini() {
         let body = '';
         req.on('data', (d) => { body += d; });
         req.on('end', () => {
-          res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'هذا الكود يطبع "أهلاً" في الكونسول.' }] } }] }));
+          // Chat calls carry the Koby system instruction; explain calls
+          // don't — answer each with its own canned text so the chat
+          // tests can tell the two apart.
+          let parsed = {};
+          try { parsed = JSON.parse(body); } catch { /* keep the explain text */ }
+          const reply = parsed.systemInstruction
+            ? 'أهلاً بك! أنا كوبي، مساعد كودرز. اسألني عن أي حاجة في البرمجة.'
+            : 'هذا الكود يطبع "أهلاً" في الكونسول.';
+          res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: reply }] } }] }));
         });
         return;
       }
@@ -558,6 +566,9 @@ async function main() {
     const mainJs = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
     check('explainer default model is a current free model (gemini-3.5-flash-lite, not the retired 2.0/2.5-flash)', geminiJs.includes("DEFAULT_MODEL = 'gemini-3.5-flash-lite'") && mainJs.includes("|| 'gemini-3.5-flash-lite'") && !geminiJs.includes("DEFAULT_MODEL = 'gemini-2.0-flash'") && !geminiJs.includes("DEFAULT_MODEL = 'gemini-2.5-flash'"));
     check('code explainer styles exist', css.text.includes('.ai-explain') && css.text.includes('.explain-btn') && css.text.includes('.ai-explain-head'));
+    check('client: Ask Koby chat page + sidebar + bottom-nav center button', appJs.text.includes('function renderAi') && appJs.text.includes('h = "#/ai"') && appJs.text.includes('view: "ai"') && appJs.text.includes('v: "ai"') && appJs.text.includes('id="bn-ai"') && appJs.text.includes('data-nav="ai"') && appJs.text.includes('"/api/ai/chat"') && appJs.text.includes('aiMsgHtml') && appJs.text.includes('aiRemaining'));
+    check('Koby chat prompt: Arabic-first assistant, identity line, never Muse/ChatGPT', geminiJs.includes('chatWithKoby') && geminiJs.includes('systemInstruction') && geminiJs.includes('KOBY_SYSTEM_PROMPT') && geminiJs.includes('أنا كوبي، مساعد كودرز') && geminiJs.includes('متقولش أبدًا إنك Muse أو ChatGPT') && geminiJs.includes('MAX_CHAT_HISTORY = 20'));
+    check('Ask Koby chat styles exist', css.text.includes('.ai-wrap') && css.text.includes('.ai-msgs') && css.text.includes('.ai-code') && css.text.includes('.bn-ai') && css.text.includes('.ai-typing') && css.text.includes('.ai-chat-item'));
     check('client: job cards show the linked company with a gold badge', appJs.text.includes('j.company') && appJs.text.includes('goldBadge(j.company)') && appJs.text.includes('data-comp-link'));
     check('client: gold badge + company logo styles exist', css.text.includes('.g-badge') && css.text.includes('color:#d4a017') && css.text.includes('.company-logo') && css.text.includes('.company-logo-fallback'));
     const vercelCfg = JSON.parse(await fs.readFile(path.join(ROOT, 'vercel.json'), 'utf8'));
@@ -572,6 +583,7 @@ async function main() {
     check('i18n carries dev tools strings (ar + en)', i18nJs.text.includes('devTools: "مساعد"') && i18nJs.text.includes('devTools: "Assistant"') && i18nJs.text.includes('toolJson: "منسّق JSON"') && i18nJs.text.includes('toolJson: "JSON formatter"') && i18nJs.text.includes('toolRegex: "اختبار Regex"') && i18nJs.text.includes('toolRegex: "Regex tester"') && i18nJs.text.includes('toolHash: "توليد هاش"') && i18nJs.text.includes('toolHash: "Hash generator"'));
     check('i18n carries login/signup strings (ar + en)', i18nJs.text.includes('loginTitle: "تسجيل الدخول إلى كودرز"') && i18nJs.text.includes('loginTitle: "Log in to Coders"') && i18nJs.text.includes('signupTitle: "إنشاء حساب في كودرز"') && i18nJs.text.includes('signupTitle: "Create your Coders account"') && i18nJs.text.includes('loginNoAccount: "لا يوجد حساب بهذا البريد') && i18nJs.text.includes('signupExists: "هذا البريد مسجّل بالفعل'));
     check('i18n carries code explainer strings (ar + en)', i18nJs.text.includes('explainCode: "✨ اشرح الكود"') && i18nJs.text.includes('explainCode: "✨ Explain this code"') && i18nJs.text.includes('explainByKoby: "كوبي يشرح لك الكود"') && i18nJs.text.includes('explainNotConfigured: "شرح الكود لسه بيتجهز'));
+    check('i18n carries Ask Koby strings (ar + en)', i18nJs.text.includes('askKoby: "اسأل كوبي"') && i18nJs.text.includes('askKoby: "Ask Koby"') && i18nJs.text.includes('aiNewChat: "محادثة جديدة"') && i18nJs.text.includes('aiNewChat: "New chat"') && i18nJs.text.includes('aiPh: "اسأل كوبي أي حاجة…') && i18nJs.text.includes('aiPh: "Ask Koby anything…') && i18nJs.text.includes('aiLimitHit: "خلّصت رسايلك النهاردة') && i18nJs.text.includes('aiRemaining: "{n} messages left today"'));
     check('client: post cards show an eye icon + view count', appJs.text.includes('ICONS.eye') && appJs.text.includes('class="act views"'));
     check('client: single-post view shows an owner stats card + 14-day chart', appJs.text.includes('"/stats"') && appJs.text.includes('postStats') && appJs.text.includes('viewsLast14d') && appJs.text.includes('repostsCount'));
     check('client: search page has type chips + code-language filter + sort toggle', appJs.text.includes('data-stype') && appJs.text.includes('id="search-lang"') && appJs.text.includes('id="search-sort"') && appJs.text.includes('SEARCH_LANGS') && appJs.text.includes('articleRowHtml'));
@@ -588,6 +600,8 @@ async function main() {
     const schemaSql = await fs.readFile(path.join(ROOT, 'supabase', 'schema.sql'), 'utf8');
     const postAnMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-post-analytics.sql'), 'utf8');
     check('schema + migration define the post_views table', schemaSql.includes('create table if not exists post_views') && postAnMigration.includes('create table if not exists post_views') && postAnMigration.includes('post_views_post_id_idx'));
+    const aiChatMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-07-ai-chat.sql'), 'utf8');
+    check('schema + migration define ai_chats + ai_messages', schemaSql.includes('create table if not exists ai_chats') && schemaSql.includes('create table if not exists ai_messages') && aiChatMigration.includes('create table if not exists ai_chats') && aiChatMigration.includes('create table if not exists ai_messages') && aiChatMigration.includes('ai_messages_chat_id_idx'));
     const adminNotifMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-admin-notifications.sql'), 'utf8');
     check('schema + migration define admin announcements + admin notification types', schemaSql.includes('create table if not exists admin_announcements') && schemaSql.includes('create table if not exists announcement_reads') && schemaSql.includes('admin_report') && adminNotifMigration.includes('create table if not exists admin_announcements') && adminNotifMigration.includes('admin_company_verification') && adminNotifMigration.includes('target_id'));
     const inviteMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-04-invite-links.sql'), 'utf8');
@@ -1239,6 +1253,44 @@ async function main() {
     check('second explain reads the cache (no second model call)', xp2.status === 200 && xp2.json?.cached === true && xp2.json?.explanation === xp1.json?.explanation && geminiHits === hits0 + 1, JSON.stringify(xp2.json));
     const xpLayla = await api('POST', `/api/posts/${exPostId}/explain`, laylaToken, {});
     check('another reader gets the same cached explanation', xpLayla.status === 200 && xpLayla.json?.cached === true && xpLayla.json?.explanation === xp1.json?.explanation);
+
+    // --- Ask Koby AI chat ---
+    const aiUnauth = await api('POST', '/api/ai/chat', null, { message: 'hi' });
+    check('AI chat requires sign-in (401)', aiUnauth.status === 401);
+    const aiListUnauth = await api('GET', '/api/ai/chats', null);
+    check('AI chat list requires sign-in (401)', aiListUnauth.status === 401);
+    const aiStatus = await api('GET', '/api/ai/status', laylaToken);
+    check('AI status reports the 20/day cap with 20 remaining', aiStatus.status === 200 && aiStatus.json?.limit === 20 && aiStatus.json?.remaining === 20 && aiStatus.json?.configured === true, JSON.stringify(aiStatus.json));
+    const aiEmpty = await api('POST', '/api/ai/chat', laylaToken, { message: '   ' });
+    check('AI chat rejects an empty message (400)', aiEmpty.status === 400);
+    const ai1 = await api('POST', '/api/ai/chat', laylaToken, { message: 'اكتب دالة بايثون تجمع رقمين' });
+    check('AI chat replies as Koby (stub Gemini)', ai1.status === 200 && (ai1.json?.reply || '').includes('أنا كوبي') && !!ai1.json?.chatId && ai1.json?.remaining === 19, JSON.stringify(ai1.json));
+    const aiChatId = ai1.json?.chatId;
+    const aiGet = await api('GET', `/api/ai/chats/${aiChatId}`, laylaToken);
+    check('AI chat history has user + assistant messages', aiGet.status === 200 && aiGet.json?.messages?.length === 2 && aiGet.json.messages[0].role === 'user' && aiGet.json.messages[1].role === 'assistant', JSON.stringify(aiGet.json?.messages?.map((m) => m.role)));
+    const ai2 = await api('POST', '/api/ai/chat', laylaToken, { chatId: aiChatId, message: 'وإيه فايدة الدوال؟' });
+    check('AI chat continues the same conversation', ai2.status === 200 && ai2.json?.chatId === aiChatId && ai2.json?.remaining === 18, JSON.stringify(ai2.json));
+    const aiList = await api('GET', '/api/ai/chats', laylaToken);
+    check('AI chat list shows the conversation', aiList.status === 200 && aiList.json?.chats?.some((c) => c.id === aiChatId), JSON.stringify(aiList.json));
+    const aiOther = await api('GET', `/api/ai/chats/${aiChatId}`, adminToken);
+    check("another user cannot open someone else's chat (404)", aiOther.status === 404);
+    const aiDel = await api('DELETE', `/api/ai/chats/${aiChatId}`, laylaToken);
+    check('AI chat deletes', aiDel.status === 200 && aiDel.json?.ok === true, JSON.stringify(aiDel.json));
+    const aiGone = await api('GET', `/api/ai/chats/${aiChatId}`, laylaToken);
+    check('deleted AI chat is gone (404)', aiGone.status === 404);
+    // Daily cap: Omar (created earlier, never used the AI chat) sends
+    // exactly 20 messages, the 21st is 429.
+    let capOk = true; let capChat = null;
+    for (let i = 0; i < 20; i++) {
+      const r = await api('POST', '/api/ai/chat', omarToken, { chatId: capChat, message: 'سؤال رقم ' + (i + 1) });
+      if (r.status !== 200 || r.json?.remaining !== 19 - i) { capOk = false; break; }
+      capChat = r.json?.chatId;
+    }
+    check('AI chat allows exactly 20 messages a day', capOk);
+    const cap21 = await api('POST', '/api/ai/chat', omarToken, { chatId: capChat, message: 'سؤال زيادة' });
+    check('21st AI message today is 429 with an Arabic message', cap21.status === 429 && (cap21.json?.error || '').includes('بكرة'), JSON.stringify(cap21.json));
+    const capStatus = await api('GET', '/api/ai/status', omarToken);
+    check('AI status shows 0 remaining after the cap', capStatus.status === 200 && capStatus.json?.remaining === 0, JSON.stringify(capStatus.json));
 
     // --- admin password reset (no email sender; admin sets it) ---
     const resetNo = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, laylaToken, { password: 'newpass123' });

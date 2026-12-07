@@ -21,7 +21,7 @@ import {
   buildAuthUrl, exchangeCodeForTokens, verifyIdToken,
 } from './lib/google.js';
 import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
-import { explainCode, geminiConfigured } from './lib/gemini.js';
+import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -1102,6 +1102,77 @@ app.post('/api/posts/:id/explain', requireAuth, requireOnboarded, async (req, re
     const saved = await db.savePostExplanation(post.id, text, process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite');
     res.json({ explanation: saved.explanation, cached: false, model: saved.model || null });
   } catch (e) { console.error(e); bad(res, e.status || 502, e.message || 'could not explain this code'); }
+});
+
+// ---- "اسأل كوبي" full AI chat ----
+// Same free Gemini key as the code explainer. Each user gets 20 messages
+// a day (counted server-side from ai_messages) so one heavy user can't
+// eat the free tier for everyone. History sent to the model is capped at
+// the last 20 messages inside lib/gemini.js.
+const AI_DAILY_LIMIT = 20;
+const AI_MAX_MESSAGE = 4000;
+function aiDayStartIso() {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  return d.toISOString();
+}
+async function aiRemainingFor(userId) {
+  const used = await db.countAiUserMessagesToday(userId, aiDayStartIso());
+  return Math.max(0, AI_DAILY_LIMIT - used);
+}
+app.get('/api/ai/status', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    res.json({ configured: geminiConfigured(), limit: AI_DAILY_LIMIT, remaining: await aiRemainingFor(req.user.id) });
+  } catch (e) { console.error(e); bad(res, 502, 'could not load AI status'); }
+});
+app.get('/api/ai/chats', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    res.json({ chats: await db.listAiChats(req.user.id) });
+  } catch (e) { console.error(e); bad(res, 502, 'could not load chats'); }
+});
+app.post('/api/ai/chat', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const message = String((req.body || {}).message || '').trim();
+    if (!message) return bad(res, 400, 'write a message first');
+    if (message.length > AI_MAX_MESSAGE) return bad(res, 400, 'message is too long');
+    if (!geminiConfigured()) return bad(res, 503, 'AI chat is not configured yet');
+    if ((await aiRemainingFor(req.user.id)) <= 0) return bad(res, 429, 'خلّصت رسايلك النهاردة — تعالى بكرة تكمل مع كوبي');
+    let chat = null;
+    const chatId = (req.body || {}).chatId;
+    if (chatId) {
+      chat = await db.getAiChatById(chatId);
+      if (!chat || chat.user_id !== req.user.id) return bad(res, 404, 'chat not found');
+    } else {
+      chat = await db.createAiChat(req.user.id, message.slice(0, 40));
+    }
+    await db.addAiMessage(chat.id, 'user', message);
+    const history = (await db.listAiMessages(chat.id)).slice(-20).map((m) => ({ role: m.role, content: m.content }));
+    let reply;
+    try {
+      reply = await chatWithKoby({ messages: history });
+    } catch (e) {
+      if (e.status === 429) return bad(res, 429, 'كوبي مشغول دلوقتي — حاول بعد شوية');
+      throw e;
+    }
+    await db.addAiMessage(chat.id, 'assistant', reply);
+    await db.touchAiChat(chat.id);
+    res.json({ reply, chatId: chat.id, remaining: await aiRemainingFor(req.user.id) });
+  } catch (e) { console.error(e); bad(res, e.status || 502, e.message || 'could not chat with Koby'); }
+});
+app.get('/api/ai/chats/:id', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const chat = await db.getAiChatById(req.params.id);
+    if (!chat || chat.user_id !== req.user.id) return bad(res, 404, 'chat not found');
+    res.json({ chat, messages: await db.listAiMessages(chat.id) });
+  } catch (e) { console.error(e); bad(res, 502, 'could not load chat'); }
+});
+app.delete('/api/ai/chats/:id', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const chat = await db.getAiChatById(req.params.id);
+    if (!chat || chat.user_id !== req.user.id) return bad(res, 404, 'chat not found');
+    await db.deleteAiChat(chat.id);
+    res.json({ ok: true });
+  } catch (e) { console.error(e); bad(res, 502, 'could not delete chat'); }
 });
 
 app.post('/api/posts/:id/vote', requireAuth, requireOnboarded, async (req, res) => {

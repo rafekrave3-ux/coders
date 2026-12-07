@@ -436,6 +436,28 @@ body.dark .compose-modal-back{background:rgba(0,0,0,.65)}
 .ai-explain-head{display:flex;align-items:center;gap:8px;font-weight:700;margin-bottom:8px}
 .ai-explain-head img{width:26px;height:26px;border-radius:50%}
 .ai-explain-body{font-size:14px;line-height:1.8}
+/* "اسأل كوبي" chat page: list + conversation, stacked on mobile. */
+.ai-wrap{display:flex;gap:16px;align-items:flex-start}
+.ai-list{width:260px;flex:none}
+.ai-chat-item{display:flex;align-items:center;gap:8px;width:100%;text-align:start;background:none;border:1px solid transparent;border-radius:10px;padding:10px;cursor:pointer;color:var(--text)}
+.ai-chat-item:hover{background:var(--surface2)}
+.ai-chat-item.active{background:var(--surface2);border-color:var(--border)}
+.ai-chat-item .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ai-chat-item .del{background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px;line-height:1;padding:0 2px}
+.ai-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.ai-msgs{max-height:60vh;overflow-y:auto;padding:8px 0}
+.ai-code{background:#0d1117;color:#e6edf3;border-radius:10px;padding:12px;overflow-x:auto;font-size:13px;line-height:1.6;margin:8px 0;white-space:pre}
+.ai-inline{background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:1px 6px;font-size:13px}
+.ai-input-row{display:flex;gap:8px;margin-top:12px}
+.ai-input-row textarea{flex:1;resize:vertical;border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--bg);color:var(--text);font:inherit}
+.ai-input-row textarea:disabled,.ai-input-row button:disabled{opacity:.5}
+.ai-typing i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--muted);margin-inline-end:2px;animation:ai-blink 1s infinite}
+.ai-typing i:nth-child(2){animation-delay:.2s}
+.ai-typing i:nth-child(3){animation-delay:.4s}
+@keyframes ai-blink{0%,100%{opacity:.3}50%{opacity:1}}
+.bn-ai img{width:30px;height:30px}
+.bn-ai.active img{outline:2px solid var(--accent);outline-offset:2px}
+@media (max-width:700px){.ai-wrap{flex-direction:column}.ai-list{width:100%}.ai-msgs{max-height:50vh}}
 
 /* Invite links: banner on the signup page + share row in Settings. */
 .invite-banner{background:#e8f5fe;border:1px solid #b9dff9;color:#0b5cab;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-weight:700}

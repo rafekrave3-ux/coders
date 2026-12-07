@@ -15,7 +15,7 @@ var state = {
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
   wiz: null, compose: null, composeOpen: false, composeFocus: false, profileData: null,
-  feedTimer: null, dmTimer: null, myCommunities: null, _badgeAt: 0, inviteCode: null
+  feedTimer: null, dmTimer: null, myCommunities: null, _badgeAt: 0, inviteCode: null, ai: null
 };
 function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
 function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
@@ -402,6 +402,7 @@ function go(view, param) {
   else if (view === "post" && param) h = "#/post/" + param;
   else if (view === "search") h = "#/search?q=" + encodeURIComponent(param || "");
   else if (view === "tools") h = "#/tools";
+  else if (view === "ai") h = "#/ai";
   else if (view === "login") h = "#/login";
   else if (view === "signup") h = "#/signup" + (state.inviteCode ? "?invite=" + state.inviteCode : "");
   if (h !== (location.hash || "")) { state._skipHash = true; location.hash = h; }
@@ -418,6 +419,7 @@ function parseHash() {
   var mp = h.match(/^#\/post\/(\d+)/); if (mp) return { view: "post", param: mp[1] };
   if (h.indexOf("#/search") === 0) { var q = ""; var qm = h.match(/q=([^&]*)/); if (qm) q = decodeURIComponent(qm[1]); return { view: "search", param: q }; }
   if (h === "#/tools" || h.indexOf("#/tools") === 0) return { view: "tools" };
+  if (h === "#/ai" || h.indexOf("#/ai") === 0) return { view: "ai" };
   if (h === "#/login" || h.indexOf("#/login") === 0) return { view: "login" };
   if (h === "#/signup" || h.indexOf("#/signup") === 0) return { view: "signup" };
   return null;
@@ -449,7 +451,7 @@ document.addEventListener("click", function (ev) {
 /* ---------- auth ---------- */
 async function signOut() {
   try { await api("/api/auth/signout", { method: "POST" }); } catch (e) {}
-  state.token = null; state.user = null; localStorage.removeItem("coders_token");
+  state.token = null; state.user = null; state.ai = null; localStorage.removeItem("coders_token");
   go("login");
 }
 async function boot() {
@@ -820,6 +822,7 @@ function navItems() {
     { v: "communities", icon: "grid", label: t("communities") },
     { v: "companies", icon: "building", label: t("companies") },
     { v: "tools", icon: "wrench", label: t("devTools") },
+    { v: "ai", icon: "wrench", label: t("askKoby") },
     { v: "jobs", icon: "briefcase", label: t("jobs") },
     { v: "articles", icon: "file", label: t("articles") },
     { v: "search", icon: "search", label: t("search") },
@@ -858,8 +861,8 @@ function layout(mainHtml, opts) {
   var nav = navItems().map(function (it) {
     var active = state.view === it.v;
     var badge = it.badge ? ' <span class="badge hidden" data-badge="' + it.badge + '"></span>' : "";
-    /* "مساعد" carries the small Koby robot as its nav icon, not an SVG. */
-    var ic = it.v === "tools" ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
+    /* "مساعد" and "اسأل كوبي" carry the small Koby robot as their nav icon, not an SVG. */
+    var ic = (it.v === "tools" || it.v === "ai") ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
     return '<button class="nav-item' + (active ? " active" : "") + '" data-nav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ic + '<span class="nav-label">' + esc(it.label) + "</span>" + badge + "</button>";
   }).join("");
   root.innerHTML =
@@ -877,7 +880,8 @@ function layout(mainHtml, opts) {
     '<nav class="bottomnav"><div class="bn-row">' +
     '<button data-nav="home" class="' + (state.view === "home" ? "active" : "") + '">' + ICONS.home + "</button>" +
     '<button data-nav="search" class="' + (state.view === "search" ? "active" : "") + '">' + ICONS.search + "</button>" +
-    '<button id="bn-compose">' + ICONS.pen + "</button>" +
+    /* Center slot is "اسأل كوبي" (Koby robot) — compose on mobile lives on the floating FAB. */
+    '<button id="bn-ai" data-nav="ai" class="bn-ai' + (state.view === "ai" ? " active" : "") + '"><img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby"></button>' +
     '<button data-nav="bookmarks" class="' + (state.view === "bookmarks" ? "active" : "") + '">' + ICONS.bookmark + "</button>" +
     '<button id="bn-avatar">' + avatarHtml(state.user) + "</button>" +
     "</div></nav>" +
@@ -893,7 +897,6 @@ function layout(mainHtml, opts) {
   });
   var sc = $("#side-compose"); if (sc) sc.onclick = function () { openCompose(); };
   var fc = $("#fab-compose"); if (fc) fc.onclick = function () { openCompose(); };
-  var bn = $("#bn-compose"); if (bn) bn.onclick = function () { openCompose(); };
   var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { state.drawer = true; render(); };
   var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { state.drawer = true; render(); };
   if (state.drawer) bindDrawer();
@@ -911,6 +914,7 @@ function drawerHtml() {
     { v: "communities", icon: "grid", label: t("communities") },
     { v: "companies", icon: "building", label: t("companies") },
     { v: "tools", icon: "wrench", label: t("devTools") },
+    { v: "ai", icon: "wrench", label: t("askKoby") },
     { v: "jobs", icon: "briefcase", label: t("jobs") },
     { v: "articles", icon: "file", label: t("articles") },
     { v: "myAnalytics", icon: "chart", label: t("myAnalytics") },
@@ -924,7 +928,7 @@ function drawerHtml() {
     '<div class="d-user">' + avatarHtml(u, "avatar-lg") + '<div><div class="bold">' + esc(u.name || "") + ' ' + verifiedBadge(u) + '</div><div class="muted">@' + esc(u.handle || "") + "</div></div></div>";
   items.forEach(function (it) {
     var badge = it.badge ? ' <span class="badge hidden" data-badge="' + it.badge + '"></span>' : "";
-    var ic = it.v === "tools" ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
+    var ic = (it.v === "tools" || it.v === "ai") ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
     h += '<button class="d-item" data-dnav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ic + "<span>" + esc(it.label) + "</span>" + badge + "</button>";
   });
   h += '<button class="d-item d-logout" id="drawer-logout">' + ICONS.logout + "<span>" + esc(t("logout")) + "</span></button></div>";
@@ -2892,6 +2896,145 @@ function rgbToHsl(r, g, b) {
   }
   return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
 }
+/* ---------- Ask Koby AI chat ---------- */
+function aiState() {
+  if (!state.ai) state.ai = { chats: [], chatId: null, messages: [], remaining: null, configured: true, busy: false, loaded: false };
+  return state.ai;
+}
+/* Koby replies can carry fenced code blocks — render them as <pre> and
+   inline `code` as <code>. Text segments go through linkify() (escapes +
+   linkifies) exactly like post content; code segments are escaped only. */
+function aiMsgHtml(text) {
+  var parts = String(text || "").split("```");
+  var out = "";
+  for (var i = 0; i < parts.length; i++) {
+    if (i % 2 === 1) {
+      var code = parts[i].replace(/^[a-zA-Z0-9_+#-]+\n/, "").replace(/^\n/, "");
+      out += '<pre class="ai-code" dir="ltr">' + esc(code) + "</pre>";
+    } else {
+      out += linkify(parts[i]).replace(/`([^`\n]+)`/g, '<code class="ai-inline">$1</code>');
+    }
+  }
+  return out;
+}
+function aiMsgsHtml() {
+  var a = aiState();
+  if (!a.messages.length) return '<div class="page muted">' + esc(t("aiEmpty")) + "</div>";
+  var h = a.messages.map(function (m) {
+    var mine = m.role === "user";
+    return '<div class="msg-row' + (mine ? " mine" : "") + '"><div class="msg-bubble">' + (mine ? linkify(m.content) : aiMsgHtml(m.content)) + '<div class="msg-time">' + fmtTime(m.created_at) + "</div></div></div>";
+  }).join("");
+  if (a.busy) h += '<div class="msg-row"><div class="msg-bubble"><span class="ai-typing"><i></i><i></i><i></i></span> ' + esc(t("aiThinking")) + "</div></div>";
+  return h;
+}
+function aiScrollBottom() { var box = $("#ai-msgs"); if (box) box.scrollTop = box.scrollHeight; }
+function paintAiRemaining() {
+  var a = aiState();
+  var el = $("#ai-remaining"); if (!el) return;
+  el.textContent = a.remaining == null ? "" : t("aiRemaining").replace("{n}", String(a.remaining));
+}
+function paintAiChats() {
+  var a = aiState();
+  var el = $("#ai-chats"); if (!el) return;
+  el.innerHTML = a.chats.length ? a.chats.map(function (c) {
+    return '<div class="ai-chat-item' + (String(c.id) === String(a.chatId) ? " active" : "") + '" data-ai-chat="' + c.id + '"><span class="nm">' + esc(c.title || t("aiNewChat")) + '</span><button class="del" data-ai-del="' + c.id + '" title="' + escAttr(t("aiDelete")) + '">×</button></div>';
+  }).join("") : '<div class="muted small">' + esc(t("aiNoChats")) + "</div>";
+  $$("[data-ai-chat]", el).forEach(function (row) {
+    row.onclick = function (ev) {
+      if (ev.target && ev.target.getAttribute("data-ai-del")) return;
+      loadAiChat(row.getAttribute("data-ai-chat"));
+    };
+  });
+  $$("[data-ai-del]", el).forEach(function (b) {
+    b.onclick = function (ev) {
+      ev.stopPropagation();
+      var id = b.getAttribute("data-ai-del");
+      if (!confirm(t("aiDeleteChat"))) return;
+      api("/api/ai/chats/" + encodeURIComponent(id), { method: "DELETE" }).then(function () {
+        if (String(a.chatId) === String(id)) { a.chatId = null; a.messages = []; }
+        loadAiChats();
+        renderAi();
+      }).catch(function (e) { toast(e.message); });
+    };
+  });
+}
+async function loadAiStatus() {
+  var a = aiState();
+  try {
+    var d = await api("/api/ai/status");
+    a.configured = d.configured !== false;
+    a.remaining = (typeof d.remaining === "number") ? d.remaining : null;
+  } catch (e) { a.configured = false; }
+  paintAiRemaining();
+  var err = $("#ai-err");
+  var send = $("#ai-send"); var input = $("#ai-input");
+  if (!a.configured) {
+    if (err) err.textContent = t("aiNotConfigured");
+    if (send) send.disabled = true;
+    if (input) input.disabled = true;
+  }
+}
+async function loadAiChats() {
+  var a = aiState();
+  try {
+    var d = await api("/api/ai/chats");
+    a.chats = d.chats || [];
+  } catch (e) { a.chats = []; }
+  a.loaded = true;
+  paintAiChats();
+}
+async function loadAiChat(id) {
+  var a = aiState();
+  if (!id) return;
+  a.chatId = id;
+  try {
+    var d = await api("/api/ai/chats/" + encodeURIComponent(id));
+    a.messages = d.messages || [];
+  } catch (e) { a.messages = []; toast(e.message); }
+  renderAi();
+}
+function renderAi() {
+  var a = aiState();
+  layout('<div class="topbar" style="display:flex;align-items:center;justify-content:space-between"><h1>' + esc(t("askKoby")) + '</h1><span class="muted small" id="ai-remaining" style="padding:0 16px"></span></div><div class="page"><div class="ai-wrap">' +
+    '<div class="ai-list"><button class="btn-accent" id="ai-new" style="width:100%">' + esc(t("aiNewChat")) + '</button><div id="ai-chats" style="margin-top:12px"><div class="muted">' + esc(t("loading")) + "</div></div></div>" +
+    '<div class="ai-main"><div id="ai-msgs" class="ai-msgs">' + aiMsgsHtml() + '</div>' +
+    '<div class="ai-input-row"><textarea id="ai-input" rows="2" maxlength="4000" placeholder="' + escAttr(t("aiPh")) + '"></textarea><button class="btn-accent" id="ai-send">' + esc(t("send")) + "</button></div>" +
+    '<div id="ai-err" class="err-msg"></div></div></div></div>');
+  paintAiRemaining();
+  paintAiChats();
+  aiScrollBottom();
+  var nb = $("#ai-new"); if (nb) nb.onclick = function () { a.chatId = null; a.messages = []; renderAi(); var inp = $("#ai-input"); if (inp) inp.focus(); };
+  var input = $("#ai-input"); var sendBtn = $("#ai-send");
+  function sendAi() {
+    if (!input || a.busy) return;
+    var v = input.value.trim();
+    if (!v) return;
+    input.value = "";
+    a.busy = true;
+    a.messages = a.messages.concat([{ role: "user", content: v, created_at: new Date().toISOString() }]);
+    renderAi();
+    api("/api/ai/chat", { method: "POST", body: { chatId: a.chatId, message: v } }).then(function (d) {
+      a.busy = false;
+      a.chatId = d.chatId;
+      if (typeof d.remaining === "number") a.remaining = d.remaining;
+      a._focusInput = true;
+      loadAiChats();
+      loadAiChat(d.chatId);
+    }).catch(function (e) {
+      a.busy = false;
+      var err = $("#ai-err"); if (err) err.textContent = e.message || t("errorGeneric");
+      renderAi();
+      if (a.chatId) loadAiChat(a.chatId);
+    });
+  }
+  if (sendBtn) sendBtn.onclick = sendAi;
+  if (input) {
+    input.addEventListener("keydown", function (ev) { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); sendAi(); } });
+    if (a._focusInput) { input.focus(); a._focusInput = false; }
+  }
+  if (!a.loaded) { loadAiStatus(); loadAiChats(); }
+  else if (a.configured === false) loadAiStatus();
+}
 function renderTools() {
   var sel = state.toolsSel || "json";
   var cards = DEV_TOOLS.map(function (tl) {
@@ -3070,6 +3213,7 @@ function render() {
   else if (state.view === "writeArticle") renderWriteArticle(state.viewParam);
   else if (state.view === "myAnalytics") renderMyAnalytics();
   else if (state.view === "tools") renderTools();
+  else if (state.view === "ai") renderAi();
   else if (state.view === "post") renderPost(state.viewParam);
   else renderHome();
   if (state.composeOpen) renderComposeModal();
