@@ -1346,7 +1346,8 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=19 app, ?v=16 css)', home.text.includes('/style.css?v=16') && home.text.includes('/app.js?v=19') && home.text.includes('/i18n.js?v=6'));
+    check('index.html references the new asset versions (?v=20 app, ?v=17 css)', home.text.includes('/style.css?v=17') && home.text.includes('/app.js?v=20') && home.text.includes('/i18n.js?v=7'));
+    check('i18n carries avatar view + crop strings (ar + en)', i18nJs.text.includes('viewAvatar: "عرض الصورة الشخصية"') && i18nJs.text.includes('viewAvatar: "View profile photo"') && i18nJs.text.includes('avatarCropTitle: "تعديل الصورة الشخصية"') && i18nJs.text.includes('avatarCropTitle: "Adjust profile photo"') && i18nJs.text.includes('avatarCropHint: "اسحب الصورة لتحريكها') && i18nJs.text.includes('avatarCropHint: "Drag the photo to move it') && i18nJs.text.includes('avatarZoom: "التكبير"') && i18nJs.text.includes('avatarZoom: "Zoom"'));
     check('favicon link is cache-busted (?v=2) so browsers refetch the new robot', home.text.includes('/api/favicon.ico?v=2'));
 
     // --- Google OAuth (real authorization code flow, stub Google) ---

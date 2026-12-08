@@ -360,6 +360,19 @@ img{max-width:100%}
 .bottomnav svg{width:26px;height:26px}
 .modal-back{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:70;display:flex;align-items:center;justify-content:center;padding:16px}
 .modal{background:var(--bg);border:1px solid var(--border);border-radius:16px;max-width:480px;width:100%;padding:20px;max-height:85vh;overflow:auto}
+/* Profile photo: tap the avatar to view it fullscreen; the crop editor
+   shows the picked photo inside a circle — drag to move, slider/pinch
+   to zoom. The lightbox backdrop stays near-black in both themes. */
+.pf-avatar-view{padding:0;border:0;background:none;border-radius:50%;cursor:pointer;line-height:0}
+.pf-avatar-view:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.avatar-lightbox{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:90;display:flex;align-items:center;justify-content:center;padding:16px}
+.lightbox-img{max-width:100%;max-height:100%;object-fit:contain;border-radius:12px}
+.lightbox-close{position:fixed;top:14px;inset-inline-end:14px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:20px;line-height:1;cursor:pointer;z-index:91}
+.avc-modal{max-width:420px}
+.avc-preview{position:relative;width:min(78vw,280px);height:min(78vw,280px);margin:14px auto;border-radius:50%;overflow:hidden;background:#111;touch-action:none;cursor:grab}
+.avc-preview:active{cursor:grabbing}
+.avc-preview img{position:absolute;left:50%;top:50%;max-width:none;user-select:none;-webkit-user-drag:none;pointer-events:none}
+.avc-modal input[type="range"]{width:100%}
 .static-page{max-width:680px;margin:0 auto;padding:24px 16px}
 .static-page h1{font-size:28px}
 .static-page .lang-switch{margin:12px 0}
