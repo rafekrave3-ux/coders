@@ -273,6 +273,21 @@ img{max-width:100%}
 .toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:var(--accent);color:#fff;
   padding:12px 20px;border-radius:999px;font-weight:700;z-index:100;box-shadow:0 4px 20px rgba(0,0,0,.4)}
 
+/* ---------- PWA install popup (slides down from the top) ---------- */
+@keyframes install-slide-down{from{transform:translate(-50%,-130%);opacity:0}to{transform:translate(-50%,0);opacity:1}}
+.install-popup{position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:65;
+  display:flex;align-items:center;gap:12px;width:min(480px,calc(100vw - 24px));box-sizing:border-box;
+  background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:16px;
+  padding:12px 14px;box-shadow:0 10px 32px rgba(0,0,0,.28);
+  animation:install-slide-down .35s ease}
+.install-koby{width:48px;height:48px;flex:none}
+.install-text{flex:1;min-width:0;text-align:start}
+.install-title{font-weight:800;font-size:15px}
+.install-desc{font-size:13px;color:var(--muted);line-height:1.45;margin-top:2px}
+.install-go{flex:none;padding:8px 16px;font-size:14px}
+.install-close{flex:none;width:30px;height:30px;border-radius:50%;border:0;background:var(--surface3);color:var(--muted);font-size:14px;cursor:pointer;line-height:1}
+@media (max-width:420px){.install-koby{width:40px;height:40px}.install-title{font-size:14px}.install-desc{font-size:12px}.install-go{padding:7px 12px;font-size:13px}}
+
 /* ---------- profile ---------- */
 .cover{height:200px;background:linear-gradient(120deg,#1d9bf0,#7c3aed,#00ba7c);position:relative}
 .cover img{width:100%;height:100%;object-fit:cover;display:block}

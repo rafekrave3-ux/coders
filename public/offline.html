@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>كودرز — غير متصل</title>
+<style>
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#fff;color:#0f1419;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center;padding:24px;box-sizing:border-box}
+  @media (prefers-color-scheme: dark){body{background:#000;color:#e7e9ea}}
+  .card{max-width:340px}
+  img{width:96px;height:96px}
+  h1{font-size:20px;margin:16px 0 8px}
+  p{color:#536471;line-height:1.6;margin:6px 0}
+  @media (prefers-color-scheme: dark){p{color:#71767b}}
+  button{margin-top:18px;background:#1d9bf0;color:#fff;border:0;border-radius:999px;padding:12px 28px;font-size:16px;font-weight:700;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="card">
+  <img src="/api/mascot.png" alt="Koby">
+  <h1>أنت غير متصل بالإنترنت</h1>
+  <p>تأكد من اتصالك وحاول تاني.</p>
+  <p lang="en" dir="ltr">You're offline — check your connection and try again.</p>
+  <button onclick="location.reload()">حاول تاني</button>
+</div>
+</body>
+</html>

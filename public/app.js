@@ -54,6 +54,118 @@ function toast(msg) {
   var el = document.createElement("div"); el.className = "toast"; el.textContent = msg;
   document.body.appendChild(el); setTimeout(function () { el.remove(); }, 3200);
 }
+
+/* ---------- PWA: installable app ---------- */
+/* Top slide-down install popup (not a banner, not a drawer item).
+   Shown ONLY to people who can install and have not installed yet:
+   - Android / desktop Chrome etc.: the browser fires beforeinstallprompt.
+   - iOS Safari: no prompt event exists — the popup shows the
+     Share → "Add to Home Screen" hint instead (never a dead button).
+   Already-installed users (standalone mode / appinstalled event) and
+   users who dismissed it recently never see it. Dismissal is remembered
+   for 7 days in localStorage so it does not nag on every visit.
+   The service worker is registered here too — wrapped so a failure can
+   never break the app. */
+var INSTALL_DISMISS_KEY = "coders-install-dismissed-until";
+var INSTALL_DONE_KEY = "coders-installed";
+var INSTALL_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+var installDeferredPrompt = null;
+var installIosTimer = null;
+var installPopupEl = null;
+function isIOSDevice() {
+  try {
+    var ua = navigator.userAgent || "";
+    if (/iPad|iPhone|iPod/.test(ua)) return true;
+    // iPadOS 13+ reports as Macintosh — touch points give it away.
+    return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  } catch (e) { return false; }
+}
+function isStandalone() {
+  try {
+    if (window.navigator.standalone) return true;
+    if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) return true;
+  } catch (e) {}
+  return false;
+}
+function installDismissedRecently() {
+  try {
+    var until = parseInt(localStorage.getItem(INSTALL_DISMISS_KEY) || "0", 10);
+    return Date.now() < until;
+  } catch (e) { return false; }
+}
+function installMarkDismissed() {
+  try { localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now() + INSTALL_COOLDOWN_MS)); } catch (e) {}
+}
+function installCanShow() {
+  if (isStandalone()) return false;
+  try { if (localStorage.getItem(INSTALL_DONE_KEY)) return false; } catch (e) {}
+  if (installDismissedRecently()) return false;
+  return !!(installDeferredPrompt || isIOSDevice());
+}
+function hideInstallPopup() {
+  if (installPopupEl) { installPopupEl.remove(); installPopupEl = null; }
+}
+function showInstallPopup() {
+  if (installPopupEl || !installCanShow()) return;
+  var ios = !installDeferredPrompt && isIOSDevice();
+  var el = document.createElement("div");
+  el.id = "install-popup";
+  el.className = "install-popup";
+  el.setAttribute("role", "dialog");
+  el.innerHTML =
+    '<img class="install-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' +
+    '<div class="install-text"><div class="install-title">' + esc(t("installApp")) + "</div>" +
+    '<div class="install-desc">' + esc(ios ? t("installIosHint") : t("installAppDesc")) + "</div></div>" +
+    '<button class="btn-accent install-go" id="install-go">' + esc(ios ? t("installGotIt") : t("installNow")) + "</button>" +
+    '<button class="install-close" id="install-close" aria-label="' + escAttr(t("close")) + '">✕</button>';
+  document.body.appendChild(el);
+  installPopupEl = el;
+  var go = $("#install-go", el);
+  if (go) go.onclick = function () {
+    if (ios) { installMarkDismissed(); hideInstallPopup(); return; }
+    triggerInstall();
+  };
+  var cl = $("#install-close", el);
+  if (cl) cl.onclick = function () { installMarkDismissed(); hideInstallPopup(); };
+}
+function triggerInstall() {
+  var p = installDeferredPrompt;
+  installDeferredPrompt = null;
+  hideInstallPopup();
+  installMarkDismissed(); // any prompt outcome counts as "asked" for 7 days
+  if (!p) return;
+  try {
+    var pr = p.prompt();
+    if (pr && pr.catch) pr.catch(function () {});
+  } catch (e) {}
+}
+function updateInstallPopup() {
+  if (!installCanShow()) { hideInstallPopup(); return; }
+  if (installPopupEl) return;
+  if (!installDeferredPrompt && isIOSDevice()) {
+    // iOS has no prompt event: show once, a beat after the page settles.
+    if (!installIosTimer) installIosTimer = setTimeout(function () { installIosTimer = null; showInstallPopup(); }, 2500);
+    return;
+  }
+  showInstallPopup();
+}
+function registerServiceWorker() {
+  try {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function () {});
+  } catch (e) { /* a failed registration must never break the app */ }
+}
+try {
+  window.addEventListener("beforeinstallprompt", function (e) {
+    try { e.preventDefault(); } catch (err) {}
+    installDeferredPrompt = e;
+    updateInstallPopup();
+  });
+  window.addEventListener("appinstalled", function () {
+    installDeferredPrompt = null;
+    try { localStorage.setItem(INSTALL_DONE_KEY, "1"); } catch (err) {}
+    hideInstallPopup();
+  });
+} catch (e) {}
 function fmtTime(iso) {
   try { var d = new Date(iso); var now = Date.now(); var diff = now - d.getTime();
     if (diff < 60000) return "•";
@@ -675,6 +787,7 @@ async function signOut() {
 }
 async function boot() {
   applyPrefs();
+  registerServiceWorker(); // PWA: never throws, never blocks boot
   readInviteFromHash(); // capture ?invite=CODE before go() rewrites the hash
   // Google OAuth return: the callback redirects to /#google-ok=1 — the
   // session is in the HttpOnly cookie, so there is no token in the URL
@@ -787,6 +900,7 @@ function renderLogin() {
   if (state.googleError) { state.googleError = false; var ge = $("#lg-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
   if (state.googleLinkingError) { state.googleLinkingError = false; var gle = $("#lg-err"); if (gle) gle.textContent = t("googleLinkingError"); }
   var em = $("#lg-email"); if (em) em.focus();
+  updateInstallPopup();
 }
 function renderSignup() {
   var root = $("#app");
@@ -827,6 +941,7 @@ function renderSignup() {
   if (state.googleError) { state.googleError = false; var ge = $("#su-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
   if (state.googleLinkingError) { state.googleLinkingError = false; var gle = $("#su-err"); if (gle) gle.textContent = t("googleLinkingError"); }
   var em2 = $("#su-email"); if (em2) em2.focus();
+  updateInstallPopup();
 }
 
 /* ---------- two-factor code screen ---------- */
@@ -1122,6 +1237,7 @@ function layout(mainHtml, opts) {
   if (state.modal) bindModal();
   if (opts.rail !== false) renderRail();
   refreshNavBadges();
+  updateInstallPopup();
 }
 function drawerHtml() {
   var u = state.user || {};

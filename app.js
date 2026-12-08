@@ -21,6 +21,7 @@ import {
   buildAuthUrl, exchangeCodeForTokens, verifyIdToken,
 } from './lib/google.js';
 import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
+import { PWA_ICON_MIME, ICON_192_B64, ICON_512_B64, ICON_512_MASKABLE_B64, ICON_180_B64 } from './lib/pwa-icons.js';
 import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2414,6 +2415,27 @@ app.get('/favicon.ico', serveMascotPng);
 // and the tab icon must point at the /api/ paths (see public/index.html).
 app.get('/api/mascot.png', serveMascotPng);
 app.get('/api/favicon.ico', serveMascotPng);
+
+// ---- PWA icons (installable app) ----
+// Koby as resized PNGs (192 / 512 / 512 maskable / 180 apple-touch),
+// embedded as base64 in lib/pwa-icons.js — same text-only-repo pattern as
+// the mascot. The manifest points at the /api/ paths (see
+// public/manifest.json); the root aliases mirror the mascot routes.
+const PWA_ICONS = {
+  'icon-192': Buffer.from(ICON_192_B64, 'base64'),
+  'icon-512': Buffer.from(ICON_512_B64, 'base64'),
+  'icon-512-maskable': Buffer.from(ICON_512_MASKABLE_B64, 'base64'),
+  'apple-touch-icon': Buffer.from(ICON_180_B64, 'base64'),
+};
+function servePwaIcon(req, res) {
+  const buf = PWA_ICONS[req.params.name];
+  if (!buf) return res.status(404).json({ error: 'icon not found' });
+  res.setHeader('Content-Type', PWA_ICON_MIME);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(buf);
+}
+app.get('/api/:name(icon-192|icon-512|icon-512-maskable|apple-touch-icon).png', servePwaIcon);
+app.get('/:name(icon-192|icon-512|icon-512-maskable|apple-touch-icon).png', servePwaIcon);
 
 // ---- user / post images as URLs (not inline base64) ----
 // Avatars, covers and post images are stored as base64 data URIs in the

@@ -156,6 +156,13 @@ from feed/profile/search until that instant passes.
 | GET /api/health | – | | `{ ok, db: "local"\|"supabase", now }` |
 | GET /mascot.png | – | Koby mascot as PNG (converted once from the inlined WebP) | `image/png`, `Cache-Control: public, max-age=31536000, immutable` |
 | GET /favicon.ico | – | same PNG as the browser tab icon | `image/png`, long cache |
+| GET /manifest.json | – | PWA manifest (name كودرز, display standalone, icons below) | `application/json` |
+| GET /sw.js | – | PWA service worker: versioned app-shell cache, `/api/*` data never cached, offline page on failed navigations | `application/javascript` |
+| GET /offline.html | – | offline page (Arabic + English) served by the worker when the network fails | `text/html` |
+| GET /api/icon-192.png | – | PWA icon 192×192 (Koby, transparent) | `image/png`, long cache |
+| GET /api/icon-512.png | – | PWA icon 512×512 (Koby, transparent) | `image/png`, long cache |
+| GET /api/icon-512-maskable.png | – | PWA icon 512×512 maskable (Koby on white, safe padding) | `image/png`, long cache |
+| GET /api/apple-touch-icon.png | – | Apple touch icon 180×180 (Koby on white) | `image/png`, long cache |
 | POST /api/auth/signin | – | `{ name (≥2), email (@gmail.com), provider?: "email"\|"google", password? }` | `{ token, user, onboarded }` — creates the account on first sign-in; first human account (or ADMIN_EMAIL) becomes admin |
 | GET /api/auth/google | – | starts real Google OAuth (302 to accounts.google.com); redirects to /#google-error=not-configured when Google OAuth is not configured | 302 `Location: https://accounts.google.com/o/oauth2/v2/auth?...` |
 | GET /api/auth/google/callback?code&state | – | finishes Google OAuth: validates state (HMAC, 10 min), exchanges the code, verifies the id_token | 302 `Location: /#google=<token>&onboarded=0\|1` (token in the fragment, never in a query string) |
