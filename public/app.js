@@ -121,30 +121,41 @@ function compressImage(file) {
   });
 }
 function fileToDataURI(file) { return compressImage(file); }
-/* ---------- profile photo: fullscreen view + crop editor ----------
-   The editor shows the picked photo inside a circular preview. The image
-   is drawn at cover-fit scale (shorter side fills the circle) times the
-   user's zoom, centered, then shifted by (ox, oy). avatarCropRect maps
-   the visible circle back to a source square for the canvas crop. */
-function avatarCropRect(imgW, imgH, d, zoom, ox, oy) {
-  var b = Math.max(d / imgW, d / imgH);
+/* Crop math shared by both editors: the image is drawn at cover-fit
+   scale (shorter side fills the preview) times the user's zoom, centered,
+   then shifted by (ox, oy). cropRect maps the visible preview back to a
+   source rectangle for the canvas crop. The avatar editor uses a square
+   preview (d x d); the cover editor a wide one (3:1). */
+function cropRect(imgW, imgH, pw, ph, zoom, ox, oy) {
+  var b = Math.max(pw / imgW, ph / imgH);
   var s = b * zoom;
   var dw = imgW * s, dh = imgH * s;
-  var left = (d - dw) / 2 + ox, top = (d - dh) / 2 + oy;
-  var sx = -left / s, sy = -top / s, sw = d / s;
+  var left = (pw - dw) / 2 + ox, top = (ph - dh) / 2 + oy;
+  var sx = -left / s, sy = -top / s, sw = pw / s, sh = ph / s;
   if (sx < 0) sx = 0;
   if (sy < 0) sy = 0;
   if (sx + sw > imgW) sw = imgW - sx;
-  if (sy + sw > imgH) sw = imgH - sy;
+  if (sy + sh > imgH) sh = imgH - sy;
   if (sw < 1) sw = 1;
-  return { sx: sx, sy: sy, sw: sw };
+  if (sh < 1) sh = 1;
+  return { sx: sx, sy: sy, sw: sw, sh: sh };
 }
-/* Clamp the editor offset so the image always covers the circle. */
-function clampAvcOffset(m, d) {
-  var b = Math.max(d / m.imgW, d / m.imgH);
+function avatarCropRect(imgW, imgH, d, zoom, ox, oy) {
+  var r = cropRect(imgW, imgH, d, d, zoom, ox, oy);
+  return { sx: r.sx, sy: r.sy, sw: r.sw };
+}
+function coverCropRect(imgW, imgH, pw, ph, zoom, ox, oy) {
+  return cropRect(imgW, imgH, pw, ph, zoom, ox, oy);
+}
+/* Clamp the editor offset so the image always covers the preview. */
+function clampCropOffset(m, pw, ph) {
+  var b = Math.max(pw / m.imgW, ph / m.imgH);
   var dw = m.imgW * b * m.zoom, dh = m.imgH * b * m.zoom;
-  var mx = Math.max(0, (dw - d) / 2), my = Math.max(0, (dh - d) / 2);
+  var mx = Math.max(0, (dw - pw) / 2), my = Math.max(0, (dh - ph) / 2);
   return { ox: Math.max(-mx, Math.min(mx, m.ox || 0)), oy: Math.max(-my, Math.min(my, m.oy || 0)) };
+}
+function clampAvcOffset(m, d) {
+  return clampCropOffset(m, d, d);
 }
 function cropAvatarDataUri(imgEl, rect, outSize) {
   try {
@@ -157,11 +168,24 @@ function cropAvatarDataUri(imgEl, rect, outSize) {
     return out;
   } catch (e) { return null; }
 }
-/* Close any modal; the crop editor's object URL is revoked here so a
+/* Cover crop: same pattern, wide 3:1 output (1200x400) matching the
+   profile cover's display aspect ratio. */
+function cropCoverDataUri(imgEl, rect, outW, outH) {
+  try {
+    var c = document.createElement("canvas"), w = outW || 1200, h = outH || 400;
+    c.width = w; c.height = h;
+    var ctx = c.getContext("2d"); if (!ctx) return null;
+    ctx.drawImage(imgEl, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, w, h);
+    var out = c.toDataURL("image/jpeg", 0.85);
+    if (out.length > 2 * 1024 * 1024) out = c.toDataURL("image/jpeg", 0.6);
+    return out;
+  } catch (e) { return null; }
+}
+/* Close any modal; a crop editor's object URL is revoked here so a
    discarded pick never leaks a blob URL. */
 function closeModal() {
   var m = state.modal;
-  if (m && m.type === "avatarCrop" && m.imgUrl) { try { URL.revokeObjectURL(m.imgUrl); } catch (e) {} }
+  if (m && (m.type === "avatarCrop" || m.type === "coverCrop") && m.imgUrl) { try { URL.revokeObjectURL(m.imgUrl); } catch (e) {} }
   state.modal = null; render();
 }
 function openAvatarCropEditor(imgUrl, imgW, imgH) {
@@ -178,8 +202,23 @@ function openAvatarCrop(file) {
   img.onerror = function () { try { URL.revokeObjectURL(url); } catch (e) {} toast(t("errorGeneric")); };
   img.src = url;
 }
-/* Test seams (used by test/test-avatar.js in jsdom; harmless in prod). */
-window.CODERS_TEST = { avatarCropRect: avatarCropRect, openAvatarCropEditor: openAvatarCropEditor };
+function openCoverCropEditor(imgUrl, imgW, imgH) {
+  state.modal = { type: "coverCrop", imgUrl: imgUrl, imgW: imgW, imgH: imgH, zoom: 1, ox: 0, oy: 0 };
+  render();
+}
+function openCoverCrop(file) {
+  var url = URL.createObjectURL(file);
+  var img = new Image();
+  img.onload = function () {
+    if (!img.naturalWidth || !img.naturalHeight) { try { URL.revokeObjectURL(url); } catch (e) {} toast(t("errorGeneric")); return; }
+    openCoverCropEditor(url, img.naturalWidth, img.naturalHeight);
+  };
+  img.onerror = function () { try { URL.revokeObjectURL(url); } catch (e) {} toast(t("errorGeneric")); };
+  img.src = url;
+}
+/* Test seams (used by test/test-avatar.js and test/test-cover.js in
+   jsdom; harmless in prod). */
+window.CODERS_TEST = { avatarCropRect: avatarCropRect, openAvatarCropEditor: openAvatarCropEditor, coverCropRect: coverCropRect, openCoverCropEditor: openCoverCropEditor };
 async function handleImageFiles(files, current, max) {
   var list = current.slice();
   for (var i = 0; i < files.length; i++) {
@@ -492,12 +531,12 @@ window.addEventListener("hashchange", function () {
 });
 /* Escape closes the compose modal (asks first if the draft has content) —
    but if the emoji picker is open, Escape closes the picker first.
-   Escape also closes the avatar fullscreen view and the crop editor. */
+   Escape also closes the avatar/cover fullscreen views and crop editors. */
 document.addEventListener("keydown", function (ev) {
   if (ev.key === "Escape" && state.composeOpen) {
     if (state.compose && state.compose.emojiOpen) { state.compose.emojiOpen = false; rerenderModal(); return; }
     closeCompose();
-  } else if (ev.key === "Escape" && state.modal && (state.modal.type === "avatarView" || state.modal.type === "avatarCrop")) {
+  } else if (ev.key === "Escape" && state.modal && (state.modal.type === "avatarView" || state.modal.type === "avatarCrop" || state.modal.type === "coverView" || state.modal.type === "coverCrop")) {
     closeModal();
   }
 });
@@ -1039,6 +1078,16 @@ function modalHtml() {
       '<img class="lightbox-img" src="' + escAttr(m.src) + '" alt="">' +
       '</div>';
   }
+  if (m.type === "coverView") {
+    /* With no custom cover, show the default gradient banner large. */
+    var inner = m.src
+      ? '<img class="lightbox-img" src="' + escAttr(m.src) + '" alt="">'
+      : '<div class="lightbox-cover-default" role="img" aria-label="' + escAttr(t("viewCover")) + '"></div>';
+    return '<div class="avatar-lightbox cover-lightbox" id="modal-back" role="dialog" aria-modal="true">' +
+      '<button class="lightbox-close" id="modal-cancel" aria-label="' + escAttr(t("close")) + '">✕</button>' +
+      inner +
+      '</div>';
+  }
   if (m.type === "avatarCrop") {
     return '<div class="modal-back" id="modal-back"><div class="modal avc-modal" role="dialog" aria-modal="true">' +
       '<h2 style="margin-top:0">' + esc(t("avatarCropTitle")) + '</h2>' +
@@ -1049,12 +1098,25 @@ function modalHtml() {
       '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
       '<button class="btn-accent" id="avc-save" style="flex:2">' + esc(t("save")) + '</button></div></div></div>';
   }
+  if (m.type === "coverCrop") {
+    /* Wide 3:1 preview, matching the cover's display aspect ratio. The
+       hint and zoom label are the same wording as the avatar editor. */
+    return '<div class="modal-back" id="modal-back"><div class="modal cvc-modal" role="dialog" aria-modal="true">' +
+      '<h2 style="margin-top:0">' + esc(t("coverCropTitle")) + '</h2>' +
+      '<div class="cvc-preview" id="cvc-preview"><img id="cvc-img" src="' + escAttr(m.imgUrl) + '" alt="" draggable="false"></div>' +
+      '<p class="muted small" style="text-align:center">' + esc(t("avatarCropHint")) + '</p>' +
+      '<label>' + esc(t("avatarZoom")) + '</label><input type="range" id="cvc-zoom" min="1" max="3" step="0.01" value="' + (m.zoom || 1) + '">' +
+      '<div id="cvc-err" class="err-msg"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
+      '<button class="btn-accent" id="cvc-save" style="flex:2">' + esc(t("save")) + '</button></div></div></div>';
+  }
   return "";
 }
 function bindModal() {
   var back = $("#modal-back"); if (back) back.onclick = function (ev) { if (ev.target === back) { closeModal(); } };
   var cancel = $("#modal-cancel"); if (cancel) cancel.onclick = function () { closeModal(); };
   var m0 = state.modal; if (m0 && m0.type === "avatarCrop") bindAvatarCrop();
+  if (m0 && m0.type === "coverCrop") bindCoverCrop();
   var rs = $("#report-send");
   if (rs) rs.onclick = function () {
     var reason = $("#report-text").value.trim();
@@ -1135,6 +1197,71 @@ function bindAvatarCrop() {
     api("/api/profile/avatar", { method: "POST", body: { image: out } }).then(function (dd) {
       state.user = dd.user; closeModal(); toast(t("avatarUpdated"));
     }).catch(function (e) { sv.disabled = false; var er3 = $("#avc-err"); if (er3) er3.textContent = e.message; });
+  };
+}
+/* Cover crop editor bindings: same gestures as the avatar editor
+   (drag to move, pinch/slider to zoom), but the preview is a wide 3:1
+   rectangle and Save crops client-side to a 1200x400 JPEG, uploaded
+   through the normal cover endpoint. */
+function bindCoverCrop() {
+  var m = state.modal; if (!m) return;
+  var prev = $("#cvc-preview"), pimg = $("#cvc-img"), zoom = $("#cvc-zoom");
+  if (!prev || !pimg) return;
+  var dims = function () { return { pw: prev.clientWidth || 480, ph: prev.clientHeight || 160 }; };
+  var applyCvc = function () {
+    var d = dims();
+    var cl = clampCropOffset(m, d.pw, d.ph);
+    m.ox = cl.ox; m.oy = cl.oy;
+    var b = Math.max(d.pw / m.imgW, d.ph / m.imgH);
+    pimg.style.width = Math.round(m.imgW * b) + "px";
+    pimg.style.height = Math.round(m.imgH * b) + "px";
+    pimg.style.transform = "translate(-50%,-50%) translate(" + m.ox + "px," + m.oy + "px) scale(" + m.zoom + ")";
+  };
+  applyCvc();
+  if (zoom) zoom.addEventListener("input", function () { m.zoom = parseFloat(zoom.value) || 1; applyCvc(); });
+  var pointers = {};
+  var pinch0 = null;
+  var pts = function () { return Object.keys(pointers).map(function (k) { return pointers[k]; }); };
+  prev.addEventListener("pointerdown", function (ev) {
+    try { if (prev.setPointerCapture) prev.setPointerCapture(ev.pointerId); } catch (e) {}
+    pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    var ps = pts();
+    if (ps.length === 2) {
+      var dx = ps[0].x - ps[1].x, dy = ps[0].y - ps[1].y;
+      pinch0 = { dist: Math.sqrt(dx * dx + dy * dy) || 1, zoom: m.zoom };
+    }
+    ev.preventDefault();
+  });
+  var moveCvc = function (ev) {
+    if (!pointers[ev.pointerId]) return;
+    var old = pointers[ev.pointerId];
+    pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+    var ps = pts();
+    if (ps.length === 2 && pinch0) {
+      var dx = ps[0].x - ps[1].x, dy = ps[0].y - ps[1].y;
+      var dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      m.zoom = Math.max(1, Math.min(3, pinch0.zoom * dist / pinch0.dist));
+      if (zoom) zoom.value = m.zoom;
+    } else {
+      m.ox += ev.clientX - old.x; m.oy += ev.clientY - old.y;
+    }
+    applyCvc();
+  };
+  var endCvc = function (ev) { delete pointers[ev.pointerId]; if (pts().length < 2) pinch0 = null; };
+  prev.addEventListener("pointermove", moveCvc);
+  prev.addEventListener("pointerup", endCvc);
+  prev.addEventListener("pointercancel", endCvc);
+  var sv = $("#cvc-save");
+  if (sv) sv.onclick = function () {
+    var d = dims();
+    var rect = coverCropRect(m.imgW, m.imgH, d.pw, d.ph, m.zoom, m.ox, m.oy);
+    var out = cropCoverDataUri(pimg, rect, 1200, 400);
+    if (!out) { var er = $("#cvc-err"); if (er) er.textContent = t("errorGeneric"); return; }
+    if (out.length > 2 * 1024 * 1024) { var er2 = $("#cvc-err"); if (er2) er2.textContent = t("errTooLarge"); return; }
+    sv.disabled = true;
+    api("/api/profile/cover", { method: "POST", body: { image: out } }).then(function (dd) {
+      state.user = dd.user; closeModal(); toast(t("coverUpdated"));
+    }).catch(function (e) { sv.disabled = false; var er3 = $("#cvc-err"); if (er3) er3.textContent = e.message; });
   };
 }
 async function renderRail() {
@@ -2146,7 +2273,7 @@ async function renderProfile(handle) {
       + pfSection(t("experience"), expHtml, t("noExperience"))
       + pfSection(t("projects"), projHtml, t("noProjects"));
     wrap.innerHTML =
-      '<div class="cover">' + coverHtml +
+      '<div class="cover pf-cover-view" id="pf-cover-view" role="button" tabindex="0" aria-label="' + escAttr(t("viewCover")) + '">' + coverHtml +
       (isOwner ? '<div class="cover-menu-wrap"><button class="cover-menu-btn" id="pf-cover-menu" title="' + escAttr(t("changeCover")) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button><div class="cover-menu hidden" id="pf-cover-menu-list"><button id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button id="pf-cover-rm" class="danger">' + esc(t("removeCover")) + "</button>" : "") + "</div></div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
       '<div class="profile-head"><div class="av-row"><div style="position:relative">' +
       (p.avatar ? '<button type="button" class="pf-avatar-view" id="pf-avatar-view" aria-label="' + escAttr(t("viewAvatar")) + '">' + avatarHtml(p, "avatar-lg") + '</button>' : avatarHtml(p, "avatar-lg")) +
@@ -2174,15 +2301,19 @@ async function renderProfile(handle) {
       api("/api/conversations", { method: "POST", body: { userId: p.id } }).then(function (dd) { go("chat", dd.conversation.id); }).catch(function (e) { toast(e.message); });
     };
     var pa = $("#pf-analytics"); if (pa) pa.onclick = function () { go("myAnalytics"); };
+    var cv = $("#pf-cover-view");
+    if (cv) {
+      var openCv = function () { state.modal = { type: "coverView", src: p.cover || null, name: p.name }; render(); };
+      cv.onclick = function (ev) { if (ev.target.closest && ev.target.closest(".cover-menu-wrap")) return; openCv(); };
+      cv.onkeydown = function (ev) { if (ev.target !== cv) return; if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openCv(); } };
+    }
     var cmenu = $("#pf-cover-menu"); if (cmenu) cmenu.onclick = function (ev) { ev.stopPropagation(); var l = $("#pf-cover-menu-list"); if (l) l.classList.toggle("hidden"); };
     var cf = $("#pf-cover"); if (cf) cf.onclick = function () { var l = $("#pf-cover-menu-list"); if (l) l.classList.add("hidden"); $("#pf-cover-file").click(); };
     var cfi = $("#pf-cover-file");
     if (cfi) cfi.addEventListener("change", function (ev) {
-      var f = ev.target.files[0]; if (!f) return;
-      compressImage(f).then(function (uri) {
-        if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); return; }
-        api("/api/profile/cover", { method: "POST", body: { image: uri } }).then(function (dd) { state.user = dd.user; render(); toast(t("coverUpdated")); }).catch(function (e) { toast(e.message); });
-      });
+      var f = ev.target.files[0]; ev.target.value = ""; if (!f) return;
+      if (!f.type || f.type.indexOf("image/") !== 0) { toast(t("errorGeneric")); return; }
+      openCoverCrop(f);
     });
     var crm = $("#pf-cover-rm"); if (crm) crm.onclick = function () { var l = $("#pf-cover-menu-list"); if (l) l.classList.add("hidden"); api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
     var av = $("#pf-avatar"); if (av) av.onclick = function () { $("#pf-avatar-file").click(); };
@@ -2287,12 +2418,9 @@ async function renderSettings() {
   var scb = $("#set-cover-btn"); if (scb) scb.onclick = function () { $("#set-cover-file").click(); };
   var scf = $("#set-cover-file");
   if (scf) scf.addEventListener("change", function (ev) {
-    var f = ev.target.files[0]; if (!f) return;
-    compressImage(f).then(function (uri) {
-      if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); return; }
-      var pv = $("#set-cover-preview"); if (pv) pv.innerHTML = '<img src="' + escAttr(uri) + '" style="width:100%;max-height:160px;object-fit:cover;border-radius:12px">';
-      api("/api/profile/cover", { method: "POST", body: { image: uri } }).then(function (dd) { state.user = dd.user; render(); toast(t("coverUpdated")); }).catch(function (e) { toast(e.message); });
-    });
+    var f = ev.target.files[0]; ev.target.value = ""; if (!f) return;
+    if (!f.type || f.type.indexOf("image/") !== 0) { toast(t("errorGeneric")); return; }
+    openCoverCrop(f);
   });
   var scrm = $("#set-cover-rm"); if (scrm) scrm.onclick = function () { api("/api/profile/cover", { method: "DELETE" }).then(function (dd) { state.user = dd.user; render(); toast(t("saved")); }).catch(function (e) { toast(e.message); }); };
   var curLinks = links.slice();
