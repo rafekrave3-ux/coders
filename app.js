@@ -12,7 +12,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb, publicUser, privateUser, publicCompany, userRole, ROLES, INVITE_CODE_RE } from './lib/db.js';
+import { createDb, publicUser as basePublicUser, privateUser as basePrivateUser, publicCompany, userRole, ROLES, INVITE_CODE_RE, normalizePhotoVisibility, photoVisibilityMap } from './lib/db.js';
 import { hashPassword, checkPassword, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge } from './lib/auth.js';
 import { generateTotpSecret, verifyTotp, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
 import { seedIfEmpty } from './lib/seed.js';
@@ -27,6 +27,60 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'rafekrave3@gmail.com').toLowerCase();
 const db = createDb();
+
+// ---- photo privacy: signed URLs + user-shape wrappers ----
+// An <img> tag carries no auth header, so a non-public photo the viewer
+// may open is served through a signed URL: the token in the URL is that
+// viewer's credential for that one photo. It binds (kind, owner, viewer,
+// audience) with a 24h expiry; changing the audience invalidates every
+// token issued under the old one. Public photos need no token.
+const PHOTO_TOKEN_TTL_MS = 24 * 3600 * 1000;
+function photoToken(kind, ownerId, viewerId, audience) {
+  const exp = Math.floor((Date.now() + PHOTO_TOKEN_TTL_MS) / 1000);
+  const sig = crypto.createHmac('sha256', SECRET).update(`photo:${kind}:${ownerId}:${viewerId}:${audience}:${exp}`).digest('hex').slice(0, 32);
+  return `${viewerId}.${exp}.${sig}`;
+}
+function verifyPhotoToken(kind, ownerId, audience, token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return false;
+  const [viewerId, exp, sig] = parts;
+  if (!/^\d+$/.test(viewerId) || !/^\d+$/.test(exp)) return false;
+  if (Number(exp) * 1000 < Date.now()) return false;
+  const want = crypto.createHmac('sha256', SECRET).update(`photo:${kind}:${ownerId}:${viewerId}:${audience}:${exp}`).digest('hex').slice(0, 32);
+  if (sig.length !== want.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)); } catch { return false; }
+}
+function signPhotoUrls(u, viewerId) {
+  if (!u || viewerId == null) return u;
+  if (u.avatar && u.avatar_visibility && u.avatar_visibility !== 'public') {
+    u.avatar = u.avatar + '&k=' + photoToken('avatar', u.id, viewerId, u.avatar_visibility);
+  }
+  if (u.cover && u.cover_visibility && u.cover_visibility !== 'public') {
+    u.cover = u.cover + '&k=' + photoToken('cover', u.id, viewerId, u.cover_visibility);
+  }
+  return u;
+}
+// The base helpers apply the visibility flags and null hidden URLs;
+// these wrappers additionally sign the URLs of visible non-public
+// photos, so every publicUser/privateUser call site gets signed URLs
+// without touching each one.
+function publicUser(u, viewerId = null, visMap = null) {
+  return signPhotoUrls(basePublicUser(u, viewerId, visMap), viewerId);
+}
+function privateUser(u) {
+  return signPhotoUrls(basePrivateUser(u), u ? u.id : null);
+}
+// The image endpoints serve <img> tags (no auth header), so a viewer
+// proves access either with a signed URL token or — for fetch requests
+// only — with their session, and only for their own photos. Anyone else
+// still needs the token, minted when the server rendered the user object
+// for them.
+function photoAllowed(user, viewer, token, kind) {
+  const setting = normalizePhotoVisibility(kind === 'avatar' ? user.avatar_visibility : user.cover_visibility);
+  if (setting === 'public') return true;
+  if (viewer && Number(viewer.id) === Number(user.id)) return true;
+  return !!token && verifyPhotoToken(kind, user.id, setting, token);
+}
 
 // ---- constants (from the artifact spec) ----
 export const REACTION_KINDS = ['like', 'love', 'sad', 'laugh', 'angry'];
@@ -299,21 +353,27 @@ async function enrichPosts(posts, viewer) {
     db.getPostViewCounts(ids),
   ]);
   const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
-  const authorMap = new Map(authors.map((a) => [a.id, publicUser(a)]));
   // Quotes: one level deep only. Fetch the quoted posts (bulk), then
   // their authors + images, and attach a shallow copy (quote: null —
   // never nested). A quoted post that no longer exists leaves quote null.
   const quoteIds = [...new Set(posts.map((p) => p.quote_id).filter(Boolean))];
   const quoteMap = new Map();
+  let qAuthors = [], qPosts = [], qImages = {};
   if (quoteIds.length) {
-    const qposts = await db.getPostsByIds(quoteIds);
-    const qAuthorIds = [...new Set(qposts.map((p) => p.user_id))];
-    const [qAuthors, qImages] = await Promise.all([
+    qPosts = await db.getPostsByIds(quoteIds);
+    const qAuthorIds = [...new Set(qPosts.map((p) => p.user_id))];
+    [qAuthors, qImages] = await Promise.all([
       db.getUsersByIds(qAuthorIds),
       db.listPostImagesBulk(quoteIds),
     ]);
-    const qAuthorMap = new Map(qAuthors.map((a) => [a.id, publicUser(a)]));
-    for (const qp of qposts) {
+  }
+  // Photo privacy for every author in this batch (posts + quotes): one
+  // bulk follow lookup, then each author renders with their flags.
+  const visMap = await photoVisibilityMap(db, viewerId, authors.concat(qAuthors));
+  const authorMap = new Map(authors.map((a) => [a.id, publicUser(a, viewerId, visMap)]));
+  if (quoteIds.length) {
+    const qAuthorMap = new Map(qAuthors.map((a) => [a.id, publicUser(a, viewerId, visMap)]));
+    for (const qp of qPosts) {
       quoteMap.set(qp.id, {
         ...qp,
         author: qAuthorMap.get(qp.user_id) || null,
@@ -998,7 +1058,8 @@ app.get('/api/posts/:id/comments', optionalAuth, requireOnboardedOrGuest, async 
   }
   const comments = await db.listComments(post.id);
   const authors = await db.getUsersByIds([...new Set(comments.map((c) => c.user_id))]);
-  const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  const visMap = await photoVisibilityMap(db, req.user?.id || null, authors);
+  const map = new Map(authors.map((a) => [a.id, publicUser(a, req.user?.id || null, visMap)]));
   const ids = comments.map((c) => c.id);
   const counts = await db.countCommentReactionsBulk(ids);
   const mine = req.user ? await db.getCommentReactionsBulk(ids, req.user.id) : {};
@@ -1044,7 +1105,7 @@ app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, r
       notified.add(post.user_id);
     }
     await notifyMentions(content, req.user.id, { postId: post.id, commentId: comment.id }, notified);
-    res.status(201).json({ comment: { ...comment, author: publicUser(req.user), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, 0])), myReaction: null } });
+    res.status(201).json({ comment: { ...comment, author: publicUser(req.user, req.user.id), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, 0])), myReaction: null } });
   } catch (e) { console.error(e); bad(res, 500, 'could not add comment'); }
 });
 
@@ -1061,7 +1122,7 @@ app.patch('/api/comments/:id', requireAuth, requireOnboarded, async (req, res) =
     if (!updated) return bad(res, 404, 'comment not found');
     const counts = (await db.countCommentReactionsBulk([comment.id]))[comment.id] || {};
     const mine = await db.getCommentReactionsBulk([comment.id], req.user.id);
-    res.json({ comment: { ...updated, author: publicUser(req.user), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: mine[comment.id] ?? null } });
+    res.json({ comment: { ...updated, author: publicUser(req.user, req.user.id), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: mine[comment.id] ?? null } });
   } catch (e) { console.error(e); bad(res, 500, 'could not edit comment'); }
 });
 
@@ -1270,12 +1331,13 @@ app.get('/api/search', optionalAuth, requireOnboardedOrGuest, async (req, res) =
     (type === 'all' || type === 'jobs') ? db.searchJobs(q, { limit: 20 }) : Promise.resolve([]),
     (type === 'all' || type === 'articles') ? db.searchArticles(q, { limit: 20 }) : Promise.resolve([]),
   ]);
-  const enrichedJobs = jobs.length ? await enrichJobs(jobs) : [];
+  const enrichedJobs = jobs.length ? await enrichJobs(jobs, req.user || null) : [];
   const articleAuthors = articles.length
     ? await db.getUsersByIds([...new Set(articles.map((a) => a.user_id))]) : [];
-  const aMap = new Map(articleAuthors.map((u) => [u.id, publicUser(u)]));
+  const visMap = await photoVisibilityMap(db, req.user?.id || null, users.concat(articleAuthors));
+  const aMap = new Map(articleAuthors.map((u) => [u.id, publicUser(u, req.user?.id || null, visMap)]));
   res.json({
-    users: users.map(publicUser),
+    users: users.map((u) => publicUser(u, req.user?.id || null, visMap)),
     posts: await enrichPosts(posts, req.user || null),
     jobs: enrichedJobs,
     articles: articles.map((a) => ({ ...a, author: aMap.get(a.user_id) || null })),
@@ -1304,7 +1366,8 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
     isOwner ? db.listInterests(user.id) : Promise.resolve([]),
     req.user ? db.isFollowing(req.user.id, user.id) : Promise.resolve(false),
   ]);
-  const profile = isOwner ? privateUser(user) : publicUser(user);
+  const visMap = isOwner ? null : await photoVisibilityMap(db, req.user?.id || null, [user]);
+  const profile = isOwner ? privateUser(user) : publicUser(user, req.user?.id || null, visMap);
   res.json({
     profile,
     stats: { followers, following, posts: postsCount },
@@ -1315,7 +1378,7 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
 
 app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { name, bio, location, website, birthDate, gender, discoverableByEmail } = req.body || {};
+    const { name, bio, location, website, birthDate, gender, discoverableByEmail, avatar_visibility, cover_visibility } = req.body || {};
     const patch = {};
     if (name !== undefined) {
       if (String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
@@ -1342,7 +1405,25 @@ app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
       patch.gender = gender || null;
     }
     if (discoverableByEmail !== undefined) patch.discoverable_by_email = !!discoverableByEmail;
-    const user = await db.updateUser(req.user.id, patch);
+    if (avatar_visibility !== undefined) {
+      if (typeof avatar_visibility !== 'string' || normalizePhotoVisibility(avatar_visibility) !== avatar_visibility) return bad(res, 400, 'invalid avatar visibility');
+      patch.avatar_visibility = avatar_visibility;
+    }
+    if (cover_visibility !== undefined) {
+      if (typeof cover_visibility !== 'string' || normalizePhotoVisibility(cover_visibility) !== cover_visibility) return bad(res, 400, 'invalid cover visibility');
+      patch.cover_visibility = cover_visibility;
+    }
+    let user;
+    try {
+      user = await db.updateUser(req.user.id, patch);
+    } catch (e) {
+      // Pre-migration DBs have no visibility columns: save everything
+      // else instead of failing the whole profile edit.
+      if ((patch.avatar_visibility !== undefined || patch.cover_visibility !== undefined) && /avatar_visibility|cover_visibility/.test(e.message || '')) {
+        const { avatar_visibility: _av, cover_visibility: _cv, ...rest } = patch;
+        user = await db.updateUser(req.user.id, rest);
+      } else throw e;
+    }
     res.json({ user: privateUser(user) });
   } catch (e) { console.error(e); bad(res, 500, 'could not update profile'); }
 });
@@ -1451,7 +1532,8 @@ app.delete('/api/profile/projects/:id', requireAuth, requireOnboarded, async (re
 app.get('/api/people', requireAuth, requireOnboarded, async (req, res) => {
   const people = await db.listPeople(req.user.id, 100);
   const following = new Set(await db.getFollowingIds(req.user.id));
-  res.json({ people: people.map((u) => ({ ...publicUser(u), isFollowing: following.has(u.id) })) });
+  const visMap = await photoVisibilityMap(db, req.user.id, people);
+  res.json({ people: people.map((u) => ({ ...publicUser(u, req.user.id, visMap), isFollowing: following.has(u.id) })) });
 });
 
 app.get('/api/suggestions', requireAuth, async (req, res) => {
@@ -1459,7 +1541,8 @@ app.get('/api/suggestions', requireAuth, async (req, res) => {
   const people = await db.listPeople(req.user.id, 100);
   const following = new Set(await db.getFollowingIds(req.user.id));
   const suggestions = people.filter((u) => !following.has(u.id)).slice(0, limit);
-  res.json({ suggestions: suggestions.map(publicUser) });
+  const visMap = await photoVisibilityMap(db, req.user.id, suggestions);
+  res.json({ suggestions: suggestions.map((u) => publicUser(u, req.user.id, visMap)) });
 });
 
 app.post('/api/users/:id/follow', requireAuth, requireOnboarded, async (req, res) => {
@@ -1481,7 +1564,8 @@ app.get('/api/notifications', requireAuth, requireOnboarded, async (req, res) =>
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const rows = await db.listNotifications(req.user.id, { limit });
   const actors = await db.getUsersByIds([...new Set(rows.map((n) => n.actor_id))]);
-  const map = new Map(actors.map((a) => [a.id, publicUser(a)]));
+  const visMap = await photoVisibilityMap(db, req.user.id, actors);
+  const map = new Map(actors.map((a) => [a.id, publicUser(a, req.user.id, visMap)]));
   res.json({ notifications: rows.map((n) => ({ ...n, actor: map.get(n.actor_id) || null })), unreadCount: await db.countUnreadNotifications(req.user.id) });
 });
 app.post('/api/notifications/read', requireAuth, requireOnboarded, async (req, res) => {
@@ -1495,7 +1579,8 @@ app.get('/api/announcements', requireAuth, requireOnboarded, async (req, res) =>
   const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
   const anns = await db.listAnnouncements(req.user.id, { limit });
   const creators = await db.getUsersByIds([...new Set(anns.map((a) => a.created_by))]);
-  const map = new Map(creators.map((u) => [u.id, publicUser(u)]));
+  const visMap = await photoVisibilityMap(db, req.user.id, creators);
+  const map = new Map(creators.map((u) => [u.id, publicUser(u, req.user.id, visMap)]));
   res.json({ announcements: anns.map((a) => ({ ...a, author: map.get(a.created_by) || null })), unreadCount: await db.countUnreadAnnouncements(req.user.id) });
 });
 app.post('/api/announcements/read', requireAuth, requireOnboarded, async (req, res) => {
@@ -1508,7 +1593,8 @@ app.post('/api/announcements/read', requireAuth, requireOnboarded, async (req, r
 app.get('/api/conversations', requireAuth, requireOnboarded, async (req, res) => {
   const convs = await db.listConversations(req.user.id);
   const others = await db.getUsersByIds([...new Set(convs.map((c) => c.other_id).filter(Boolean))]);
-  const map = new Map(others.map((u) => [u.id, publicUser(u)]));
+  const visMap = await photoVisibilityMap(db, req.user.id, others);
+  const map = new Map(others.map((u) => [u.id, publicUser(u, req.user.id, visMap)]));
   res.json({ conversations: convs.map((c) => ({ ...c, other: map.get(c.other_id) || null })), unreadTotal: convs.reduce((s, c) => s + (c.unread || 0), 0) });
 });
 app.post('/api/conversations', requireAuth, requireOnboarded, async (req, res) => {
@@ -1518,7 +1604,7 @@ app.post('/api/conversations', requireAuth, requireOnboarded, async (req, res) =
   if (target.id === req.user.id) return bad(res, 400, 'you cannot message yourself');
   const existing = await db.findConversation(req.user.id, target.id);
   const conv = existing || await db.createConversation(req.user.id, target.id);
-  res.status(existing ? 200 : 201).json({ conversation: { ...conv, other: publicUser(target), last_message: null, unread: 0 } });
+  res.status(existing ? 200 : 201).json({ conversation: { ...conv, other: publicUser(target, req.user.id, await photoVisibilityMap(db, req.user.id, [target])), last_message: null, unread: 0 } });
 });
 app.get('/api/conversations/:id/messages', requireAuth, requireOnboarded, async (req, res) => {
   const conv = await db.getConversationById(req.params.id);
@@ -1549,7 +1635,9 @@ app.get('/api/explore', optionalAuth, requireOnboardedOrGuest, async (req, res) 
       if (!req.user) return [];
       const people = await db.listPeople(req.user.id, 100);
       const following = new Set(await db.getFollowingIds(req.user.id));
-      return people.filter((u) => !following.has(u.id)).slice(0, 8).map(publicUser);
+      const suggestions = people.filter((u) => !following.has(u.id)).slice(0, 8);
+      const visMap = await photoVisibilityMap(db, req.user.id, suggestions);
+      return suggestions.map((u) => publicUser(u, req.user.id, visMap));
     })(),
   ]);
   res.json({ trends, popularPosts: popular, suggestions });
@@ -1615,9 +1703,11 @@ async function companyView(c, viewer) {
   return out;
 }
 // Attach the author + the linked company (if any) to job rows.
-async function enrichJobs(jobs) {
+async function enrichJobs(jobs, viewer) {
+  const viewerId = viewer ? viewer.id : null;
   const authors = await db.getUsersByIds([...new Set(jobs.map((j) => j.user_id))]);
-  const map = new Map(authors.map((a) => [a.id, publicUser(a)]));
+  const visMap = await photoVisibilityMap(db, viewerId, authors);
+  const map = new Map(authors.map((a) => [a.id, publicUser(a, viewerId, visMap)]));
   const companyIds = [...new Set(jobs.map((j) => j.company_id).filter(Boolean))];
   const companies = companyIds.length ? await db.getCompaniesByIds(companyIds) : [];
   const cmap = new Map(companies.map((c) => [c.id, publicCompany(c)]));
@@ -1730,7 +1820,7 @@ app.get('/api/companies/:handle/jobs', optionalAuth, requireOnboardedOrGuest, as
   const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
   if (!company) return bad(res, 404, 'company not found');
   const jobs = await db.listCompanyJobs(company.id, { limit: 50 });
-  res.json({ company: await companyView(company, req.user || null), jobs: await enrichJobs(jobs) });
+  res.json({ company: await companyView(company, req.user || null), jobs: await enrichJobs(jobs, req.user || null) });
 });
 app.post('/api/companies/:handle/request-verification', requireAuth, requireOnboarded, async (req, res) => {
   const company = await db.getCompanyByHandle(String(req.params.handle).toLowerCase());
@@ -1746,7 +1836,7 @@ app.post('/api/companies/:handle/request-verification', requireAuth, requireOnbo
 // ---- jobs (free to post) ----
 app.get('/api/jobs', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const jobs = await db.listJobs({ limit: 50 });
-  res.json({ jobs: await enrichJobs(jobs) });
+  res.json({ jobs: await enrichJobs(jobs, req.user || null) });
 });
 app.post('/api/jobs', requireAuth, requireOnboarded, async (req, res) => {
   try {
@@ -1777,14 +1867,14 @@ app.post('/api/jobs', requireAuth, requireOnboarded, async (req, res) => {
       description: String(description).trim(), apply_url: apply_url ? String(apply_url).trim() : null, is_open: true,
       company_id: companyId,
     });
-    const enriched = await enrichJobs([job]);
+    const enriched = await enrichJobs([job], req.user || null);
     res.status(201).json({ job: enriched[0] });
   } catch (e) { console.error(e); bad(res, 500, 'could not post job'); }
 });
 app.get('/api/jobs/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const job = await db.getJobById(req.params.id);
   if (!job) return bad(res, 404, 'job not found');
-  const enriched = await enrichJobs([job]);
+  const enriched = await enrichJobs([job], req.user || null);
   res.json({ job: enriched[0] });
 });
 app.post('/api/jobs/:id/close', requireAuth, requireOnboarded, async (req, res) => {
@@ -1792,7 +1882,7 @@ app.post('/api/jobs/:id/close', requireAuth, requireOnboarded, async (req, res) 
   if (!job) return bad(res, 404, 'job not found');
   if (job.user_id !== req.user.id) return bad(res, 403, 'only the job poster can close it');
   const closed = await db.closeJob(job.id);
-  res.json({ job: { ...closed, author: publicUser(req.user) } });
+  res.json({ job: { ...closed, author: publicUser(req.user, req.user.id) } });
 });
 app.delete('/api/jobs/:id', requireAuth, requireOnboarded, async (req, res) => {
   const job = await db.getJobById(req.params.id);
@@ -1806,7 +1896,8 @@ app.delete('/api/jobs/:id', requireAuth, requireOnboarded, async (req, res) => {
 app.get('/api/articles', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const articles = await db.listArticles({ limit: 50 });
   const authors = await db.getUsersByIds([...new Set(articles.map((a) => a.user_id))]);
-  const map = new Map(authors.map((u) => [u.id, publicUser(u)]));
+  const visMap = await photoVisibilityMap(db, req.user?.id || null, authors);
+  const map = new Map(authors.map((u) => [u.id, publicUser(u, req.user?.id || null, visMap)]));
   res.json({ articles: articles.map((a) => ({ ...a, author: map.get(a.user_id) || null })) });
 });
 app.post('/api/articles', requireAuth, requireOnboarded, async (req, res) => {
@@ -1815,14 +1906,14 @@ app.post('/api/articles', requireAuth, requireOnboarded, async (req, res) => {
     if (!title || !String(title).trim() || String(title).length > 200) return bad(res, 400, 'title is required (max 200 characters)');
     if (!body || !String(body).trim() || String(body).length > 20000) return bad(res, 400, 'body is required (max 20000 characters)');
     const article = await db.createArticle({ user_id: req.user.id, title: String(title).trim(), body: String(body).trim() });
-    res.status(201).json({ article: { ...article, author: publicUser(req.user) } });
+    res.status(201).json({ article: { ...article, author: publicUser(req.user, req.user.id) } });
   } catch (e) { console.error(e); bad(res, 500, 'could not create article'); }
 });
 app.get('/api/articles/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const article = await db.getArticleById(req.params.id);
   if (!article) return bad(res, 404, 'article not found');
   const author = await db.getUserById(article.user_id);
-  res.json({ article: { ...article, author: publicUser(author) } });
+  res.json({ article: { ...article, author: publicUser(author, req.user?.id || null, await photoVisibilityMap(db, req.user?.id || null, [author])) } });
 });
 app.patch('/api/articles/:id', requireAuth, requireOnboarded, async (req, res) => {
   try {
@@ -1841,7 +1932,7 @@ app.patch('/api/articles/:id', requireAuth, requireOnboarded, async (req, res) =
     }
     const updated = await db.updateArticle(article.id, req.user.id, patch);
     const author = await db.getUserById(updated.user_id);
-    res.json({ article: { ...updated, author: publicUser(author) } });
+    res.json({ article: { ...updated, author: publicUser(author, req.user.id) } });
   } catch (e) { console.error(e); bad(res, 500, 'could not edit article'); }
 });
 app.delete('/api/articles/:id', requireAuth, requireOnboarded, async (req, res) => {
@@ -1905,7 +1996,7 @@ app.get('/api/admin/audit-log', requireAuth, requireOnboarded, requireAdmin, asy
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const entries = await db.listAuditLog({ limit, offset });
   const admins = await db.getUsersByIds([...new Set(entries.map((e) => e.admin_id).filter(Boolean))]);
-  const map = new Map(admins.map((u) => [u.id, publicUser(u)]));
+  const map = new Map(admins.map((u) => [u.id, publicUser(u, req.user.id)]));
   res.json({ entries: entries.map((e) => ({ ...e, admin: map.get(e.admin_id) || null })) });
 });
 
@@ -1914,7 +2005,7 @@ app.get('/api/admin/users', requireAuth, requireOnboarded, requireAdmin, async (
   const offset = Math.max(Number(req.query.offset) || 0, 0);
   const { users, total } = await db.listUsers({ limit, offset, query: String(req.query.q || '') });
   const enriched = await Promise.all(users.map(async (u) => ({
-    ...publicUser(u),
+    ...publicUser(u, req.user.id),
     followers: await db.countFollowers(u.id),
     posts: await db.countUserPosts(u.id),
   })));
@@ -1938,7 +2029,7 @@ app.get('/api/admin/reports', requireAuth, requireOnboarded, requireModerator, a
   // tell whose account a report was about.
   const userIds = [...new Set(reports.flatMap((r) => [r.reporter_id, r.reported_user_id]).filter(Boolean).concat(posts.filter(Boolean).map((p) => p.user_id)))];
   const users = await db.getUsersByIds(userIds);
-  const userMap = new Map(users.map((u) => [u.id, publicUser(u)]));
+  const userMap = new Map(users.map((u) => [u.id, publicUser(u, req.user.id)]));
   res.json({ reports: reports.map((r) => {
     const post = postMap.get(r.post_id) || null;
     return { ...r, reporter: userMap.get(r.reporter_id) || null, reportedUser: userMap.get(r.reported_user_id) || null, post, postAuthor: post ? (userMap.get(post.user_id) || null) : null };
@@ -1960,7 +2051,7 @@ app.post('/api/admin/users/:id/suspend', requireAuth, requireOnboarded, requireA
   if (target.id === req.user.id) return bad(res, 400, 'you cannot suspend yourself');
   const user = await db.setSuspended(target.id, !!req.body?.suspended);
   audit(req, user.suspended ? 'suspend' : 'unsuspend', 'user', user.id);
-  res.json({ user: publicUser(user) });
+  res.json({ user: publicUser(user, req.user.id) });
 });
 
 app.post('/api/admin/users/:id/verify', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
@@ -1968,7 +2059,7 @@ app.post('/api/admin/users/:id/verify', requireAuth, requireOnboarded, requireAd
   if (!target) return bad(res, 404, 'user not found');
   const user = await db.setVerified(target.id, !!req.body?.verified);
   audit(req, user.verified ? 'verify' : 'unverify', 'user', user.id);
-  res.json({ user: publicUser(user) });
+  res.json({ user: publicUser(user, req.user.id) });
 });
 
 app.post('/api/admin/users/:id/admin', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
@@ -1979,7 +2070,7 @@ app.post('/api/admin/users/:id/admin', requireAuth, requireOnboarded, requireAdm
   // flag and the role never drift apart.
   const user = await db.setRole(target.id, req.body?.is_admin ? 'admin' : 'user');
   audit(req, 'role_change', 'user', user.id, { role: userRole(user), via: 'admin_flag' });
-  res.json({ user: publicUser(user) });
+  res.json({ user: publicUser(user, req.user.id) });
 });
 
 // Roles: set a user's role (admin / moderator / user). Admins only, and
@@ -1993,7 +2084,7 @@ app.post('/api/admin/users/:id/role', requireAuth, requireOnboarded, requireAdmi
   if (!ROLES.includes(role)) return bad(res, 400, 'role must be admin, moderator or user');
   const user = await db.setRole(target.id, role);
   audit(req, 'role_change', 'user', user.id, { role, from: userRole(target) });
-  res.json({ user: publicUser(user) });
+  res.json({ user: publicUser(user, req.user.id) });
 });
 
 // Admin-side password reset (there is no email sender, so a forgotten
@@ -2011,13 +2102,13 @@ app.post('/api/admin/users/:id/reset-password', requireAuth, requireOnboarded, r
   if (!password || String(password).length < 8) return bad(res, 400, 'password is required (at least 8 characters)');
   const user = await db.updateUser(target.id, { password_hash: hashPassword(String(password)) });
   audit(req, 'password_reset', 'user', user.id);
-  res.json({ user: publicUser(user) });
+  res.json({ user: publicUser(user, req.user.id) });
 });
 
 app.get('/api/admin/verifications', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const requests = await db.listVerificationRequests({ status: req.query.status || null });
   const users = await db.getUsersByIds([...new Set(requests.map((r) => r.user_id))]);
-  const map = new Map(users.map((u) => [u.id, publicUser(u)]));
+  const map = new Map(users.map((u) => [u.id, publicUser(u, req.user.id)]));
   res.json({ requests: requests.map((r) => ({ ...r, user: map.get(r.user_id) || null })) });
 });
 
@@ -2035,7 +2126,7 @@ app.get('/api/admin/companies', requireAuth, requireOnboarded, requireAdmin, asy
   const pendingOnly = req.query.status === 'pending';
   const rows = await db.listCompanies({ verificationRequested: pendingOnly ? true : null });
   const owners = await db.getUsersByIds([...new Set(rows.map((c) => c.owner_id))]);
-  const map = new Map(owners.map((u) => [u.id, publicUser(u)]));
+  const map = new Map(owners.map((u) => [u.id, publicUser(u, req.user.id)]));
   res.json({
     companies: rows.map((c) => ({ ...publicCompany(c), verification_requested: !!c.verification_requested, owner: map.get(c.owner_id) || null })),
   });
@@ -2082,7 +2173,7 @@ app.get('/api/admin/notifications', requireAuth, requireOnboarded, requireModera
   const rows = await db.listNotifications(req.user.id, { limit });
   const adminRows = rows.filter((n) => ADMIN_NOTIFICATION_TYPES.includes(n.type));
   const actors = await db.getUsersByIds([...new Set(adminRows.map((n) => n.actor_id))]);
-  const map = new Map(actors.map((a) => [a.id, publicUser(a)]));
+  const map = new Map(actors.map((a) => [a.id, publicUser(a, req.user.id)]));
   res.json({ notifications: adminRows.map((n) => ({ ...n, actor: map.get(n.actor_id) || null })), unreadCount: await db.countUnreadNotifications(req.user.id, ADMIN_NOTIFICATION_TYPES) });
 });
 app.post('/api/admin/notifications/read', requireAuth, requireOnboarded, requireModerator, async (req, res) => {
@@ -2115,9 +2206,11 @@ app.get('/api/favicon.ico', serveMascotPng);
 // DB, but the API only ever returns short URLs for them (see imageUrl()
 // in lib/db.js, and enrichPosts returning image ids). The browser fetches
 // each image once and caches it immutably; the ?v= hash in the URL
-// changes when the stored image changes. Public: profile pictures and
-// post images are visible to guests too, so no auth here. 404 when the
-// user/image is missing or has no image stored.
+// changes when the stored image changes. Post images are public (guests
+// too, no auth). Profile photos and covers are privacy-gated instead:
+// public ones behave the same, non-public ones need a signed URL token
+// (see photoAllowed) — a guest or a viewer outside the audience gets 403.
+// 404 when the user/image is missing or has no image stored.
 function serveDataUriImage(dataUri, res) {
   const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUri || ''));
   if (!m) return false;
@@ -2126,17 +2219,21 @@ function serveDataUriImage(dataUri, res) {
   res.send(Buffer.from(m[2], 'base64'));
   return true;
 }
-app.get('/api/avatar/:userId', async (req, res) => {
+app.get('/api/avatar/:userId', optionalAuth, async (req, res) => {
   const user = await db.getUserById(req.params.userId).catch(() => null);
-  if (!user || !user.avatar || !serveDataUriImage(user.avatar, res)) return res.status(404).json({ error: 'avatar not found' });
+  if (!user || !user.avatar) return res.status(404).json({ error: 'avatar not found' });
+  if (!photoAllowed(user, req.user || null, req.query.k, 'avatar')) return res.status(403).json({ error: 'avatar is private' });
+  if (!serveDataUriImage(user.avatar, res)) return res.status(404).json({ error: 'avatar not found' });
 });
 app.get('/api/company-logo/:companyId', async (req, res) => {
   const company = await db.getCompanyById(req.params.companyId).catch(() => null);
   if (!company || !company.logo || !serveDataUriImage(company.logo, res)) return res.status(404).json({ error: 'logo not found' });
 });
-app.get('/api/cover/:userId', async (req, res) => {
+app.get('/api/cover/:userId', optionalAuth, async (req, res) => {
   const user = await db.getUserById(req.params.userId).catch(() => null);
-  if (!user || !user.cover || !serveDataUriImage(user.cover, res)) return res.status(404).json({ error: 'cover not found' });
+  if (!user || !user.cover) return res.status(404).json({ error: 'cover not found' });
+  if (!photoAllowed(user, req.user || null, req.query.k, 'cover')) return res.status(403).json({ error: 'cover is private' });
+  if (!serveDataUriImage(user.cover, res)) return res.status(404).json({ error: 'cover not found' });
 });
 app.get('/api/images/:imageId', async (req, res) => {
   const row = await db.getPostImageById(req.params.imageId).catch(() => null);

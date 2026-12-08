@@ -62,7 +62,12 @@ function fmtTime(iso) {
 }
 function fmtDate(iso) { try { return new Date(iso).toLocaleDateString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return ""; } }
 function fmtDateTime(iso) { try { return new Date(iso).toLocaleString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (e) { return ""; } }
+/* Blue lock shown instead of a photo the viewer is not allowed to open
+   (photo privacy): same size/shape as the avatar/cover slot it replaces.
+   Tapping it does nothing — the photo never loads for that viewer. */
+var LOCK_SVG = '<svg class="lock-ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1a5 5 0 00-5 5v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2h-1V6a5 5 0 00-5-5zm-3 8V6a3 3 0 116 0v3H9z"/></svg>';
 function avatarHtml(user, cls) {
+  if (user && user.avatar_visible === false) return '<span class="avatar avatar-lock ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '">' + LOCK_SVG + "</span>";
   if (user && user.avatar) return '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
   var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
   return '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
@@ -218,7 +223,7 @@ function openCoverCrop(file) {
 }
 /* Test seams (used by test/test-avatar.js and test/test-cover.js in
    jsdom; harmless in prod). */
-window.CODERS_TEST = { avatarCropRect: avatarCropRect, openAvatarCropEditor: openAvatarCropEditor, coverCropRect: coverCropRect, openCoverCropEditor: openCoverCropEditor };
+window.CODERS_TEST = { avatarCropRect: avatarCropRect, openAvatarCropEditor: openAvatarCropEditor, coverCropRect: coverCropRect, openCoverCropEditor: openCoverCropEditor, go: go };
 async function handleImageFiles(files, current, max) {
   var list = current.slice();
   for (var i = 0; i < files.length; i++) {
@@ -280,6 +285,9 @@ function brandIcon(platform) {
   return paths[platform] || paths.website;
 }
 var LINK_PLATFORMS = ["github", "x", "linkedin", "youtube", "instagram", "facebook", "telegram", "whatsapp", "email", "website"];
+/* Photo-privacy audience options (Settings): public · followers ·
+   following · private. Labels come from i18n (visPublic etc.). */
+var PHOTO_VIS_OPTIONS = [["public", "visPublic"], ["followers", "visFollowers"], ["following", "visFollowing"], ["private", "visPrivate"]];
 var INTEREST_GROUPS = [
   { key: "gProgramming", items: ["web", "mobile", "backend", "ai", "games", "security", "devops", "open-source"] },
   { key: "gDesign", items: ["ui-ux", "graphic", "branding", "motion", "3d"] },
@@ -2243,7 +2251,13 @@ async function renderProfile(handle) {
     var d = results[0], pf = results[1];
     var p = d.profile, stats = d.stats || {}, posts = d.posts || [], links = d.links || [];
     var isOwner = state.user && state.user.id === p.id;
-    var coverHtml = p.cover ? '<img src="' + escAttr(p.cover) + '" alt="">' : "";
+    /* Photo privacy: a viewer outside the cover's audience sees a blue
+       lock instead of the photo (and cannot open the lightbox). No cover
+       at all still shows the default gradient — there is nothing to hide. */
+    var coverLocked = p.cover_visible === false;
+    var coverHtml = coverLocked
+      ? '<div class="cover-lock">' + LOCK_SVG + '<span>' + esc(t("photoLocked")) + "</span></div>"
+      : (p.cover ? '<img src="' + escAttr(p.cover) + '" alt="">' : "");
     var linksHtml = links.length ? '<div class="social-links">' + links.map(function (l) {
       return '<a href="' + escAttr(l.url) + '" target="_blank" rel="noopener">' + brandIcon(l.platform) + "<span>" + esc(l.platform) + "</span></a>";
     }).join("") + "</div>" : "";
@@ -2273,7 +2287,7 @@ async function renderProfile(handle) {
       + pfSection(t("experience"), expHtml, t("noExperience"))
       + pfSection(t("projects"), projHtml, t("noProjects"));
     wrap.innerHTML =
-      '<div class="cover pf-cover-view" id="pf-cover-view" role="button" tabindex="0" aria-label="' + escAttr(t("viewCover")) + '">' + coverHtml +
+      '<div class="cover pf-cover-view' + (coverLocked ? " cover-locked" : "") + '" id="pf-cover-view"' + (coverLocked ? "" : ' role="button" tabindex="0" aria-label="' + escAttr(t("viewCover")) + '"') + ">" + coverHtml +
       (isOwner ? '<div class="cover-menu-wrap"><button class="cover-menu-btn" id="pf-cover-menu" title="' + escAttr(t("changeCover")) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button><div class="cover-menu hidden" id="pf-cover-menu-list"><button id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button id="pf-cover-rm" class="danger">' + esc(t("removeCover")) + "</button>" : "") + "</div></div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
       '<div class="profile-head"><div class="av-row"><div style="position:relative">' +
       (p.avatar ? '<button type="button" class="pf-avatar-view" id="pf-avatar-view" aria-label="' + escAttr(t("viewAvatar")) + '">' + avatarHtml(p, "avatar-lg") + '</button>' : avatarHtml(p, "avatar-lg")) +
@@ -2302,7 +2316,7 @@ async function renderProfile(handle) {
     };
     var pa = $("#pf-analytics"); if (pa) pa.onclick = function () { go("myAnalytics"); };
     var cv = $("#pf-cover-view");
-    if (cv) {
+    if (cv && !coverLocked) {
       var openCv = function () { state.modal = { type: "coverView", src: p.cover || null, name: p.name }; render(); };
       cv.onclick = function (ev) { if (ev.target.closest && ev.target.closest(".cover-menu-wrap")) return; openCv(); };
       cv.onkeydown = function (ev) { if (ev.target !== cv) return; if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openCv(); } };
@@ -2403,6 +2417,13 @@ async function renderSettings() {
     '<input type="file" id="set-cover-file" accept="image/*" class="hidden">' +
     '<div style="display:flex;gap:8px;margin-top:10px"><button class="btn-ghost" id="set-cover-btn" style="flex:1">' + esc(t("changeCover")) + "</button>" +
     (state.user && state.user.cover ? '<button class="btn btn-danger" id="set-cover-rm" style="flex:1">' + esc(t("removeCover")) + "</button>" : "") + "</div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("photoPrivacy")) + '</h2>' +
+    '<p class="muted small">' + esc(t("photoPrivacyHint")) + '</p>' +
+    '<div class="group-title">' + esc(t("privacyAvatar")) + '</div><div class="type-switch wrap" id="priv-avatar">' +
+    PHOTO_VIS_OPTIONS.map(function (o) { return '<button data-vis="' + o[0] + '" class="' + (((state.user && state.user.avatar_visibility) || "public") === o[0] ? "on" : "") + '">' + esc(t(o[1])) + "</button>"; }).join("") + "</div>" +
+    '<div class="group-title" style="margin-top:12px">' + esc(t("privacyCover")) + '</div><div class="type-switch wrap" id="priv-cover">' +
+    PHOTO_VIS_OPTIONS.map(function (o) { return '<button data-vis="' + o[0] + '" class="' + (((state.user && state.user.cover_visibility) || "public") === o[0] ? "on" : "") + '">' + esc(t(o[1])) + "</button>"; }).join("") + "</div>" +
+    '<div id="priv-msg" class="ok-msg" style="margin-top:8px"></div>' +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("links")) + ' <span class="muted small">(' + links.length + "/12)</span></h2>" +
     '<div id="links-editor">' + linksEditorHtml(links) + "</div>" +
     '<div style="display:flex;gap:8px;margin-top:8px"><button class="btn-ghost" id="links-add">' + esc(t("addLink")) + '</button><button class="btn-accent" id="links-save">' + esc(t("save")) + "</button></div>" +
@@ -2415,6 +2436,22 @@ async function renderSettings() {
   $("#set-light").onclick = function () { savePrefs({ theme: "light" }); };
   $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
   $("#set-en").onclick = function () { savePrefs({ lang: "en" }); };
+  /* ---- photo privacy: who can open my avatar / cover ---- */
+  var privSel = { avatar: (state.user && state.user.avatar_visibility) || "public", cover: (state.user && state.user.cover_visibility) || "public" };
+  function bindPrivGroup(id, kind) {
+    $$("#" + id + " [data-vis]").forEach(function (b) {
+      b.onclick = function () {
+        privSel[kind] = b.getAttribute("data-vis");
+        $$("#" + id + " [data-vis]").forEach(function (x) { x.classList.toggle("on", x === b); });
+        api("/api/profile", { method: "POST", body: { avatar_visibility: privSel.avatar, cover_visibility: privSel.cover } }).then(function (dd) {
+          state.user = dd.user;
+          var m = $("#priv-msg"); if (m) m.textContent = t("saved");
+        }).catch(function (e) { toast(e.message); });
+      };
+    });
+  }
+  bindPrivGroup("priv-avatar", "avatar");
+  bindPrivGroup("priv-cover", "cover");
   var scb = $("#set-cover-btn"); if (scb) scb.onclick = function () { $("#set-cover-file").click(); };
   var scf = $("#set-cover-file");
   if (scf) scf.addEventListener("change", function (ev) {

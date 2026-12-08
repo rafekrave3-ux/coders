@@ -23,6 +23,8 @@ create table if not exists users (
   website text not null default '',
   avatar text,
   cover text,
+  avatar_visibility text not null default 'public',
+  cover_visibility text not null default 'public',
   verified boolean not null default false,
   is_admin boolean not null default false,
   suspended boolean not null default false,

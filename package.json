@@ -1,1 +1,22 @@
-{"dependencies":{"@supabase/supabase-js":"^2.45.0","express":"^4.21.2"},"description":"Coders (كودرز) — social platform for developers. X-2027 style feed, code posts, polls, robot reactions, onboarding wizard. Admin runs on a separate site (coders-admin) that calls this API.","engines":{"node":">=20"},"main":"server.js","name":"coders","scripts":{"assets":"python3 tools/prepare-assets.py && node tools/inline-assets.js","start":"node server.js","test":"node test/test-local.js && node test/test-feed-poll.js && node test/test-avatar.js && node test/test-cover.js"},"type":"module","version":"1.0.0","devDependencies":{"jsdom":"^31.0.1"}}
+{
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "express": "^4.21.2"
+  },
+  "description": "Coders (كودرز) — social platform for developers. X-2027 style feed, code posts, polls, robot reactions, onboarding wizard. Admin runs on a separate site (coders-admin) that calls this API.",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "server.js",
+  "name": "coders",
+  "scripts": {
+    "assets": "python3 tools/prepare-assets.py && node tools/inline-assets.js",
+    "start": "node server.js",
+    "test": "node test/test-local.js && node test/test-feed-poll.js && node test/test-avatar.js && node test/test-cover.js && node test/test-photo-privacy.js"
+  },
+  "type": "module",
+  "version": "1.0.0",
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}

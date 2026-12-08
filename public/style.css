@@ -78,6 +78,15 @@ img{max-width:100%}
 .sugg-row .who .hd{color:var(--muted);font-size:14px}
 .avatar{width:40px;height:40px;border-radius:50%;object-fit:cover;background:var(--surface3);flex:none}
 .avatar-lg{width:72px;height:72px;border-radius:50%}
+/* Blue lock shown instead of a photo the viewer may not open (photo
+   privacy). Same circle as the avatar, so every surface keeps its shape. */
+.avatar-lock{display:flex;align-items:center;justify-content:center;background:rgba(29,155,240,.14);color:#1d9bf0;cursor:default}
+.avatar-lock .lock-ic{width:20px;height:20px}
+.avatar-lock.avatar-lg .lock-ic{width:30px;height:30px}
+/* Locked cover: the whole banner becomes a dark blue panel with a blue
+   lock — nobody outside the audience sees the photo, or its lightbox. */
+.cover-lock{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:linear-gradient(120deg,#12395b,#0e2a44);color:#fff;font-size:14px}
+.cover-lock .lock-ic{width:34px;height:34px;color:#4db2ff}
 .avatar-fallback{width:40px;height:40px;border-radius:50%;background:var(--accent);color:#fff;
   display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;flex:none}
 .btn{background:var(--text);color:var(--bg);border:0;border-radius:999px;padding:8px 16px;font-weight:700;font-size:14px}
@@ -281,6 +290,9 @@ img{max-width:100%}
 .type-switch{display:flex;gap:8px;margin:10px 0}
 .type-switch button{flex:1;padding:10px;border-radius:999px;border:1px solid var(--border2);background:none;color:var(--text);font-weight:700}
 .type-switch button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+/* Photo-privacy switches have 4 options: wrap to two rows on phones. */
+.type-switch.wrap{flex-wrap:wrap}
+.type-switch.wrap button{flex:1 1 40%}
 .compose-tools{display:flex;gap:6px;align-items:center;margin-top:12px;flex-wrap:wrap}
 .tool-btn{background:none;border:0;color:var(--accent);font-size:15px;padding:8px;border-radius:50%}
 .tool-btn:disabled{color:var(--muted);opacity:.6;cursor:not-allowed}
