@@ -4,42 +4,58 @@ Base URL: `/api`. All responses are JSON. Errors: `{ "error": "<message>" }`
 with an HTTP status (400 validation, 401 not signed in, 403 forbidden, 404
 not found, 429 rate limited, 500 server error).
 
-Auth: stateless HMAC token, header `Authorization: Bearer <token>`.
-`POST /api/auth/signin` returns `{ token, user, onboarded }`; the client
-stores the token in localStorage and sends it on every authed call.
-`GET /api/session` returns `{ user }` for a valid token.
-Tokens are `userId.exp.sig` and expire 30 days after issue; an expired
-token is rejected with 401. Sign-out is client-side (the client drops its
-token) — there is no server-side revocation, so a leaked token stays valid
-only until its 30-day expiry.
+Auth: stateless HMAC token, header `Authorization: Bearer <token>` (kept
+for API clients such as the admin panel). The web client uses an HttpOnly
+`coders_token` cookie instead (set on sign-in, sent automatically on
+same-origin requests) — the token never lives in localStorage any more.
+`POST /api/auth/signin` returns `{ token, user, onboarded }` and requires
+`mode: "login"` or `"signup"` (the legacy no-mode branch was removed in
+the 2026-12-08 security fix). `GET /api/session` returns `{ user }` for
+a valid token. Tokens are `userId.ver.exp.sig` (v2 — `ver` is the user's
+`session_version`) and expire 30 days after issue; an expired token, a
+token with a stale version, or an old 3-part token is rejected with 401.
+`POST /api/auth/sessions/revoke-all` bumps the version (logout
+everywhere); password changes and admin password resets do the same.
+`POST /api/auth/change-password { currentPassword?, newPassword }`
+changes the caller's password (Google-only accounts may omit the current
+one to set their first password). Login failures all return one generic
+401 (`email or password is incorrect`) — no account enumeration. The
+server refuses to boot without `SESSION_SECRET` (no fallback).
+`POST /api/auth/signin` (login mode) allows 10 failed attempts per
+15 min per IP+email, then 429.
 
 **Google OAuth 2.0 (real):** `GET /api/auth/google` starts the
 authorization-code flow (302 to `accounts.google.com`), and
 `GET /api/auth/google/callback` exchanges the code, verifies the
-`id_token` via Google's tokeninfo endpoint, and redirects to
-`/#google=<token>&onboarded=0|1` — the token rides in the URL fragment,
-so it never reaches the server or its logs. The client picks it up on
-boot, stores it, clears the hash and fetches `/api/session`. When Google
-OAuth is not configured (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`
+`id_token` via Google's tokeninfo endpoint, sets the HttpOnly session
+cookie and redirects to `/#google-ok=1&onboarded=0|1` — no token rides
+in the URL any more. The OAuth `state` is `exp.nonce.sig[.invite]` and
+single-use. Google never signs into an existing email/password account
+(the callback redirects to `/#google-linking-error=1` instead). When
+Google OAuth is not configured (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`
 unset), the start route redirects back to `/#google-error=not-configured`
 and the sign-in screen shows a friendly message; the email form still works.
 See "Google OAuth 2.0" below for the setup and security rules.
 
 **Two-factor authentication (TOTP, strictly optional):** off by default
-and never forced. `POST /api/auth/2fa/setup` (authed) generates a fresh
-secret and returns `{ secret, otpauth_url }` (no QR service — the secret
-is shown as copyable text plus an `otpauth://` link that opens the
-authenticator app). `POST /api/auth/2fa/enable { code }` verifies a
-6-digit code and returns the 10 single-use backup codes (shown once;
-only SHA-256 hashes are stored). `POST /api/auth/2fa/disable
+and never forced. `POST /api/auth/2fa/setup { password }` (authed,
+password required — Google-only accounts set one first via
+change-password) generates a fresh secret and returns
+`{ secret, otpauth_url }` (no QR service — the secret is shown as
+copyable text plus an `otpauth://` link that opens the authenticator
+app). The secret is stored AES-256-GCM-encrypted. `POST /api/auth/2fa/enable
+{ code }` verifies a 6-digit code and returns the 10 single-use backup
+codes (shown once; only SHA-256 hashes are stored). `POST /api/auth/2fa/disable
 { password }` turns it off (a Google account with no password proves
 ownership with a current TOTP code instead). When a 2FA-enabled account
 signs in, `POST /api/auth/signin` returns `{ needs2fa: true, challenge }`
 instead of a token, and the Google callback redirects to
 `/#2fa=<challenge>`; `POST /api/auth/2fa/verify { challenge, code }`
 exchanges the challenge for a normal session token. The challenge is a
-10-minute HMAC token (`2fa.<userId>.<exp>.<sig>`) that can never be used
-as a session token; 5 failed verify attempts kill it (in-memory guard).
+10-minute HMAC token (`2fa.<userId>.<exp>.<nonce>.<sig>`) that can never
+be used as a session token. Verify failures count per user — 5 failures
+lock 2FA verify for 15 minutes, and a fresh challenge does not reset it.
+A TOTP code is accepted only for a step never used before (replay guard).
 The TOTP secret is stripped from every user object the API returns.
 
 **Portfolio (CV):** `GET /api/profile/:handle/portfolio` returns

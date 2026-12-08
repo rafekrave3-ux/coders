@@ -59,12 +59,15 @@ async function loadClient(token) {
   window.fetch = (u, o) => {
     const full = u.startsWith('http') ? u : BASE + u;
     reqLog.push({ url: full, method: (o && o.method) || 'GET', body: o && o.body ? String(o.body) : '' });
-    return globalThis.fetch(full, o);
+    // Cookie auth (audit H6): the client no longer stores the token in
+    // localStorage — the test attaches the session cookie instead.
+    const opts = { ...(o || {}) };
+    opts.headers = { ...((o && o.headers) || {}), Cookie: 'coders_token=' + token };
+    return globalThis.fetch(full, opts);
   };
   window.AbortController = globalThis.AbortController;
   window.scrollTo = () => {};
   window.CODERS_FEED_POLL_MS = 3600000;
-  window.localStorage.setItem('coders_token', token);
   window.eval(await fs.readFile(path.join(ROOT, 'public/assets.js'), 'utf8'));
   window.eval(await fs.readFile(path.join(ROOT, 'public/i18n.js'), 'utf8'));
   window.eval(await fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8'));
@@ -105,10 +108,10 @@ async function main() {
     check('server starts', up);
     if (!up) { kill(); process.exit(1); }
 
-    const sA = await api('POST', '/api/auth/signin', null, { name: 'UserA', email: 'a@gmail.com' });
+    const sA = await api('POST', '/api/auth/signin', null, { name: 'UserA', email: 'a@gmail.com', mode: 'signup' });
     const tokA = sA.json.token;
     await api('POST', '/api/onboarding/complete', tokA, { birthDate: '1995-01-01', gender: 'male', name: 'UserA', handle: 'usera', password: 'password1' });
-    const sB = await api('POST', '/api/auth/signin', null, { name: 'UserB', email: 'b@gmail.com', provider: 'google' });
+    const sB = await api('POST', '/api/auth/signin', null, { name: 'UserB', email: 'b@gmail.com', provider: 'google', mode: 'signup' });
     const tokB = sB.json.token;
     await api('POST', '/api/onboarding/complete', tokB, { birthDate: '1996-02-02', gender: 'female', name: 'UserB', handle: 'userb' });
     const av = await api('POST', '/api/profile/avatar', tokA, { image: TINY_PNG });

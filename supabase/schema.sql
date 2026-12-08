@@ -3,9 +3,12 @@
 -- Run this in the Supabase dashboard: SQL Editor -> New query -> paste -> Run.
 -- Free tier is enough (500 MB database).
 --
--- RLS is intentionally OFF: the API uses the anon key and enforces
--- auth + business rules in app.js, exactly like the artifact's server
--- actions did. Do not expose these tables to a second client.
+-- RLS is ON (since 2026-12-08, migration-2026-12-08-security-rls.sql):
+-- every table has row level security enabled with NO permissive
+-- policies, so direct PostgREST access as anon/authenticated is denied.
+-- The API uses the SERVICE-ROLE key (lib/db.js prefers
+-- SUPABASE_SERVICE_ROLE_KEY), which bypasses RLS. Do not expose these
+-- tables to a second client.
 -- The foreign-key name posts_user_id_fkey is used by lib/db.js
 -- (embedded author lookups), so keep it as written.
 
@@ -30,8 +33,10 @@ create table if not exists users (
   suspended boolean not null default false,
   onboarded boolean not null default false,
   discoverable_by_email boolean not null default true,
-  two_factor_secret text,
+  two_factor_secret text, -- encrypted at rest (enc:v1:...) since 2026-12-08; legacy plaintext rows still read
   two_factor_enabled boolean not null default false,
+  two_factor_last_step bigint, -- 30s TOTP step of the last accepted code (replay guard)
+  session_version integer not null default 0, -- bumped by logout-everywhere / password change; tokens carry it
   invite_code text unique,
   invited_by bigint references users(id) on delete set null,
   created_at timestamptz not null default now()

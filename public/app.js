@@ -9,7 +9,8 @@ function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").repla
 function escAttr(s) { return esc(s); }
 
 var state = {
-  token: localStorage.getItem("coders_token") || null,
+  token: null, // sessions live in an HttpOnly cookie now (audit H6);
+  // this field is kept for shape compat but is never filled.
   user: null, lang: localStorage.getItem("coders_lang") || "ar",
   theme: localStorage.getItem("coders_theme") || "light",
   view: "home", viewParam: null, feedTab: "foryou",
@@ -24,7 +25,8 @@ function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; ret
 async function api(path, opts) {
   opts = opts || {};
   var headers = { "Content-Type": "application/json" };
-  if (state.token) headers.Authorization = "Bearer " + state.token;
+  // No Authorization header: the session rides in the HttpOnly cookie,
+  // sent automatically on same-origin requests (audit H6).
   // A request that never settles (e.g. a connection stuck mid-redeploy)
   // used to leave the UI on "جارٍ التحميل…" forever, because fetch has
   // no timeout of its own. Abort after 20s so every caller falls into
@@ -668,20 +670,18 @@ document.addEventListener("keydown", function (ev) {
 /* ---------- auth ---------- */
 async function signOut() {
   try { await api("/api/auth/signout", { method: "POST" }); } catch (e) {}
-  state.token = null; state.user = null; state.ai = null; localStorage.removeItem("coders_token");
+  state.token = null; state.user = null; state.ai = null;
   go("login");
 }
 async function boot() {
   applyPrefs();
   readInviteFromHash(); // capture ?invite=CODE before go() rewrites the hash
-  // Google OAuth return: the callback redirects to /#google=<token> — the
-  // token rides in the fragment, so it never hits the server or its logs.
-  // Pick it up, store it like a normal sign-in, strip it from the URL,
-  // then continue with the usual /api/session check (which decides
-  // wizard vs. home from the authoritative onboarded flag).
-  var gm = (location.hash || "").match(/google=([^&]+)/);
-  if (gm) {
-    try { state.token = decodeURIComponent(gm[1]); localStorage.setItem("coders_token", state.token); } catch (e) {}
+  // Google OAuth return: the callback redirects to /#google-ok=1 — the
+  // session is in the HttpOnly cookie, so there is no token in the URL
+  // any more; just strip the marker. A linking refusal comes back as
+  // #google-linking-error=1 (shown on the login screen).
+  if ((location.hash || "").indexOf("google-ok=1") !== -1 || (location.hash || "").indexOf("google-linking-error=1") !== -1) {
+    if ((location.hash || "").indexOf("google-linking-error=1") !== -1) state.googleLinkingError = true;
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
   }
   // Google sign-in not configured yet: /api/auth/google redirects back here
@@ -699,21 +699,21 @@ async function boot() {
     try { state.twoFaChallenge = decodeURIComponent(fa[1]); } catch (e) {}
     try { history.replaceState(null, "", location.pathname + location.search); } catch (e) { location.hash = ""; }
   }
-  if (state.twoFaChallenge && !state.token) { state.view = "2fa"; go("2fa"); return; }
-  if (state.token) {
-    try {
-      // Session + server prefs in parallel: they are independent (both
-      // only need state.token), and the sequential version added a full
-      // extra round trip to every cold boot before the feed even started.
-      var results = await Promise.all([api("/api/session"), loadServerPrefs()]);
-      var s = results[0]; state.user = s.user;
-      if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
-      else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); }
-      return;
-    } catch (e) { state.token = null; localStorage.removeItem("coders_token"); }
-  }
-  // Logged out with no usable token: the login page, unless the URL
-  // already points at the signup page (#/signup).
+  if (state.twoFaChallenge) { state.view = "2fa"; go("2fa"); return; }
+  // Cookie session (audit H6): always try /api/session — the cookie is
+  // sent automatically when signed in; a 401 just means logged out.
+  try {
+    // Session + server prefs in parallel: they are independent, and the
+    // sequential version added a full extra round trip to every cold
+    // boot before the feed even started.
+    var results = await Promise.all([api("/api/session"), loadServerPrefs()]);
+    var s = results[0]; state.user = s.user;
+    if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
+    else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); }
+    return;
+  } catch (e) { /* no usable session cookie — fall through to login */ }
+  // Logged out: the login page, unless the URL already points at the
+  // signup page (#/signup).
   var r0 = parseHash(); go(r0 && r0.view === "signup" ? "signup" : "login");
 }
 function freshWizard() {
@@ -732,7 +732,7 @@ function handleAuthSuccess(d) {
   // a token — show the code screen; accounts without 2FA sign in
   // exactly as before.
   if (d.needs2fa) { state.twoFaChallenge = d.challenge; go("2fa"); return; }
-  state.token = d.token; localStorage.setItem("coders_token", d.token); state.user = d.user;
+  state.user = d.user; // the session cookie is already set by the server
   loadServerPrefs();
   if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
   else go("home");
@@ -785,6 +785,7 @@ function renderLogin() {
       });
   });
   if (state.googleError) { state.googleError = false; var ge = $("#lg-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
+  if (state.googleLinkingError) { state.googleLinkingError = false; var gle = $("#lg-err"); if (gle) gle.textContent = t("googleLinkingError"); }
   var em = $("#lg-email"); if (em) em.focus();
 }
 function renderSignup() {
@@ -824,6 +825,7 @@ function renderSignup() {
       });
   });
   if (state.googleError) { state.googleError = false; var ge = $("#su-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
+  if (state.googleLinkingError) { state.googleLinkingError = false; var gle = $("#su-err"); if (gle) gle.textContent = t("googleLinkingError"); }
   var em2 = $("#su-email"); if (em2) em2.focus();
 }
 
@@ -2659,8 +2661,8 @@ async function renderSettings() {
   /* ---- 2FA box (Security section) ---- */
   function bindTfaBox() {
     var setupBtn = $("#tfa-setup");
-    if (setupBtn) setupBtn.onclick = function () {
-      api("/api/auth/2fa/setup", { method: "POST", body: {} }).then(function (d) {
+    function runSetup(pw) {
+      api("/api/auth/2fa/setup", { method: "POST", body: pw ? { password: pw } : {} }).then(function (d) {
         var box = $("#tfa-box");
         box.innerHTML = '<p class="small">' + esc(t("twoFactorSetupHint")) + '</p>' +
           '<label>' + esc(t("twoFactorSecret")) + '</label><div class="tfa-secret"><input id="tfa-secret" type="text" readonly value="' + escAttr(d.secret) + '"><button class="btn-ghost" id="tfa-copy-secret">' + esc(t("copied")) + "</button></div>" +
@@ -2690,7 +2692,22 @@ async function renderSettings() {
             $("#tfa-done").onclick = function () { render(); };
           }).catch(function (e) { var el = $("#tfa-enable-err"); if (el) el.textContent = t("twoFactorWrongCode"); });
         };
-      }).catch(function (e) { toast(e.message); });
+      }).catch(function (e) { toast(e.status === 401 ? t("wrongPassword") : e.message); });
+    }
+    if (setupBtn) setupBtn.onclick = function () {
+      // Re-auth (audit medium): provisioning a new factor needs the
+      // account password. Google-only accounts have none yet — the
+      // server tells them to set one first (change-password).
+      if (state.user && state.user.has_password) {
+        var box0 = $("#tfa-box");
+        box0.innerHTML = '<p class="small">' + esc(t("twoFactorSetupPwHint")) + '</p>' +
+          '<label>' + esc(t("password")) + '</label><input id="tfa-setup-pw" type="password" autocomplete="current-password">' +
+          '<div id="tfa-setup-err" class="err-msg" style="margin-top:8px"></div>' +
+          '<button class="btn-accent" id="tfa-setup-go" style="width:100%;margin-top:10px">' + esc(t("twoFactorSetup")) + '</button>';
+        $("#tfa-setup-go").onclick = function () { runSetup($("#tfa-setup-pw").value); };
+        return;
+      }
+      runSetup(null);
     };
     var disBtn = $("#tfa-disable");
     if (disBtn) disBtn.onclick = function () {

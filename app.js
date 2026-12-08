@@ -13,11 +13,11 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDb, publicUser as basePublicUser, privateUser as basePrivateUser, publicCompany, userRole, ROLES, INVITE_CODE_RE, normalizePhotoVisibility, photoVisibilityMap } from './lib/db.js';
-import { hashPassword, checkPassword, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge } from './lib/auth.js';
-import { generateTotpSecret, verifyTotp, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
+import { hashPassword, checkPassword, isLegacyHash, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge, encryptTotpSecret, decryptTotpSecret } from './lib/auth.js';
+import { generateTotpSecret, verifyTotpStep, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
 import { seedIfEmpty } from './lib/seed.js';
 import {
-  getGoogleConfig, getRedirectUri, createState, verifyState,
+  getGoogleConfig, getRedirectUri, createState, verifyState, parseStateNonce,
   buildAuthUrl, exchangeCodeForTokens, verifyIdToken,
 } from './lib/google.js';
 import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
@@ -152,8 +152,18 @@ async function resolveInvite(code) {
 }
 
 const app = express();
+// Security (audit H3): behind Vercel, req.ip must be the real client IP
+// from X-Forwarded-For — one trusted hop (the Vercel edge).
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '12mb' }));
-app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); next(); });
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // Framing + CSP (audit medium): the app has inline scripts/styles, so
+  // 'unsafe-inline' stays for now — documented, not ideal.
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+  next();
+});
 
 // ---- rate limit (Mirsal pattern: 200 req / 60 s per IP on /api) ----
 // RATE_LIMIT_MAX is an env knob for tests (the suite makes hundreds of
@@ -175,20 +185,70 @@ function dataUriSizeBytes(uri) {
   if (!m) return -1;
   return Math.floor((m[2].length * 3) / 4);
 }
+// Security (audit H1): only raster formats. SVG is rejected everywhere —
+// an SVG with <script> executes when its URL is opened directly in a
+// browser (stored XSS), and avatars/covers/post images never need it
+// (the client canvas emits JPEG).
+const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 function validImageDataUri(uri, maxBytes = MAX_IMAGE_BYTES) {
   if (typeof uri !== 'string') return false;
   const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(uri);
   if (!m) return false;
+  if (!ALLOWED_IMAGE_MIMES.includes(m[1].toLowerCase())) return false;
   return dataUriSizeBytes(uri) <= maxBytes && dataUriSizeBytes(uri) > 0;
+}
+// Security (audit H6): the session token lives in an HttpOnly cookie for
+// the web client (Bearer stays for API clients such as the admin panel).
+// Cookies are same-origin here, so no explicit credentials mode is needed.
+const SESSION_COOKIE = 'coders_token';
+function readSessionCookie(req) {
+  const raw = req.get('cookie') || '';
+  for (const part of raw.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === SESSION_COOKIE) return decodeURIComponent(v.join('=') || '');
+  }
+  return '';
+}
+function sessionCookieHeader(token) {
+  // Secure only in production (local dev + tests run over plain http).
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}${secure}`;
+}
+function clearSessionCookieHeader() {
+  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`;
+}
+function setSessionCookie(res, token) { res.setHeader('Set-Cookie', sessionCookieHeader(token)); }
+// Security (audit H2): a token is only valid while its version matches
+// the user's current session_version (rows created before the migration
+// have no column yet — treated as version 0).
+function sessionVersionOf(user) { return Number(user.session_version) || 0; }
+function readSessionToken(req) {
+  const bearer = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  return bearer || readSessionCookie(req);
+}
+// Security (audit H5): acting on another admin is owner-only.
+function isOwner(user) { return String(user.email || '').toLowerCase() === ADMIN_EMAIL; }
+function requireOwnerForAdminTarget(req, res, target) {
+  if ((target.is_admin || userRole(target) === 'admin') && !isOwner(req.user)) {
+    return bad(res, 403, 'only the platform owner can change another admin');
+  }
+  return null;
+}
+// URL safety (audit medium): profile/company links must be http(s) only.
+function isSafeHttpUrl(value) {
+  try {
+    const u = new URL(String(value));
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch { return false; }
 }
 
 async function requireAuth(req, res, next) {
   try {
-    const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
-    const userId = verifyToken(token, SECRET);
-    if (!userId) return bad(res, 401, 'sign in required');
-    const user = await db.getUserById(userId);
+    const parsed = verifyToken(readSessionToken(req), SECRET);
+    if (!parsed) return bad(res, 401, 'sign in required');
+    const user = await db.getUserById(parsed.userId);
     if (!user) return bad(res, 401, 'sign in required');
+    if (parsed.ver !== sessionVersionOf(user)) return bad(res, 401, 'sign in required');
     if (user.suspended) return bad(res, 403, 'this account is suspended');
     req.user = user;
     next();
@@ -214,11 +274,10 @@ function audit(req, action, targetType, targetId, details) {
   }).catch((e) => console.error('[audit]', e.message));
 }
 const optionalAuth = async (req, res, next) => {
-  const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  const userId = verifyToken(token, SECRET);
-  if (userId) {
-    const user = await db.getUserById(userId);
-    if (user && !user.suspended) req.user = user;
+  const parsed = verifyToken(readSessionToken(req), SECRET);
+  if (parsed) {
+    const user = await db.getUserById(parsed.userId);
+    if (user && !user.suspended && parsed.ver === sessionVersionOf(user)) req.user = user;
   }
   next();
 };
@@ -451,13 +510,10 @@ async function createNewUser({ name, email, authProvider, invitedBy = null }) {
   let handle = base.length >= 3 ? base : `${base}01`;
   let n = 1;
   while (await db.getUserByHandle(handle)) { n += 1; handle = `${base}${n}`.slice(0, 24); }
-  const stats = await db.stats().catch(() => ({ users: 0 }));
-  // First human account becomes admin (artifact rule) — seeds don't
-  // count: an admin already exists once @coders or any human is admin.
-  const all = await db.listUsers({ limit: 1000 });
-  const anyAdmin = all.users.some((u) => u.is_admin);
-  const isFirstHuman = stats.users === 0 || !anyAdmin;
-  const isAdmin = email === ADMIN_EMAIL || isFirstHuman;
+  // Security (audit medium): only the platform owner's email
+  // auto-promotes. The old "first human becomes admin" rule is gone —
+  // on a fresh deploy nobody is admin until the owner signs in.
+  const isAdmin = email === ADMIN_EMAIL;
   return db.createUser({
     name: String(name).trim(), handle, email,
     auth_provider: authProvider, password_hash: null,
@@ -465,16 +521,49 @@ async function createNewUser({ name, email, authProvider, invitedBy = null }) {
     verified: false, is_admin: isAdmin, role: isAdmin ? 'admin' : 'user',
     suspended: false, onboarded: false, discoverable_by_email: true,
     two_factor_secret: null, two_factor_enabled: false,
+    session_version: 0, two_factor_last_step: null,
     invited_by: invitedBy || null,
   });
 }
 
+// ---- sign-in brute-force guard (audit H3) ----
+// 10 failed attempts per 15 min per (IP + email), then 429. In-memory,
+// so best-effort on serverless (each instance tracks its own) — the
+// same documented limitation as the old per-challenge guard.
+const SIGNIN_MAX_ATTEMPTS = 10;
+const SIGNIN_WINDOW_MS = 15 * 60 * 1000;
+const signinAttempts = new Map(); // key ip|email -> { count, firstAt }
+function signinAttemptKey(req, email) { return `${req.ip}|${email}`; }
+function signinLocked(req, email) {
+  const entry = signinAttempts.get(signinAttemptKey(req, email));
+  if (!entry) return false;
+  if (Date.now() - entry.firstAt > SIGNIN_WINDOW_MS) { signinAttempts.delete(signinAttemptKey(req, email)); return false; }
+  return entry.count >= SIGNIN_MAX_ATTEMPTS;
+}
+function signinRecordFailure(req, email) {
+  const key = signinAttemptKey(req, email);
+  const now = Date.now();
+  const entry = signinAttempts.get(key);
+  if (!entry || now - entry.firstAt > SIGNIN_WINDOW_MS) { signinAttempts.set(key, { count: 1, firstAt: now }); return; }
+  entry.count += 1;
+}
+function signinReset(req, email) { signinAttempts.delete(signinAttemptKey(req, email)); }
+// One generic message for every login failure (audit medium): unknown
+// email, wrong password and Google-only accounts all look identical,
+// so the endpoint cannot be used to enumerate accounts.
+const LOGIN_FAILED = 'email or password is incorrect';
+
 app.post('/api/auth/signin', async (req, res) => {
   try {
-    const { name, email, provider = 'email', password, mode, invite } = req.body || {};
+    const { email, provider = 'email', password, mode, invite } = req.body || {};
     if (!email || (!GMAIL_RE.test(String(email)) && String(email).toLowerCase() !== OFFICIAL_EMAIL)) return bad(res, 400, 'a Gmail address is required');
     const cleanEmail = String(email).toLowerCase();
     const cleanProvider = provider === 'google' ? 'google' : 'email';
+    // Security (audit C1): the legacy no-mode branch is gone. Every
+    // sign-in must carry mode=login or mode=signup; a bare request is
+    // rejected, so a Google-only account can never be entered with
+    // just an email + any name, and nobody can rename a victim.
+    if (mode !== 'login' && mode !== 'signup') return bad(res, 400, 'mode is required (login or signup)');
     let user = await db.getUserByEmail(cleanEmail);
     // The official @coders account has no password by default (seed):
     // it must never sign in password-less — the owner sets one from the
@@ -486,22 +575,29 @@ app.post('/api/auth/signin', async (req, res) => {
     // - mode "signup": creates the account from the email alone; the
     //   name, username and password come from the onboarding wizard,
     //   one step at a time.
-    // - no mode: the old combined screen (cached clients) — behaviour
-    //   unchanged (name required, auto-create, name kept in sync).
     if (mode === 'login') {
-      if (!user) return bad(res, 404, 'no account with this email');
+      if (signinLocked(req, cleanEmail)) return bad(res, 429, 'too many sign-in attempts, try again later');
+      if (!user) { signinRecordFailure(req, cleanEmail); return bad(res, 401, LOGIN_FAILED); }
       if (user.suspended) return bad(res, 403, 'this account is suspended');
       if (user.password_hash) {
         if (!password || !checkPassword(String(password), user.password_hash)) {
-          return bad(res, 401, 'wrong password');
+          signinRecordFailure(req, cleanEmail);
+          return bad(res, 401, LOGIN_FAILED);
+        }
+        // Legacy unsalted SHA-256 hash: upgrade to scrypt now that the
+        // password has proven correct (audit medium).
+        if (isLegacyHash(user.password_hash)) {
+          user = await db.updateUser(user.id, { password_hash: hashPassword(String(password)) });
         }
       } else if (user.auth_provider === 'google') {
         // Google accounts have no password: email+password must never
         // sign them in — only the Google button can.
-        return bad(res, 403, 'this account uses Google sign-in');
+        signinRecordFailure(req, cleanEmail);
+        return bad(res, 401, LOGIN_FAILED);
       }
       // Email account whose wizard never set a password yet: let it in —
       // the wizard (step 2) sets the password.
+      signinReset(req, cleanEmail);
     } else if (mode === 'signup') {
       // Invite attribution: a valid code credits the inviter; an unknown
       // code is ignored silently so a bad link never blocks signup.
@@ -521,19 +617,6 @@ app.post('/api/auth/signin', async (req, res) => {
         const placeholder = cleanEmail.split('@')[0].replace(/[^a-z0-9_]/gi, '') || 'user';
         user = await createNewUser({ name: placeholder.length >= 2 ? placeholder : `${placeholder}01`, email: cleanEmail, authProvider: cleanProvider, invitedBy: inviter ? inviter.id : null });
       }
-    } else {
-      if (!name || String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
-      if (user) {
-        if (user.suspended) return bad(res, 403, 'this account is suspended');
-        if (user.password_hash) {
-          if (!password || !checkPassword(String(password), user.password_hash)) {
-            return bad(res, 401, 'wrong password');
-          }
-        }
-        if (String(name).trim() !== user.name) user = await db.updateUser(user.id, { name: String(name).trim() });
-      } else {
-        user = await createNewUser({ name: String(name).trim(), email: cleanEmail, authProvider: cleanProvider });
-      }
     }
     if (cleanEmail === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true, role: 'admin' });
     // 2FA (opt-in only): a 2FA-enabled account gets a short-lived
@@ -543,48 +626,99 @@ app.post('/api/auth/signin', async (req, res) => {
     if (user.two_factor_enabled) {
       return res.json({ needs2fa: true, challenge: issue2faChallenge(user.id, SECRET) });
     }
-    const token = issueToken(user.id, SECRET);
+    const token = issueToken(user.id, SECRET, sessionVersionOf(user));
+    setSessionCookie(res, token);
     res.json({ token, user: privateUser(user), onboarded: !!user.onboarded });
   } catch (e) { console.error(e); bad(res, 500, 'sign in failed'); }
 });
 
-app.post('/api/auth/signout', (req, res) => res.json({ ok: true }));
-// (Tokens are stateless — the client drops its copy. Kept for API parity.)
+app.post('/api/auth/signout', (req, res) => {
+  res.setHeader('Set-Cookie', clearSessionCookieHeader());
+  res.json({ ok: true });
+});
+
+// ---- session revocation (audit H2) + password change ----
+// "Logout everywhere": bumps the caller's session_version, so every
+// outstanding token (and cookie) dies at once.
+app.post('/api/auth/sessions/revoke-all', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    await db.updateUser(req.user.id, { session_version: sessionVersionOf(req.user) + 1 });
+    res.setHeader('Set-Cookie', clearSessionCookieHeader());
+    res.json({ ok: true });
+  } catch (e) { console.error(e); bad(res, 500, 'could not revoke sessions'); }
+});
+
+// Self-service password change (audit medium). Accounts WITH a password
+// must pass the current one; Google-only accounts may omit it to set
+// their first password. Any change bumps session_version, so stolen
+// tokens die the moment the password changes.
+app.post('/api/auth/change-password', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (!newPassword || String(newPassword).length < 8) return bad(res, 400, 'new password is required (at least 8 characters)');
+    if (req.user.password_hash) {
+      if (!currentPassword || !checkPassword(String(currentPassword), req.user.password_hash)) {
+        return bad(res, 401, 'current password is incorrect');
+      }
+    }
+    await db.updateUser(req.user.id, {
+      password_hash: hashPassword(String(newPassword)),
+      session_version: sessionVersionOf(req.user) + 1,
+    });
+    res.setHeader('Set-Cookie', clearSessionCookieHeader());
+    res.json({ ok: true });
+  } catch (e) { console.error(e); bad(res, 500, 'could not change password'); }
+});
 
 // ---- two-factor authentication (TOTP, strictly optional) ----
 // 2FA is opt-in only: accounts without it sign in exactly as before.
 // When a 2FA-enabled account signs in with the right password, the
 // server returns { needs2fa: true, challenge } instead of a session
 // token; the challenge is exchanged for a token by /api/auth/2fa/verify.
-// Brute-force guard: 5 failed verify attempts per challenge, then the
-// challenge is dead (the user signs in again for a fresh one). The
+// Brute-force guard (audit H4): attempts are counted PER USER, not per
+// challenge — 5 failures lock the account's 2FA verify for 15 minutes,
+// and signing in again for a fresh challenge does NOT reset it. The
 // counter lives in memory — on Vercel serverless each function instance
 // tracks its own attempts, so this is a best-effort guard, not a global
 // lockout; the challenge itself still expires after 10 minutes.
-const twoFaAttempts = new Map(); // challenge -> { count, exp }
+const twoFaUserAttempts = new Map(); // userId -> { count, lockedUntil }
 const TWO_FA_MAX_ATTEMPTS = 5;
-function twoFaAttemptsLeft(challenge) {
-  const entry = twoFaAttempts.get(challenge);
-  if (!entry) return TWO_FA_MAX_ATTEMPTS;
-  if (entry.exp * 1000 < Date.now()) { twoFaAttempts.delete(challenge); return TWO_FA_MAX_ATTEMPTS; }
-  return Math.max(0, TWO_FA_MAX_ATTEMPTS - entry.count);
+const TWO_FA_LOCK_MS = 15 * 60 * 1000;
+function twoFaLocked(userId) {
+  const entry = twoFaUserAttempts.get(userId);
+  if (!entry) return false;
+  if (entry.count < TWO_FA_MAX_ATTEMPTS) return false;
+  if (Date.now() > entry.lockedUntil) { twoFaUserAttempts.delete(userId); return false; }
+  return true;
 }
-function twoFaRecordFailure(challenge, exp) {
-  const entry = twoFaAttempts.get(challenge) || { count: 0, exp };
+function twoFaRecordUserFailure(userId) {
+  const entry = twoFaUserAttempts.get(userId) || { count: 0, lockedUntil: 0 };
   entry.count += 1;
-  twoFaAttempts.set(challenge, entry);
+  if (entry.count >= TWO_FA_MAX_ATTEMPTS) entry.lockedUntil = Date.now() + TWO_FA_LOCK_MS;
+  twoFaUserAttempts.set(userId, entry);
 }
+function twoFaResetUser(userId) { twoFaUserAttempts.delete(userId); }
+// The TOTP secret is stored encrypted (audit medium); decrypt it for
+// verification. Legacy plaintext rows still read fine.
+function totpSecretOf(user) { return decryptTotpSecret(user.two_factor_secret, SECRET); }
 
 // Setup: generates a fresh secret and stores it (still disabled until
 // the user proves they have it by entering a code in /enable). No QR
 // image service is used — the secret would leak to a third party — the
 // client shows the secret as copyable text plus an otpauth:// link that
 // opens the authenticator app on the phone.
+// Security (audit medium): provisioning a new factor needs re-auth —
+// the account password must be passed and verified. Google-only
+// accounts have no password yet: they set one first (change-password),
+// then come back here.
 app.post('/api/auth/2fa/setup', requireAuth, requireOnboarded, async (req, res) => {
   try {
     if (req.user.two_factor_enabled) return bad(res, 400, 'two-factor authentication is already enabled');
+    const { password } = req.body || {};
+    if (!req.user.password_hash) return bad(res, 400, 'set a password first (Settings → change password), then set up two-factor authentication');
+    if (!password || !checkPassword(String(password), req.user.password_hash)) return bad(res, 401, 'password is incorrect');
     const secret = generateTotpSecret();
-    await db.updateUser(req.user.id, { two_factor_secret: secret, two_factor_enabled: false });
+    await db.updateUser(req.user.id, { two_factor_secret: encryptTotpSecret(secret, SECRET), two_factor_enabled: false });
     await db.replaceBackupCodes(req.user.id, []);
     const otpauth = `otpauth://totp/Coders:${encodeURIComponent(req.user.email)}?secret=${secret}&issuer=Coders&algorithm=SHA1&digits=6&period=30`;
     res.json({ secret, otpauth_url: otpauth });
@@ -593,16 +727,19 @@ app.post('/api/auth/2fa/setup', requireAuth, requireOnboarded, async (req, res) 
 
 // Enable: proves the user set up the authenticator, then issues the 10
 // backup codes (shown once — the plaintext is never stored or returned
-// again).
+// again). A code that matches an already-accepted step is a replay.
 app.post('/api/auth/2fa/enable', requireAuth, requireOnboarded, async (req, res) => {
   try {
     const { code } = req.body || {};
     if (req.user.two_factor_enabled) return bad(res, 400, 'two-factor authentication is already enabled');
     if (!req.user.two_factor_secret) return bad(res, 400, 'run setup first');
-    if (!verifyTotp(req.user.two_factor_secret, code)) return bad(res, 400, 'invalid code');
+    const secret = totpSecretOf(req.user);
+    if (!secret) return bad(res, 400, 'run setup first');
+    const step = verifyTotpStep(secret, code);
+    if (step === null || step === Number(req.user.two_factor_last_step)) return bad(res, 400, 'invalid code');
     const { codes, hashes } = generateBackupCodes(10);
     await db.replaceBackupCodes(req.user.id, hashes);
-    const user = await db.updateUser(req.user.id, { two_factor_enabled: true });
+    const user = await db.updateUser(req.user.id, { two_factor_enabled: true, two_factor_last_step: step });
     res.json({ enabled: true, backup_codes: codes, user: privateUser(user) });
   } catch (e) { console.error(e); bad(res, 500, 'could not enable two-factor authentication'); }
 });
@@ -616,36 +753,49 @@ app.post('/api/auth/2fa/disable', requireAuth, requireOnboarded, async (req, res
     if (!req.user.two_factor_enabled) return bad(res, 400, 'two-factor authentication is not enabled');
     if (req.user.password_hash) {
       if (!password || !checkPassword(String(password), req.user.password_hash)) return bad(res, 401, 'wrong password');
-    } else if (!verifyTotp(req.user.two_factor_secret, code)) {
-      return bad(res, 400, 'a valid authenticator code is required');
+    } else {
+      const secret = totpSecretOf(req.user);
+      if (!secret || verifyTotpStep(secret, code) === null) {
+        return bad(res, 400, 'a valid authenticator code is required');
+      }
     }
     await db.replaceBackupCodes(req.user.id, []);
-    const user = await db.updateUser(req.user.id, { two_factor_secret: null, two_factor_enabled: false });
+    const user = await db.updateUser(req.user.id, { two_factor_secret: null, two_factor_enabled: false, two_factor_last_step: null });
     res.json({ enabled: false, user: privateUser(user) });
   } catch (e) { console.error(e); bad(res, 500, 'could not disable two-factor authentication'); }
 });
 
 // Verify: exchanges a challenge for a session token. Accepts a 6-digit
 // TOTP code, or a single-use backup code (XXXX-XXXX, case-insensitive).
+// A TOTP code is accepted only for a step never used before (replay
+// guard); failures count per user, so a fresh challenge after a lockout
+// stays locked.
 app.post('/api/auth/2fa/verify', async (req, res) => {
   try {
     const { challenge, code } = req.body || {};
     const userId = verify2faChallenge(challenge, SECRET);
     if (!userId) return bad(res, 400, 'invalid or expired challenge');
-    const exp = Number(String(challenge).split('.')[2]);
-    if (twoFaAttemptsLeft(challenge) <= 0) return bad(res, 400, 'too many attempts, sign in again');
+    if (twoFaLocked(userId)) return bad(res, 429, 'too many attempts, try again later');
     const user = await db.getUserById(userId);
     if (!user || !user.two_factor_enabled || !user.two_factor_secret) return bad(res, 400, 'invalid or expired challenge');
     const clean = normalizeBackupCode(code);
     let ok = false;
-    if (/^\d{6}$/.test(clean)) ok = verifyTotp(user.two_factor_secret, clean);
-    else if (/^[A-Z0-9]{8}$/.test(clean)) ok = await db.useBackupCode(user.id, hashBackupCode(clean));
+    let usedStep = null;
+    if (/^\d{6}$/.test(clean)) {
+      const secret = totpSecretOf(user);
+      const step = secret ? verifyTotpStep(secret, clean) : null;
+      if (step !== null && step !== Number(user.two_factor_last_step)) { ok = true; usedStep = step; }
+    } else if (/^[A-Z0-9]{8}$/.test(clean)) {
+      ok = await db.useBackupCode(user.id, hashBackupCode(clean));
+    }
     if (!ok) {
-      twoFaRecordFailure(challenge, exp);
+      twoFaRecordUserFailure(userId);
       return bad(res, 400, 'invalid code');
     }
-    twoFaAttempts.delete(challenge);
-    const token = issueToken(user.id, SECRET);
+    twoFaResetUser(userId);
+    if (usedStep !== null) await db.updateUser(user.id, { two_factor_last_step: usedStep });
+    const token = issueToken(user.id, SECRET, sessionVersionOf(user));
+    setSessionCookie(res, token);
     res.json({ token, user: privateUser(user), onboarded: !!user.onboarded });
   } catch (e) { console.error(e); bad(res, 500, 'two-factor verification failed'); }
 });
@@ -664,13 +814,24 @@ app.get('/api/auth/google', (req, res) => {
   if (!cfg.configured) return res.redirect('/#google-error=not-configured');
   const redirectUri = getRedirectUri(req);
   if (!redirectUri) return bad(res, 400, 'unsupported host for google sign-in');
-  // Invite attribution rides in the state as a third segment
-  // (`exp.sig.CODE`): verifyState only checks the first two, and the
+  // Invite attribution rides in the state as a fourth segment
+  // (`exp.nonce.sig.CODE`): verifyState checks the first three, and the
   // code itself is public anyway (it is the inviter's shared link).
   const inv = typeof req.query.invite === 'string' && INVITE_CODE_RE.test(req.query.invite) ? req.query.invite : '';
   const state = createState(SECRET) + (inv ? `.${inv}` : '');
   return res.redirect(buildAuthUrl({ clientId: cfg.clientId, redirectUri, state }));
 });
+
+// Single-use OAuth states (audit medium): a state nonce is accepted
+// once; a replayed callback is rejected even inside the state's window.
+const usedOAuthNonces = new Set();
+function consumeOAuthNonce(state) {
+  const nonce = parseStateNonce(state);
+  if (!nonce) return false;
+  if (usedOAuthNonces.has(nonce)) return false;
+  usedOAuthNonces.add(nonce);
+  return true;
+}
 
 app.get('/api/auth/google/callback', async (req, res) => {
   try {
@@ -679,11 +840,11 @@ app.get('/api/auth/google/callback', async (req, res) => {
     const redirectUri = getRedirectUri(req);
     if (!redirectUri) return bad(res, 400, 'unsupported host for google sign-in');
     const { code, state } = req.query || {};
-    if (!verifyState(state, SECRET)) return bad(res, 400, 'invalid or expired state');
+    if (!verifyState(state, SECRET) || !consumeOAuthNonce(state)) return bad(res, 400, 'invalid or expired state');
     if (!code || typeof code !== 'string') return bad(res, 400, 'missing authorization code');
-    // Invite code carried in the state's third segment (see the start
+    // Invite code carried in the state's fourth segment (see the start
     // route above); a bad code just means no attribution.
-    const inviter = await resolveInvite(String(state).split('.')[2] || '');
+    const inviter = await resolveInvite(String(state).split('.')[3] || '');
     let tokens;
     try {
       tokens = await exchangeCodeForTokens({
@@ -694,14 +855,19 @@ app.get('/api/auth/google/callback', async (req, res) => {
     try {
       profile = await verifyIdToken({ idToken: tokens.id_token, clientId: cfg.clientId });
     } catch (e) { console.error('[google] id_token verification failed:', e.message); return bad(res, 400, 'google sign-in failed'); }
-    // Google verified this email, so signing in as its owner is safe.
+    // Google verified this email — but NOT silently into an existing
+    // password account (audit medium): a Google login must never
+    // bypass the password of an email-registered account. The owner
+    // signs in with email first and links Google from Settings.
+    // (Google-registered accounts that later set a password — e.g. to
+    // enable 2FA — are still Google accounts, so they keep working.)
     let user = await db.getUserByEmail(profile.email);
     if (user) {
       if (user.suspended) return bad(res, 403, 'this account is suspended');
+      if (user.auth_provider === 'email' && user.password_hash) return res.redirect('/#google-linking-error=1');
       if (profile.email === ADMIN_EMAIL && !user.is_admin) user = await db.updateUser(user.id, { is_admin: true, role: 'admin' });
-      // NOTE: auth_provider and password_hash are deliberately NOT touched —
-      // an email-registered account keeps its password and can still sign in
-      // with it; a Google-registered account stays password-less.
+      // NOTE: auth_provider is deliberately NOT touched — a
+      // Google-registered account stays password-less.
     } else {
       const displayName = profile.name || profile.email.split('@')[0];
       user = await createNewUser({ name: displayName, email: profile.email, authProvider: 'google', invitedBy: inviter ? inviter.id : null });
@@ -713,12 +879,12 @@ app.get('/api/auth/google/callback', async (req, res) => {
       const challenge = issue2faChallenge(user.id, SECRET);
       return res.redirect(`/#2fa=${encodeURIComponent(challenge)}`);
     }
-    const token = issueToken(user.id, SECRET);
-    // Token goes in the URL fragment (#...), never in the query string, so
-    // it is never sent to the server or written to access logs. The client
-    // reads it on boot, stores it, clears the hash and fetches /api/session.
-    const frag = `#google=${encodeURIComponent(token)}&onboarded=${user.onboarded ? '1' : '0'}`;
-    return res.redirect(`/${frag}`);
+    const token = issueToken(user.id, SECRET, sessionVersionOf(user));
+    // Security (audit H6): the session goes in an HttpOnly cookie, not
+    // in the URL fragment. The redirect only carries a success marker;
+    // the client clears the hash and fetches /api/session.
+    setSessionCookie(res, token);
+    return res.redirect(`/#google-ok=1&onboarded=${user.onboarded ? '1' : '0'}`);
   } catch (e) { console.error(e); bad(res, 500, 'google sign-in failed'); }
 });
 
@@ -1031,7 +1197,9 @@ app.delete('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => 
   res.json({ ok: true });
 });
 
-// ---- edit a post (owner or admin/moderator, same rule as delete) ----
+// ---- edit a post (owner or admin only — audit medium: moderators
+// keep DELETE, but editing someone else's words is an integrity
+// issue, so moderators lose EDIT) ----
 // Partial update: only the fields present in the body change. Images
 // replace the whole set (max 4, same validation as creation), so an
 // author can add pictures to a post that is already live or scheduled
@@ -1040,7 +1208,7 @@ app.patch('/api/posts/:id', requireAuth, requireOnboarded, async (req, res) => {
   try {
     const post = await db.getPostById(req.params.id);
     if (!post) return bad(res, 404, 'post not found');
-    if (post.user_id !== req.user.id && userRole(req.user) === 'user') return bad(res, 403, 'not allowed');
+    if (post.user_id !== req.user.id && userRole(req.user) !== 'admin') return bad(res, 403, 'not allowed');
     const { content, code, codeLang, images } = req.body || {};
     const patch = {};
     if (content !== undefined) {
@@ -1426,6 +1594,9 @@ app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
     }
     if (website !== undefined) {
       if (String(website).length > 120) return bad(res, 400, 'website is limited to 120 characters');
+      // Security (audit medium): javascript:/data: links in a profile
+      // would execute when another user taps them.
+      if (String(website).trim() !== '' && !isSafeHttpUrl(String(website).trim())) return bad(res, 400, 'website must start with http:// or https://');
       patch.website = String(website);
     }
     if (birthDate !== undefined) {
@@ -2081,6 +2252,8 @@ app.post('/api/admin/users/:id/suspend', requireAuth, requireOnboarded, requireA
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot suspend yourself');
+  const ownerBlock = requireOwnerForAdminTarget(req, res, target);
+  if (ownerBlock) return ownerBlock;
   const user = await db.setSuspended(target.id, !!req.body?.suspended);
   audit(req, user.suspended ? 'suspend' : 'unsuspend', 'user', user.id);
   res.json({ user: publicUser(user, req.user.id) });
@@ -2089,6 +2262,8 @@ app.post('/api/admin/users/:id/suspend', requireAuth, requireOnboarded, requireA
 app.post('/api/admin/users/:id/verify', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
+  const ownerBlock = requireOwnerForAdminTarget(req, res, target);
+  if (ownerBlock) return ownerBlock;
   const user = await db.setVerified(target.id, !!req.body?.verified);
   audit(req, user.verified ? 'verify' : 'unverify', 'user', user.id);
   res.json({ user: publicUser(user, req.user.id) });
@@ -2098,6 +2273,8 @@ app.post('/api/admin/users/:id/admin', requireAuth, requireOnboarded, requireAdm
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot change your own admin role');
+  const ownerBlock = requireOwnerForAdminTarget(req, res, target);
+  if (ownerBlock) return ownerBlock;
   // Legacy endpoint (kept for compatibility): maps onto roles so the old
   // flag and the role never drift apart.
   const user = await db.setRole(target.id, req.body?.is_admin ? 'admin' : 'user');
@@ -2112,6 +2289,8 @@ app.post('/api/admin/users/:id/role', requireAuth, requireOnboarded, requireAdmi
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot change your own role');
+  const ownerBlock = requireOwnerForAdminTarget(req, res, target);
+  if (ownerBlock) return ownerBlock;
   const role = String(req.body?.role || '');
   if (!ROLES.includes(role)) return bad(res, 400, 'role must be admin, moderator or user');
   const user = await db.setRole(target.id, role);
@@ -2130,9 +2309,12 @@ app.post('/api/admin/users/:id/reset-password', requireAuth, requireOnboarded, r
   const target = await db.getUserById(req.params.id);
   if (!target) return bad(res, 404, 'user not found');
   if (target.id === req.user.id) return bad(res, 400, 'you cannot reset your own password here');
+  const ownerBlock = requireOwnerForAdminTarget(req, res, target);
+  if (ownerBlock) return ownerBlock;
   const { password } = req.body || {};
   if (!password || String(password).length < 8) return bad(res, 400, 'password is required (at least 8 characters)');
-  const user = await db.updateUser(target.id, { password_hash: hashPassword(String(password)) });
+  // A reset kills the target's sessions too (audit H2).
+  const user = await db.updateUser(target.id, { password_hash: hashPassword(String(password)), session_version: sessionVersionOf(target) + 1 });
   audit(req, 'password_reset', 'user', user.id);
   res.json({ user: publicUser(user, req.user.id) });
 });
@@ -2250,6 +2432,10 @@ function serveDataUriImage(dataUri, res) {
   const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUri || ''));
   if (!m) return false;
   res.setHeader('Content-Type', m[1]);
+  // Security (audit H1): even a previously stored SVG can never
+  // execute as a page — sandboxed, no scriptable context.
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.setHeader('Content-Disposition', 'inline');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   res.send(Buffer.from(m[2], 'base64'));
   return true;

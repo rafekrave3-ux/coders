@@ -94,10 +94,10 @@ function check(name, cond, extra = '') {
   else { failed += 1; console.log(`  FAIL ${name} ${extra}`); }
 }
 
-async function api(method, p, token, body) {
+async function api(method, p, token, body, extraHeaders) {
   const res = await fetch(`${BASE}${p}`, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(extraHeaders || {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -106,12 +106,25 @@ async function api(method, p, token, body) {
   return { status: res.status, json, text };
 }
 
-function fragToken(loc) {
-  const m = (loc || '').match(/google=([^&]+)/);
-  return m ? decodeURIComponent(m[1]) : null;
-}
 function locState(loc) {
   try { return new URL(loc).searchParams.get('state'); } catch { return null; }
+}
+// Cookie auth (audit H6): the Google callback sets an HttpOnly cookie
+// instead of a token fragment — pull it off the 302 and send it back.
+function cookieFrom(res) {
+  const raw = res.headers.get('set-cookie') || '';
+  const m = raw.match(/coders_token=[^;]+/);
+  return m ? m[0] : '';
+}
+async function apiCookie(method, p, cookie) {
+  const res = await fetch(`${BASE}${p}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* non-JSON */ }
+  return { status: res.status, json, text };
 }
 
 async function waitHealth() {
@@ -169,10 +182,10 @@ async function main() {
     check('seed feed is not empty', feed0.json?.posts?.length >= 6, `got ${feed0.json?.posts?.length}`);
 
     // --- admin signup + onboarding ---
-    const s1 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com' });
+    const s1 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', mode: 'signup' });
     check('signin creates account (onboarded=false)', s1.status === 200 && s1.json?.onboarded === false && !!s1.json?.token, JSON.stringify(s1.json));
     const adminToken = s1.json.token;
-    check('first human account is admin', s1.json?.user?.is_admin === true);
+    check('admin email auto-promotes to admin (only ADMIN_EMAIL does)', s1.json?.user?.is_admin === true);
 
     const noPw = await api('POST', '/api/onboarding/complete', adminToken, {
       birthDate: '1995-06-15', gender: 'male', name: 'Admin', handle: 'admin',
@@ -191,7 +204,7 @@ async function main() {
     check('taken handle is reported unavailable', chk.json?.available === false);
 
     // --- second user (google provider: password optional) ---
-    const s2 = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', provider: 'google' });
+    const s2 = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', provider: 'google', mode: 'signup' });
     const laylaToken = s2.json.token;
     const dup = await api('POST', '/api/onboarding/complete', laylaToken, {
       birthDate: '1998-01-20', gender: 'female', name: 'Layla', handle: 'admin',
@@ -280,7 +293,7 @@ async function main() {
     check('edited post image serves', editImgGet.status === 200);
     const editAdmin = await api('PATCH', `/api/posts/${editId}`, adminToken, { content: 'admin edit' });
     check('admin can edit someone else\'s post', editAdmin.status === 200 && editAdmin.json?.post?.content === 'admin edit');
-    const s4 = await api('POST', '/api/auth/signin', null, { name: 'Karim', email: 'karim@gmail.com', provider: 'google' });
+    const s4 = await api('POST', '/api/auth/signin', null, { name: 'Karim', email: 'karim@gmail.com', provider: 'google', mode: 'signup' });
     await api('POST', '/api/onboarding/complete', s4.json.token, { birthDate: '1997-03-10', gender: 'male', name: 'Karim', handle: 'karim_dev' });
     const editForbidden = await api('PATCH', `/api/posts/${editId}`, s4.json.token, { content: 'nope' });
     check('a non-owner regular user cannot edit the post (403)', editForbidden.status === 403);
@@ -383,11 +396,11 @@ async function main() {
     // getUserById per post, plus a follow query per restricted post) ---
     const pFF = await api('POST', '/api/posts', adminToken, { type: 'text', content: 'ff policy', replyPolicy: 'followers_and_following' });
     check('ff post created', pFF.status === 201, JSON.stringify(pFF.json));
-    const sOmar = await api('POST', '/api/auth/signin', null, { name: 'Omar', email: 'omar@gmail.com', provider: 'google' });
+    const sOmar = await api('POST', '/api/auth/signin', null, { name: 'Omar', email: 'omar@gmail.com', provider: 'google', mode: 'signup' });
     const omarToken = sOmar.json.token;
     const onbOmar = await api('POST', '/api/onboarding/complete', omarToken, { birthDate: '1997-03-10', gender: 'male', name: 'Omar', handle: 'omar_dev' });
     check('third user onboarded', onbOmar.status === 200, JSON.stringify(onbOmar.json));
-    const sNour = await api('POST', '/api/auth/signin', null, { name: 'Nour', email: 'nour@gmail.com', provider: 'google' });
+    const sNour = await api('POST', '/api/auth/signin', null, { name: 'Nour', email: 'nour@gmail.com', provider: 'google', mode: 'signup' });
     const nourToken = sNour.json.token;
     const onbNour = await api('POST', '/api/onboarding/complete', nourToken, { birthDate: '1999-11-02', gender: 'female', name: 'Nour', handle: 'nour_dev' });
     check('fourth user onboarded', onbNour.status === 200, JSON.stringify(onbNour.json));
@@ -873,10 +886,10 @@ async function main() {
     check('2FA off by default (enabled=false, secret never leaks)', sessAdmin0.json?.user?.two_factor_enabled === false && sessAdmin0.json?.user?.two_factor_secret === undefined, JSON.stringify(sessAdmin0.json?.user));
     const setupNoAuth = await api('POST', '/api/auth/2fa/setup', null, {});
     check('2FA setup requires auth (401)', setupNoAuth.status === 401);
-    const setup1 = await api('POST', '/api/auth/2fa/setup', adminToken, {});
+    const setup1 = await api('POST', '/api/auth/2fa/setup', adminToken, { password: 'secret123' });
     check('2FA setup returns a secret + otpauth URL', setup1.status === 200 && /^[A-Z2-7]{32}$/.test(setup1.json?.secret || '') && (setup1.json?.otpauth_url || '').startsWith('otpauth://totp/Coders:'), JSON.stringify(setup1.json));
     const secret1 = setup1.json.secret;
-    const setup2 = await api('POST', '/api/auth/2fa/setup', adminToken, {});
+    const setup2 = await api('POST', '/api/auth/2fa/setup', adminToken, { password: 'secret123' });
     check('setup generates a fresh secret each time', setup2.status === 200 && setup2.json?.secret && setup2.json.secret !== secret1);
     const secret = setup2.json.secret;
     const sessAdmin1 = await api('GET', '/api/session', adminToken);
@@ -890,40 +903,42 @@ async function main() {
     check('2FA enabled on the account', sessAdmin2.json?.user?.two_factor_enabled === true);
     const enAgain = await api('POST', '/api/auth/2fa/enable', adminToken, { code: totpCode(secret) });
     check('enable twice is rejected (400)', enAgain.status === 400);
-    const s1fa = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const s1fa = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     check('sign-in with 2FA on returns needs2fa + challenge (no token)', s1fa.status === 200 && s1fa.json?.needs2fa === true && typeof s1fa.json?.challenge === 'string' && !s1fa.json?.token, JSON.stringify(s1fa.json));
     const challenge = s1fa.json.challenge;
     const chAsToken = await api('GET', '/api/session', challenge);
     check('a 2FA challenge cannot be used as a session token (401)', chAsToken.status === 401);
     const vWrong = await api('POST', '/api/auth/2fa/verify', null, { challenge, code: '123456' });
     check('verify with a wrong code is rejected (400)', vWrong.status === 400);
-    const vOk = await api('POST', '/api/auth/2fa/verify', null, { challenge, code: totpCode(secret) });
+    const vOk = await api('POST', '/api/auth/2fa/verify', null, { challenge, code: totpCode(secret, Date.now() + 30000) });
     check('verify with the right TOTP code returns a session token', vOk.status === 200 && !!vOk.json?.token && vOk.json?.onboarded === true, JSON.stringify(vOk.json));
     const vSess = await api('GET', '/api/session', vOk.json.token);
     check('the verified token opens a session', vSess.status === 200 && vSess.json?.user?.handle === 'admin');
-    const s1fa2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const s1fa2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     const ch2 = s1fa2.json.challenge;
     const vBackup = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch2, code: backupCodes[0] });
     check('a backup code verifies (once)', vBackup.status === 200 && !!vBackup.json?.token, JSON.stringify(vBackup.json));
-    const s1fa3 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const s1fa3 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     const ch3 = s1fa3.json.challenge;
     const vBackupAgain = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch3, code: backupCodes[0] });
     check('a spent backup code is rejected', vBackupAgain.status === 400);
-    const s1fa4 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const s1fa4 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     const ch4 = s1fa4.json.challenge;
     for (let i = 0; i < 5; i++) await api('POST', '/api/auth/2fa/verify', null, { challenge: ch4, code: '123456' });
     const vAfterLock = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch4, code: totpCode(secret) });
-    check('5 failed attempts lock the challenge (even the right code fails)', vAfterLock.status === 400 && (vAfterLock.json?.error || '').includes('too many'), JSON.stringify(vAfterLock.json));
-    const s1fa5 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    check('5 failed attempts lock 2FA verify (429, even the right code fails)', vAfterLock.status === 429, JSON.stringify(vAfterLock.json));
+    const s1fa5 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     check('a fresh sign-in issues a fresh challenge after lockout', s1fa5.json?.needs2fa === true && s1fa5.json?.challenge !== ch4);
     const disWrong = await api('POST', '/api/auth/2fa/disable', adminToken, { password: 'wrong-pass' });
     check('disable with a wrong password is rejected (401)', disWrong.status === 401);
     const disOk = await api('POST', '/api/auth/2fa/disable', adminToken, { password: 'secret123' });
     check('disable clears 2FA', disOk.status === 200 && disOk.json?.enabled === false && disOk.json?.user?.two_factor_enabled === false, JSON.stringify(disOk.json));
-    const s1c2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const s1c2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     check('sign-in is back to normal after disabling 2FA', s1c2.status === 200 && !!s1c2.json?.token && !s1c2.json?.needs2fa);
-    const sLayla2fa = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', provider: 'google' });
-    check('accounts without 2FA sign in unchanged (no needs2fa)', sLayla2fa.status === 200 && !!sLayla2fa.json?.token && !sLayla2fa.json?.needs2fa);
+    // A Google-only account can no longer sign in by email at all
+    // (audit C1): no password exists to check, so it is a generic 401.
+    const sLayla2fa = await api('POST', '/api/auth/signin', null, { email: 'layla@gmail.com', mode: 'login' });
+    check('Google-only account cannot sign in by email (401, generic)', sLayla2fa.status === 401, JSON.stringify(sLayla2fa.json));
 
     // --- portfolio (CV) ---
     const pfEmpty = await api('GET', '/api/profile/layla_dev/portfolio');
@@ -1181,7 +1196,7 @@ async function main() {
     check('D2: owner profile shows own dob', profOwn.json?.profile?.dob === '1998-01-20');
 
     // --- audit regressions: D3 fresh accounts are gated until onboarding ---
-    const s3 = await api('POST', '/api/auth/signin', null, { name: 'Fresh', email: 'fresh@gmail.com' });
+    const s3 = await api('POST', '/api/auth/signin', null, { name: 'Fresh', email: 'fresh@gmail.com', mode: 'signup' });
     const freshToken = s3.json.token;
     check('fresh account starts un-onboarded', s3.json?.onboarded === false);
     const freshPost = await api('POST', '/api/posts', freshToken, { type: 'text', content: 'should be blocked' });
@@ -1202,24 +1217,26 @@ async function main() {
     // --- audit regressions: D4 expired tokens are rejected ---
     const adminId = s1.json.user.id;
     const expPast = Math.floor(Date.now() / 1000) - 10;
-    const sigPast = crypto.createHmac('sha256', 'test-secret').update(`${adminId}.${expPast}`).digest('hex');
-    const expired = await api('GET', '/api/session', `${adminId}.${expPast}.${sigPast}`);
+    // v2 token format: userId.ver.exp.sig (session_version 0 here).
+    const sigPast = crypto.createHmac('sha256', 'test-secret').update(`${adminId}.0.${expPast}`).digest('hex');
+    const expired = await api('GET', '/api/session', `${adminId}.0.${expPast}.${sigPast}`);
     check('D4: expired token is rejected (401)', expired.status === 401);
 
     // --- password login for email accounts ---
-    const s1b = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'wrong-pass' });
+    const s1b = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'wrong-pass', mode: 'login' });
     check('wrong password is rejected', s1b.status === 401);
-    const s1c = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const s1c = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     check('correct password signs in', s1c.status === 200 && !!s1c.json?.token);
     // logout lockout: an email account that set a password during
     // onboarding cannot sign back in without it.
-    const s1d = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com' });
+    const s1d = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', mode: 'login' });
     check('missing password is rejected for password accounts (401)', s1d.status === 401, JSON.stringify(s1d.json));
 
     // --- split login / signup pages ---
-    // Login mode never creates an account: unknown email is 404.
+    // Login mode never creates an account: unknown email is a generic 401
+    // (audit medium — no account enumeration).
     const lgUnknown = await api('POST', '/api/auth/signin', null, { email: 'nobody@gmail.com', password: 'whatever12', mode: 'login' });
-    check('login mode: unknown email is 404 (no silent register)', lgUnknown.status === 404, JSON.stringify(lgUnknown.json));
+    check('login mode: unknown email is a generic 401', lgUnknown.status === 401, JSON.stringify(lgUnknown.json));
     const lgNoPw = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', mode: 'login' });
     check('login mode: missing password is 401', lgNoPw.status === 401);
     const lgWrong = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', password: 'wrong-pass', mode: 'login' });
@@ -1227,10 +1244,10 @@ async function main() {
     const lgOk = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     check('login mode: correct password signs in', lgOk.status === 200 && !!lgOk.json?.token);
     // A Google-only account (no password) can never sign in by email.
-    const gOnly = await api('POST', '/api/auth/signin', null, { name: 'GOnly', email: 'gonly@gmail.com', provider: 'google' });
+    const gOnly = await api('POST', '/api/auth/signin', null, { name: 'GOnly', email: 'gonly@gmail.com', provider: 'google', mode: 'signup' });
     check('setup: google-only account created', gOnly.status === 200 && gOnly.json?.onboarded === false);
     const lgGoogle = await api('POST', '/api/auth/signin', null, { email: 'gonly@gmail.com', password: 'anything12', mode: 'login' });
-    check('login mode: Google-only account cannot sign in with email+password (403)', lgGoogle.status === 403, JSON.stringify(lgGoogle.json));
+    check('login mode: Google-only account cannot sign in with email+password (generic 401)', lgGoogle.status === 401, JSON.stringify(lgGoogle.json));
     // Signup mode: email alone creates the account, then the wizard.
     const suNew = await api('POST', '/api/auth/signin', null, { email: 'newsu@gmail.com', mode: 'signup' });
     check('signup mode: new email creates an account (onboarded=false)', suNew.status === 200 && suNew.json?.onboarded === false && !!suNew.json?.token, JSON.stringify(suNew.json));
@@ -1322,7 +1339,7 @@ async function main() {
     check('admin cannot reset own password here (400)', resetSelf.status === 400);
     const resetOk = await api('POST', `/api/admin/users/${s2.json.user.id}/reset-password`, adminToken, { password: 'layla-new-pass' });
     check('admin resets a user password', resetOk.status === 200 && resetOk.json?.user?.id === s2.json.user.id, JSON.stringify(resetOk.json));
-    const s2new = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', password: 'layla-new-pass' });
+    const s2new = await api('POST', '/api/auth/signin', null, { name: 'Layla', email: 'layla@gmail.com', password: 'layla-new-pass', mode: 'login' });
     check('user signs in with the reset password', s2new.status === 200 && !!s2new.json?.token, JSON.stringify(s2new.json));
     const resetGone = await api('GET', `/api/admin/users/${s2.json.user.id}/reset-password`, adminToken);
     check('reset-password is POST-only (404 on GET)', resetGone.status === 404);
@@ -1414,18 +1431,22 @@ async function main() {
 
     // full mocked flow: stub tokeninfo says guser@gmail.com / Google User
     Object.assign(stubProfile, { aud: 'test-client-id', iss: 'https://accounts.google.com', email_verified: 'true', email: 'guser@gmail.com', name: 'Google User' });
-    const cb1 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-1&state=${freshState}`, { redirect: 'manual' });
-    const frag1 = (cb1.headers.get('location') || '');
-    check('callback redirects with a token fragment', cb1.status === 302 && /^\/\#google=[^&]+&onboarded=0$/.test(frag1), `${cb1.status} ${frag1}`);
-    const gToken = fragToken(frag1);
-    const gSess = await api('GET', '/api/session', gToken);
+    // freshState was already consumed by the missing-code check above
+    // (single-use states), so mint a new one for the real callback.
+    const gStart1 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
+    const state1 = locState(gStart1.headers.get('location'));
+    const cb1 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-1&state=${state1}`, { redirect: 'manual' });
+    const loc1 = (cb1.headers.get('location') || '');
+    const gCookie = cookieFrom(cb1);
+    check('callback redirects with google-ok + sets HttpOnly cookie', cb1.status === 302 && loc1 === '/#google-ok=1&onboarded=0' && /coders_token=/.test(gCookie) && /HttpOnly/i.test(cb1.headers.get('set-cookie') || ''), `${cb1.status} ${loc1}`);
+    const gSess = await apiCookie('GET', '/api/session', gCookie);
     check('Google callback created a google user (un-onboarded)', gSess.status === 200 && gSess.json?.user?.email === 'guser@gmail.com' && gSess.json?.user?.auth_provider === 'google' && gSess.json?.user?.onboarded === false, JSON.stringify(gSess.json));
     const gUserId = gSess.json?.user?.id;
     const gStart2 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
     const state2 = locState(gStart2.headers.get('location'));
     const cb2 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-2&state=${state2}`, { redirect: 'manual' });
-    const gToken2 = fragToken(cb2.headers.get('location'));
-    const gSess2 = await api('GET', '/api/session', gToken2);
+    const gCookie2 = cookieFrom(cb2);
+    const gSess2 = await apiCookie('GET', '/api/session', gCookie2);
     check('second Google login signs into the SAME account (no duplicate)', gSess2.json?.user?.id === gUserId, JSON.stringify(gSess2.json));
 
     // invite code carried through the Google OAuth state
@@ -1434,17 +1455,24 @@ async function main() {
     check('google start carries the invite code in state', gStartInv.status === 302 && typeof stateInv === 'string' && stateInv.endsWith('.' + invMe.json.code), String(stateInv));
     Object.assign(stubProfile, { aud: 'test-client-id', iss: 'https://accounts.google.com', email_verified: 'true', email: 'ginvited@gmail.com', name: 'Google Invited' });
     const cbInv = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-inv&state=${stateInv}`, { redirect: 'manual' });
-    const gTokInv = fragToken(cbInv.headers.get('location'));
-    const gSessInv = await api('GET', '/api/session', gTokInv);
+    const gCookieInv = cookieFrom(cbInv);
+    const gSessInv = await apiCookie('GET', '/api/session', gCookieInv);
     check('Google signup through an invite link attributes the inviter', gSessInv.status === 200 && gSessInv.json?.user?.invited_by === inviterAdminId, JSON.stringify(gSessInv.json?.user));
     Object.assign(stubProfile, { email: 'guser@gmail.com', name: 'Google User' });
 
     // 2FA on a Google account: enable it, then the callback must redirect
     // to #/2fa= instead of issuing a session.
-    const gOnb = await api('POST', '/api/onboarding/complete', gToken2, { birthDate: '1996-05-05', gender: 'female', name: 'Google User', handle: 'guser_dev' });
+    const gOnb = await api('POST', '/api/onboarding/complete', null, { birthDate: '1996-05-05', gender: 'female', name: 'Google User', handle: 'guser_dev' }, { Cookie: gCookie2 });
     check('google user completes onboarding (2FA setup)', gOnb.status === 200 && gOnb.json?.user?.onboarded === true, JSON.stringify(gOnb.json));
-    const gSetup = await api('POST', '/api/auth/2fa/setup', gToken2, {});
-    check('2FA setup works for a Google account', gSetup.status === 200 && !!gSetup.json?.secret);
+    // A Google-only account has no password yet: 2FA setup needs one
+    // first (audit medium) — set it, sign in fresh, then set up 2FA.
+    const gSetPw = await api('POST', '/api/auth/change-password', null, { newPassword: 'guser-pass-123' }, { Cookie: gCookie2 });
+    check('google user sets a first password', gSetPw.status === 200, JSON.stringify(gSetPw.json));
+    const gLogin = await api('POST', '/api/auth/signin', null, { email: 'guser@gmail.com', password: 'guser-pass-123', mode: 'login' });
+    check('google user signs in with the new password', gLogin.status === 200 && !!gLogin.json?.token, JSON.stringify(gLogin.json));
+    const gToken2 = gLogin.json.token;
+    const gSetup = await api('POST', '/api/auth/2fa/setup', gToken2, { password: 'guser-pass-123' });
+    check('2FA setup works for a Google account (after setting a password)', gSetup.status === 200 && !!gSetup.json?.secret);
     const gEnable = await api('POST', '/api/auth/2fa/enable', gToken2, { code: totpCode(gSetup.json.secret) });
     check('2FA enabled on the Google account', gEnable.status === 200 && gEnable.json?.enabled === true);
     const gStart5 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
@@ -1453,7 +1481,7 @@ async function main() {
     const loc2fa = cb2fa.headers.get('location') || '';
     check('Google callback for a 2FA account redirects to #/2fa= (no token)', cb2fa.status === 302 && loc2fa.startsWith('/#2fa=') && !loc2fa.includes('google='), `${cb2fa.status} ${loc2fa}`);
     const ch2fa = decodeURIComponent((loc2fa.match(/2fa=([^&]+)/) || [])[1] || '');
-    const v2fa = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch2fa, code: totpCode(gSetup.json.secret) });
+    const v2fa = await api('POST', '/api/auth/2fa/verify', null, { challenge: ch2fa, code: totpCode(gSetup.json.secret, Date.now() + 30000) });
     check('the #/2fa= challenge verifies into a session', v2fa.status === 200 && !!v2fa.json?.token && v2fa.json?.user?.email === 'guser@gmail.com', JSON.stringify(v2fa.json));
 
     // tokeninfo rejections
@@ -1470,15 +1498,16 @@ async function main() {
     check('callback rejects non-Gmail Google email (400)', cbNonGmail.status === 400);
     stubProfile.email = 'guser@gmail.com';
 
-    // existing email+password account signs in via Google unchanged
+    // A password account can no longer be entered via Google (audit
+    // medium): the callback refuses with a linking-error redirect and
+    // sets no session — the owner signs in with email instead.
     stubProfile.email = 'admin@gmail.com'; stubProfile.name = 'Admin';
     const gStart4 = await fetch(`${LOCAL_BASE}/api/auth/google`, { redirect: 'manual' });
     const state4 = locState(gStart4.headers.get('location'));
     const cb3 = await fetch(`${LOCAL_BASE}/api/auth/google/callback?code=stub-code-3&state=${state4}`, { redirect: 'manual' });
-    const gToken3 = fragToken(cb3.headers.get('location'));
-    const gSess3 = await api('GET', '/api/session', gToken3);
-    check('Google login into an email account keeps it (same id, still email provider)', gSess3.json?.user?.id === s1.json.user.id && gSess3.json?.user?.auth_provider === 'email', JSON.stringify(gSess3.json));
-    const s1d2 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', password: 'secret123' });
+    const loc3 = cb3.headers.get('location') || '';
+    check('Google refuses to sign into an existing password account (linking error, no session)', cb3.status === 302 && loc3 === '/#google-linking-error=1' && !cookieFrom(cb3), `${cb3.status} ${loc3}`);
+    const s1d2 = await api('POST', '/api/auth/signin', null, { email: 'admin@gmail.com', password: 'secret123', mode: 'login' });
     check('email password still works after Google login', s1d2.status === 200 && !!s1d2.json?.token);
     stubProfile.email = 'guser@gmail.com'; stubProfile.name = 'Google User';
   } finally {

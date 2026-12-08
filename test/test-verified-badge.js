@@ -44,7 +44,7 @@ async function api(method, p, token, body) {
 }
 
 async function signup(handle, name, email) {
-  const s = await api('POST', '/api/auth/signin', null, { name, email });
+  const s = await api('POST', '/api/auth/signin', null, { name, email, mode: 'signup' });
   const tok = s.json.token;
   await api('POST', '/api/onboarding/complete', tok, { birthDate: '1995-01-01', gender: 'male', name, handle, password: 'password1' });
   const me = await api('GET', '/api/session', tok);
@@ -62,12 +62,15 @@ async function loadClient(token, lang) {
   const { window } = dom;
   window.fetch = (u, o) => {
     const full = u.startsWith('http') ? u : BASE + u;
-    return globalThis.fetch(full, o);
+    // Cookie auth (audit H6): the client no longer stores the token in
+    // localStorage — the test attaches the session cookie instead.
+    const opts = { ...(o || {}) };
+    opts.headers = { ...((o && o.headers) || {}), Cookie: 'coders_token=' + token };
+    return globalThis.fetch(full, opts);
   };
   window.AbortController = globalThis.AbortController;
   window.scrollTo = () => {};
   window.CODERS_FEED_POLL_MS = 3600000;
-  window.localStorage.setItem('coders_token', token);
   if (lang) window.localStorage.setItem('coders_lang', lang);
   window.eval(await fs.readFile(path.join(ROOT, 'public/assets.js'), 'utf8'));
   window.eval(await fs.readFile(path.join(ROOT, 'public/i18n.js'), 'utf8'));
