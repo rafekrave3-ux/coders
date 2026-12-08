@@ -62,23 +62,29 @@ function fmtTime(iso) {
 }
 function fmtDate(iso) { try { return new Date(iso).toLocaleDateString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "long", year: "numeric" }); } catch (e) { return ""; } }
 function fmtDateTime(iso) { try { return new Date(iso).toLocaleString(state.lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (e) { return ""; } }
-/* Blue lock shown instead of a photo the viewer is not allowed to open
-   (photo privacy): same size/shape as the avatar/cover slot it replaces.
-   Tapping it does nothing — the photo never loads for that viewer. */
+/* Photo privacy: the photo stays visible to everyone. A viewer outside
+   the audience sees the real photo with a blue ring + a small lock
+   badge at the bottom (they may look, but not open / copy / download).
+   The lightbox is gated separately at the call sites. */
 var LOCK_SVG = '<svg class="lock-ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1a5 5 0 00-5 5v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2h-1V6a5 5 0 00-5-5zm-3 8V6a3 3 0 116 0v3H9z"/></svg>';
 function avatarHtml(user, cls) {
-  if (user && user.avatar_visible === false) return '<span class="avatar avatar-lock ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '">' + LOCK_SVG + "</span>";
-  if (user && user.avatar) return '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
+  if (user && user.avatar) {
+    if (user.avatar_visible === false) return '<span class="avatar-wrap avatar-protected ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '"><img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="" draggable="false"><span class="avatar-lock-badge">' + LOCK_SVG + "</span></span>";
+    return '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
+  }
   var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
   return '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
 }
 /* X-style verified badge (blue check) next to a verified user's name.
    Shown everywhere a name renders — posts, comments, profile, people,
    search, suggestions, drawer and sidebar — whenever the user object
-   carries verified:true (the API already returns it on every author). */
+   carries verified:true (the API already returns it on every author).
+   Tapping it (or hovering on desktop) shows a small tooltip explaining
+   the verification — it never navigates; the global handlers below stop
+   the click before any surrounding profile link can act on it. */
 function verifiedBadge(u) {
   if (!u || !u.verified) return "";
-  return '<svg class="v-badge" viewBox="0 0 24 24" aria-label="' + escAttr(t("verified")) + '" title="' + escAttr(t("verified")) + '"><path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-4.8 1.41 1.42-6.14 6.28z"/></svg>';
+  return '<span class="v-badge" role="button" tabindex="0" aria-label="' + escAttr(t("verified")) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91-2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-4.8 1.41 1.42-6.14 6.28z"/></svg></span>';
 }
 /* Gold badge for verified COMPANIES (X organizations style) — a separate
    badge from the blue user check: it only renders when the company object
@@ -588,6 +594,75 @@ document.addEventListener("click", function (ev) {
   $$(".repost-menu").forEach(function (m) { m.classList.add("hidden"); });
   $$(".cover-menu").forEach(function (m) { m.classList.add("hidden"); });
   if (!tg.closest(".react-wrap")) $$(".react-picker").forEach(function (pk) { pk.classList.add("hidden"); });
+});
+
+/* Photo privacy: for photos the viewer may see but not open, block the
+   casual copy paths — the context menu (right-click / mobile long-press
+   save menu) and dragging the image out. Selection is disabled in CSS.
+   A screenshot of a visible photo can never be blocked; that is out of
+   scope by design. */
+document.addEventListener("contextmenu", function (ev) {
+  var tg = ev.target;
+  if (tg && tg.closest && tg.closest(".avatar-protected, .cover-protected")) ev.preventDefault();
+});
+document.addEventListener("dragstart", function (ev) {
+  var tg = ev.target;
+  if (tg && tg.closest && tg.closest(".avatar-protected, .cover-protected")) ev.preventDefault();
+});
+/* Verified badge tooltip (Facebook/Twitter style): tap — or hover on
+   desktop — shows a small popup near the badge explaining the
+   verification. It never navigates: a badge click is stopped before any
+   surrounding profile link can act on it. Tapping elsewhere, Escape,
+   or a few seconds hides it. */
+var vTipTimer = null;
+function hideVerifiedTip() {
+  var tip = $("#v-badge-tip");
+  if (tip) tip.classList.remove("show");
+  if (vTipTimer) { clearTimeout(vTipTimer); vTipTimer = null; }
+}
+function showVerifiedTip(badge) {
+  var tip = $("#v-badge-tip");
+  if (!tip) {
+    document.body.insertAdjacentHTML("beforeend", '<div id="v-badge-tip" class="v-badge-tip" role="status"></div>');
+    tip = $("#v-badge-tip");
+  }
+  tip.textContent = t("verifiedAccount");
+  tip.classList.add("show");
+  var r = badge.getBoundingClientRect();
+  var tw = tip.offsetWidth, th = tip.offsetHeight;
+  var left = Math.max(8, Math.min(window.innerWidth - tw - 8, r.left + r.width / 2 - tw / 2));
+  var top = r.bottom + 8;
+  if (top + th > window.innerHeight - 8) top = Math.max(8, r.top - th - 8);
+  tip.style.left = left + "px";
+  tip.style.top = top + "px";
+  if (vTipTimer) clearTimeout(vTipTimer);
+  vTipTimer = setTimeout(hideVerifiedTip, 4000);
+}
+document.addEventListener("click", function (ev) {
+  var tg = ev.target;
+  if (!tg || !tg.closest) return;
+  var badge = tg.closest(".v-badge");
+  if (badge) { ev.preventDefault(); ev.stopPropagation(); showVerifiedTip(badge); return; }
+  if (!tg.closest("#v-badge-tip")) hideVerifiedTip();
+});
+document.addEventListener("mouseover", function (ev) {
+  var tg = ev.target;
+  if (tg && tg.closest) { var badge = tg.closest(".v-badge"); if (badge) showVerifiedTip(badge); }
+});
+document.addEventListener("mouseout", function (ev) {
+  var tg = ev.target;
+  if (tg && tg.closest && tg.closest(".v-badge")) {
+    var to = ev.relatedTarget;
+    if (!to || !to.closest || !to.closest(".v-badge")) hideVerifiedTip();
+  }
+});
+document.addEventListener("keydown", function (ev) {
+  var tg = ev.target;
+  if (ev.key === "Escape") { hideVerifiedTip(); return; }
+  if ((ev.key === "Enter" || ev.key === " ") && tg && tg.closest && tg.closest(".v-badge")) {
+    ev.preventDefault();
+    showVerifiedTip(tg.closest(".v-badge"));
+  }
 });
 
 /* ---------- auth ---------- */
@@ -2318,13 +2393,13 @@ async function renderProfile(handle) {
     var d = results[0], pf = results[1];
     var p = d.profile, stats = d.stats || {}, posts = d.posts || [], links = d.links || [];
     var isOwner = state.user && state.user.id === p.id;
-    /* Photo privacy: a viewer outside the cover's audience sees a blue
-       lock instead of the photo (and cannot open the lightbox). No cover
-       at all still shows the default gradient — there is nothing to hide. */
-    var coverLocked = p.cover_visible === false;
-    var coverHtml = coverLocked
-      ? '<div class="cover-lock">' + LOCK_SVG + '<span>' + esc(t("photoLocked")) + "</span></div>"
-      : (p.cover ? '<img src="' + escAttr(p.cover) + '" alt="">' : "");
+    /* Photo privacy: the cover stays visible to everyone. A viewer
+       outside the cover's audience sees the real photo with a blue ring
+       + a lock badge at the bottom; tapping it shows a "خاص" pill
+       instead of opening the lightbox. No cover at all still shows the
+       default gradient — there is nothing to protect. */
+    var coverProtected = p.cover_visible === false;
+    var coverHtml = p.cover ? '<img src="' + escAttr(p.cover) + '" alt=""' + (coverProtected ? ' draggable="false"' : '') + '>' : "";
     var linksHtml = links.length ? '<div class="social-links">' + links.map(function (l) {
       return '<a href="' + escAttr(l.url) + '" target="_blank" rel="noopener">' + brandIcon(l.platform) + "<span>" + esc(l.platform) + "</span></a>";
     }).join("") + "</div>" : "";
@@ -2354,10 +2429,11 @@ async function renderProfile(handle) {
       + pfSection(t("experience"), expHtml, t("noExperience"))
       + pfSection(t("projects"), projHtml, t("noProjects"));
     wrap.innerHTML =
-      '<div class="cover pf-cover-view' + (coverLocked ? " cover-locked" : "") + '" id="pf-cover-view"' + (coverLocked ? "" : ' role="button" tabindex="0" aria-label="' + escAttr(t("viewCover")) + '"') + ">" + coverHtml +
+      '<div class="cover pf-cover-view' + (coverProtected ? " cover-protected" : "") + '" id="pf-cover-view" role="button" tabindex="0" aria-label="' + escAttr(coverProtected ? t("coverPrivate") : t("viewCover")) + '">' + coverHtml +
+      (coverProtected ? '<span class="cover-lock-badge">' + LOCK_SVG + '</span><span class="cover-private-badge" id="pf-cover-private">' + esc(t("coverPrivate")) + '</span>' : "") +
       (isOwner ? '<div class="cover-menu-wrap"><button class="cover-menu-btn" id="pf-cover-menu" title="' + escAttr(t("changeCover")) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button><div class="cover-menu hidden" id="pf-cover-menu-list"><button id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button id="pf-cover-rm" class="danger">' + esc(t("removeCover")) + "</button>" : "") + "</div></div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
       '<div class="profile-head"><div class="av-row"><div style="position:relative">' +
-      (p.avatar ? '<button type="button" class="pf-avatar-view" id="pf-avatar-view" aria-label="' + escAttr(t("viewAvatar")) + '">' + avatarHtml(p, "avatar-lg") + '</button>' : avatarHtml(p, "avatar-lg")) +
+      (p.avatar && p.avatar_visible !== false ? '<button type="button" class="pf-avatar-view" id="pf-avatar-view" aria-label="' + escAttr(t("viewAvatar")) + '">' + avatarHtml(p, "avatar-lg") + '</button>' : avatarHtml(p, "avatar-lg")) +
       (isOwner ? '<button class="btn btn-outline" id="pf-avatar" style="margin-top:8px">' + esc(t("changeAvatar")) + '</button><input type="file" id="pf-avatar-file" accept="image/*" class="hidden">' : "") + "</div>" +
       (isOwner ? '<button class="btn btn-outline" id="pf-edit">' + esc(t("editProfile")) + "</button>"
         : '<div style="display:flex;gap:8px"><button class="btn" id="pf-follow">' + esc(d.isFollowing ? t("following") : t("follow")) + '</button><button class="btn btn-outline" id="pf-msg">' + esc(t("message")) + "</button></div>") + "</div>" +
@@ -2383,10 +2459,20 @@ async function renderProfile(handle) {
     };
     var pa = $("#pf-analytics"); if (pa) pa.onclick = function () { go("myAnalytics"); };
     var cv = $("#pf-cover-view");
-    if (cv && !coverLocked) {
+    if (cv) {
       var openCv = function () { state.modal = { type: "coverView", src: p.cover || null, name: p.name }; render(); };
-      cv.onclick = function (ev) { if (ev.target.closest && ev.target.closest(".cover-menu-wrap")) return; openCv(); };
-      cv.onkeydown = function (ev) { if (ev.target !== cv) return; if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openCv(); } };
+      /* Tapping the cover as a viewer outside the audience never opens
+         the lightbox — it shows the "خاص" pill instead (fades in, hides
+         after ~3s). Owner + allowed viewers open the lightbox as before. */
+      var showCoverPrivate = function () {
+        var b = $("#pf-cover-private");
+        if (!b) return;
+        b.classList.add("show");
+        if (cv._privTimer) clearTimeout(cv._privTimer);
+        cv._privTimer = setTimeout(function () { b.classList.remove("show"); }, 3000);
+      };
+      cv.onclick = function (ev) { if (ev.target.closest && ev.target.closest(".cover-menu-wrap")) return; if (coverProtected) { showCoverPrivate(); return; } openCv(); };
+      cv.onkeydown = function (ev) { if (ev.target !== cv) return; if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); if (coverProtected) showCoverPrivate(); else openCv(); } };
     }
     var cmenu = $("#pf-cover-menu"); if (cmenu) cmenu.onclick = function (ev) { ev.stopPropagation(); var l = $("#pf-cover-menu-list"); if (l) l.classList.toggle("hidden"); };
     var cf = $("#pf-cover"); if (cf) cf.onclick = function () { var l = $("#pf-cover-menu-list"); if (l) l.classList.add("hidden"); $("#pf-cover-file").click(); };

@@ -50,20 +50,50 @@ function verifyPhotoToken(kind, ownerId, audience, token) {
   if (sig.length !== want.length) return false;
   try { return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)); } catch { return false; }
 }
+// Display tokens: the same shape as the open token, but they expire
+// after 60 seconds and are minted for viewers who may SEE a photo but
+// not open it. The image URL in the page therefore stops working
+// almost immediately — there is no stable direct link to share, copy,
+// or download. (A screenshot of a visible photo can never be blocked;
+// that is out of scope by design.)
+const PHOTO_DISPLAY_TTL_MS = 60 * 1000;
+function displayPhotoToken(kind, ownerId, viewerId, audience) {
+  const exp = Math.floor((Date.now() + PHOTO_DISPLAY_TTL_MS) / 1000);
+  const sig = crypto.createHmac('sha256', SECRET).update(`photodisplay:${kind}:${ownerId}:${viewerId}:${audience}:${exp}`).digest('hex').slice(0, 32);
+  return `${viewerId}.${exp}.${sig}`;
+}
+function verifyDisplayPhotoToken(kind, ownerId, audience, token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) return false;
+  const [viewerId, exp, sig] = parts;
+  if (!/^\d+$/.test(viewerId) || !/^\d+$/.test(exp)) return false;
+  if (Number(exp) * 1000 < Date.now()) return false;
+  const want = crypto.createHmac('sha256', SECRET).update(`photodisplay:${kind}:${ownerId}:${viewerId}:${audience}:${exp}`).digest('hex').slice(0, 32);
+  if (sig.length !== want.length) return false;
+  try { return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want)); } catch { return false; }
+}
 function signPhotoUrls(u, viewerId) {
-  if (!u || viewerId == null) return u;
+  if (!u) return u;
+  // Guests get viewer id 0: they can never be "allowed" for a non-public
+  // photo, but they still see it through a short-lived display token.
+  const vid = viewerId == null ? 0 : viewerId;
   if (u.avatar && u.avatar_visibility && u.avatar_visibility !== 'public') {
-    u.avatar = u.avatar + '&k=' + photoToken('avatar', u.id, viewerId, u.avatar_visibility);
+    u.avatar = u.avatar + '&k=' + (u.avatar_visible === false
+      ? displayPhotoToken('avatar', u.id, vid, u.avatar_visibility)
+      : photoToken('avatar', u.id, vid, u.avatar_visibility));
   }
   if (u.cover && u.cover_visibility && u.cover_visibility !== 'public') {
-    u.cover = u.cover + '&k=' + photoToken('cover', u.id, viewerId, u.cover_visibility);
+    u.cover = u.cover + '&k=' + (u.cover_visible === false
+      ? displayPhotoToken('cover', u.id, vid, u.cover_visibility)
+      : photoToken('cover', u.id, vid, u.cover_visibility));
   }
   return u;
 }
-// The base helpers apply the visibility flags and null hidden URLs;
-// these wrappers additionally sign the URLs of visible non-public
-// photos, so every publicUser/privateUser call site gets signed URLs
-// without touching each one.
+// The base helpers always include the photo URL (photos stay visible to
+// everyone); these wrappers sign non-public URLs — a 24h open token for
+// viewers who may open the photo, a 60s display token for viewers who
+// may only see it — so every publicUser/privateUser call site gets
+// signed URLs without touching each one.
 function publicUser(u, viewerId = null, visMap = null) {
   return signPhotoUrls(basePublicUser(u, viewerId, visMap), viewerId);
 }
@@ -74,12 +104,14 @@ function privateUser(u) {
 // proves access either with a signed URL token or — for fetch requests
 // only — with their session, and only for their own photos. Anyone else
 // still needs the token, minted when the server rendered the user object
-// for them.
+// for them: an open token (24h) for viewers who may open the photo, a
+// display token (60s) for viewers who may only see it. A bare URL with
+// no token — or an expired/tampered one — still gets 403.
 function photoAllowed(user, viewer, token, kind) {
   const setting = normalizePhotoVisibility(kind === 'avatar' ? user.avatar_visibility : user.cover_visibility);
   if (setting === 'public') return true;
   if (viewer && Number(viewer.id) === Number(user.id)) return true;
-  return !!token && verifyPhotoToken(kind, user.id, setting, token);
+  return !!token && (verifyPhotoToken(kind, user.id, setting, token) || verifyDisplayPhotoToken(kind, user.id, setting, token));
 }
 
 // ---- constants (from the artifact spec) ----
@@ -2209,7 +2241,10 @@ app.get('/api/favicon.ico', serveMascotPng);
 // changes when the stored image changes. Post images are public (guests
 // too, no auth). Profile photos and covers are privacy-gated instead:
 // public ones behave the same, non-public ones need a signed URL token
-// (see photoAllowed) — a guest or a viewer outside the audience gets 403.
+// (see photoAllowed) — an allowed viewer gets a 24h open token, anyone
+// else gets a 60s display token, so the photo is visible but the URL in
+// the page dies almost immediately. A bare URL with no (or an expired)
+// token gets 403.
 // 404 when the user/image is missing or has no image stored.
 function serveDataUriImage(dataUri, res) {
   const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUri || ''));

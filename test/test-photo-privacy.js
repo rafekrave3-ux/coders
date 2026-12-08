@@ -6,17 +6,21 @@
 //    cover_visibility; invalid values are rejected (400)
 //  - the visibility matrix: public / followers / following / private ×
 //    owner / follower / followed-by-owner / stranger / guest, via
-//    GET /api/profile/:handle (URLs nulled + *_visible flags)
-//  - the image endpoints enforce it: no token → 403 for non-public;
-//    the signed URL minted for an allowed viewer loads (200); a
-//    tampered, wrong-kind, or expired token is 403; changing the
-//    audience invalidates previously issued tokens; the owner loads
-//    their own photo with their session token
-//  - the feed carries the flags: a stranger's feed shows a locked
-//    author, a follower's feed shows the real avatar
-//  - the client renders a blue lock instead of a hidden avatar/cover,
-//    and tapping a locked cover does not open the lightbox; an allowed
-//    viewer still opens the avatar lightbox
+//    GET /api/profile/:handle (URLs always present + *_visible flags
+//    saying who may OPEN the photo — the photo itself stays visible)
+//  - the image endpoints: a bare URL with no token → 403 for non-public;
+//    an allowed viewer's 24h open token loads (200); a viewer outside
+//    the audience gets a 60s display token that loads while it lives
+//    and 403s once expired; tampered, wrong-kind, or audience-changed
+//    tokens are 403; the owner loads their own photo with their session
+//  - the feed carries the flags: a stranger's feed shows the real
+//    author avatar (visible, not openable), a follower's feed shows it
+//    openable
+//  - the client renders the real photo with a blue ring + a bottom lock
+//    badge for viewers outside the audience; tapping the protected
+//    cover shows a "خاص" pill (fades out after ~3s) and never opens the
+//    lightbox; right-click/drag are suppressed on protected photos; an
+//    allowed viewer still opens the avatar lightbox
 //  - the Settings privacy section saves the choice
 //
 // Run: npm test   (starts the server on a test port, runs, kills it)
@@ -112,6 +116,15 @@ function expiredToken(kind, ownerId, viewerId, audience) {
   return `${viewerId}.${exp}.${sig}`;
 }
 
+// Mint a DISPLAY token exactly like the server (same HMAC input, the
+// `photodisplay:` domain), but with an expiry in the past — it must be
+// rejected.
+function displayExpiredToken(kind, ownerId, viewerId, audience) {
+  const exp = Math.floor(Date.now() / 1000) - 3600;
+  const sig = crypto.createHmac('sha256', TEST_SECRET).update(`photodisplay:${kind}:${ownerId}:${viewerId}:${audience}:${exp}`).digest('hex').slice(0, 32);
+  return `${viewerId}.${exp}.${sig}`;
+}
+
 async function main() {
   await fs.rm(DATA_DIR, { recursive: true, force: true });
   const server = spawn('node', ['server.js'], {
@@ -164,24 +177,32 @@ async function main() {
       sessA.json.user.avatar_visibility === 'followers' && sessA.json.user.cover_visibility === 'following');
 
     // --- visibility matrix via GET /api/profile/:handle ---
+    // Photos stay visible to everyone now — the URL is always present;
+    // *_visible says whether the viewer may OPEN it. A viewer outside
+    // the audience gets a short-lived display token instead of the 24h one.
     const asB = await api('GET', '/api/profile/usera', B.token);
-    check('matrix: follower sees avatar, not cover',
+    check('matrix: follower sees avatar (openable), cover visible but locked',
       !!asB.json.profile.avatar && asB.json.profile.avatar_visible === true
-      && asB.json.profile.cover === null && asB.json.profile.cover_visible === false,
+      && !!asB.json.profile.cover && asB.json.profile.cover_visible === false,
       JSON.stringify(asB.json.profile).slice(0, 220));
     const asC = await api('GET', '/api/profile/usera', C.token);
-    check('matrix: followed-by-owner sees cover, not avatar',
-      asC.json.profile.avatar === null && asC.json.profile.avatar_visible === false
+    check('matrix: followed-by-owner sees cover (openable), avatar visible but locked',
+      !!asC.json.profile.avatar && asC.json.profile.avatar_visible === false
       && !!asC.json.profile.cover && asC.json.profile.cover_visible === true,
       JSON.stringify(asC.json.profile).slice(0, 220));
     const asD = await api('GET', '/api/profile/usera', D.token);
-    check('matrix: stranger sees neither',
-      asD.json.profile.avatar === null && asD.json.profile.avatar_visible === false
-      && asD.json.profile.cover === null && asD.json.profile.cover_visible === false);
+    check('matrix: stranger sees both photos, neither openable',
+      !!asD.json.profile.avatar && asD.json.profile.avatar_visible === false
+      && !!asD.json.profile.cover && asD.json.profile.cover_visible === false
+      && asD.json.profile.avatar.includes('&k=') && asD.json.profile.cover.includes('&k='));
     const asGuest = await api('GET', '/api/profile/usera', null);
-    check('matrix: guest sees neither',
-      asGuest.json.profile.avatar === null && asGuest.json.profile.avatar_visible === false
-      && asGuest.json.profile.cover === null && asGuest.json.profile.cover_visible === false);
+    check('matrix: guest sees both photos, neither openable',
+      !!asGuest.json.profile.avatar && asGuest.json.profile.avatar_visible === false
+      && !!asGuest.json.profile.cover && asGuest.json.profile.cover_visible === false
+      && asGuest.json.profile.avatar.includes('&k=') && asGuest.json.profile.cover.includes('&k='));
+    check('matrix: stranger display URL loads (photo visible)',
+      (await fetch(BASE + asD.json.profile.avatar)).status === 200
+      && (await fetch(BASE + asD.json.profile.cover)).status === 200);
     const asA = await api('GET', '/api/profile/usera', A.token);
     check('matrix: owner sees both',
       !!asA.json.profile.avatar && asA.json.profile.avatar_visible === true
@@ -190,7 +211,9 @@ async function main() {
     // --- image endpoints enforce it ---
     const avNoTok = await api('GET', '/api/avatar/' + A.id, null);
     const cvNoTok = await api('GET', '/api/cover/' + A.id, null);
-    check('endpoints: no token → 403 for restricted photos', avNoTok.status === 403 && cvNoTok.status === 403, avNoTok.status + '/' + cvNoTok.status);
+    check('endpoints: bare URL with no token → 403 for restricted photos', avNoTok.status === 403 && cvNoTok.status === 403, avNoTok.status + '/' + cvNoTok.status);
+    const dispExp = await fetch(BASE + '/api/avatar/' + A.id + '?v=x&k=' + encodeURIComponent(displayExpiredToken('avatar', A.id, D.id, 'followers')));
+    check('endpoints: expired display token → 403', dispExp.status === 403, 'status=' + dispExp.status);
     const signedAvB = asB.json.profile.avatar; // B's signed avatar URL
     const signedCvC = asC.json.profile.cover; // C's signed cover URL
     const avB = await fetch(BASE + signedAvB);
@@ -207,16 +230,16 @@ async function main() {
     const avOwner = await api('GET', '/api/avatar/' + A.id, A.token);
     const cvOwner = await api('GET', '/api/cover/' + A.id, A.token);
     check('endpoints: owner loads own photos with session', avOwner.status === 200 && cvOwner.status === 200, avOwner.status + '/' + cvOwner.status);
-    const cvB = await fetch(BASE + (asB.json.profile.cover || '/api/cover/' + A.id));
-    check('endpoints: non-allowed viewer cover URL → 403', cvB.status === 403, 'status=' + cvB.status);
+    const cvB = await fetch(BASE + asB.json.profile.cover);
+    check('endpoints: non-allowed viewer cover display URL loads (visible)', cvB.status === 200, 'status=' + cvB.status);
 
     // --- audience change invalidates previously issued tokens ---
     await api('POST', '/api/profile', A.token, { avatar_visibility: 'private' });
     const avOldTok = await fetch(BASE + signedAvB);
     check('endpoints: old token dies when the audience changes', avOldTok.status === 403, 'status=' + avOldTok.status);
     const asBAfter = await api('GET', '/api/profile/usera', B.token);
-    check('matrix: follower loses avatar after switch to private',
-      asBAfter.json.profile.avatar === null && asBAfter.json.profile.avatar_visible === false);
+    check('matrix: follower keeps seeing the avatar after switch to private, but can no longer open it',
+      !!asBAfter.json.profile.avatar && asBAfter.json.profile.avatar_visible === false);
 
     // --- regression: suggestions/explore must not crash ---
     // (a bare .map(publicUser) used to pass (user, index, array) as
@@ -225,8 +248,8 @@ async function main() {
     check('regression: /api/suggestions answers (no crash)',
       suggD.status === 200 && Array.isArray(suggD.json.suggestions), 'status=' + suggD.status);
     const suggA = (suggD.json.suggestions || []).find((u) => u.id === A.id);
-    check('regression: suggestions respect visibility (stranger sees locked A)',
-      !!suggA && suggA.avatar === null && suggA.avatar_visible === false && suggA.cover === null && suggA.cover_visible === false,
+    check('regression: suggestions respect visibility (stranger sees A photo, not openable)',
+      !!suggA && !!suggA.avatar && suggA.avatar_visible === false && !!suggA.cover && suggA.cover_visible === false,
       suggA ? JSON.stringify(suggA).slice(0, 160) : 'A not in suggestions');
     const explD = await api('GET', '/api/explore', D.token);
     check('regression: /api/explore answers (no crash)',
@@ -243,8 +266,8 @@ async function main() {
     check('feed: follower sees the author avatar', !!postB && !!postB.author.avatar && postB.author.avatar_visible === true, postB ? JSON.stringify(postB.author).slice(0, 160) : 'post missing');
     const feedD = await api('GET', '/api/feed', D.token);
     const postD = (feedD.json.posts || []).find((p) => p.user_id === A.id);
-    check('feed: stranger sees a locked author (no avatar URL)',
-      !!postD && postD.author.avatar === null && postD.author.avatar_visible === false,
+    check('feed: stranger sees the author avatar (visible, not openable)',
+      !!postD && !!postD.author.avatar && postD.author.avatar_visible === false,
       postD ? JSON.stringify(postD.author).slice(0, 160) : 'post missing');
 
     // --- client: locked profile shows blue locks, no lightbox ---
@@ -253,18 +276,41 @@ async function main() {
     const profD = await goHash(wD, '#/profile/usera', '#profile-wrap .profile-head');
     check('client (stranger): profile renders', profD);
     if (profD) {
-      check('client (stranger): blue lock instead of the avatar', !!wD.document.querySelector('.profile-head .avatar-lock'), 'no .avatar-lock in profile head');
-      check('client (stranger): no avatar view button', !wD.document.querySelector('#pf-avatar-view'));
-      check('client (stranger): blue lock instead of the cover', !!wD.document.querySelector('.cover-lock'), 'no .cover-lock');
+      // The photo stays visible: real <img> + blue ring + bottom lock badge.
+      const avWrap = wD.document.querySelector('.profile-head .avatar-protected');
+      check('client (stranger): avatar visible with blue ring + lock badge',
+        !!avWrap && !!avWrap.querySelector('img.avatar') && !!avWrap.querySelector('.avatar-lock-badge'), 'no .avatar-protected in profile head');
+      check('client (stranger): no avatar view button (lightbox gated)', !wD.document.querySelector('#pf-avatar-view'));
+      const cvImg = wD.document.querySelector('#pf-cover-view img');
+      check('client (stranger): cover photo visible with blue ring + lock badge',
+        !!cvImg && (cvImg.getAttribute('src') || '').includes('/api/cover/') && !!wD.document.querySelector('#pf-cover-view.cover-protected') && !!wD.document.querySelector('.cover-lock-badge'), 'no protected cover');
+      // Tapping the avatar does nothing (no button, no lightbox).
+      if (avWrap) { avWrap.click(); await sleep(300); }
+      check('client (stranger): tapping the protected avatar opens no lightbox', !wD.document.querySelector('.avatar-lightbox'));
+      // Tapping the cover shows the "خاص" pill, not the lightbox.
       const cv = wD.document.querySelector('#pf-cover-view');
       if (cv) { cv.click(); await sleep(300); }
-      check('client (stranger): tapping the locked cover opens no lightbox', !wD.document.querySelector('.avatar-lightbox'));
-      check('client (stranger): no avatar/cover img for A loads',
-        ![...wD.document.querySelectorAll('#profile-wrap img')].some((im) => (im.getAttribute('src') || '').includes('/api/avatar/') || (im.getAttribute('src') || '').includes('/api/cover/')));
+      const pill = wD.document.querySelector('#pf-cover-private');
+      check('client (stranger): tapping the protected cover shows the "خاص" pill, no lightbox',
+        !!pill && pill.classList.contains('show') && pill.textContent.trim() === 'خاص' && !wD.document.querySelector('.avatar-lightbox'),
+        pill ? pill.textContent : 'no pill');
+      await sleep(3200);
+      check('client (stranger): the "خاص" pill fades out after a few seconds', !!pill && !pill.classList.contains('show'));
+      // Copy paths are blocked on the protected photos.
+      const avImgEl = wD.document.querySelector('.profile-head .avatar-protected img');
+      const ctxEv = new wD.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      if (avImgEl) avImgEl.dispatchEvent(ctxEv);
+      check('client (stranger): right-click menu suppressed on protected avatar', ctxEv.defaultPrevented);
+      const dragEv = new wD.MouseEvent('dragstart', { bubbles: true, cancelable: true });
+      if (avImgEl) avImgEl.dispatchEvent(dragEv);
+      check('client (stranger): dragging the protected avatar is blocked', dragEv.defaultPrevented);
+      const cvCtx = new wD.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      if (cvImg) cvImg.dispatchEvent(cvCtx);
+      check('client (stranger): right-click menu suppressed on protected cover', cvCtx.defaultPrevented);
     }
-    // feed as a stranger: the post card shows the lock, not the photo
-    const feedHasLock = !!wD.document.querySelector('#home-feed .post .avatar-lock, .page .post .avatar-lock, .post .avatar-lock');
-    check('client (stranger): feed post card shows the lock avatar', feedHasLock);
+    // feed as a stranger: the post card shows the real avatar (ringed), not a lock placeholder
+    const feedProtected = !!wD.document.querySelector('#home-feed .post .avatar-protected, .page .post .avatar-protected, .post .avatar-protected');
+    check('client (stranger): feed post card shows the protected avatar (visible + ring)', feedProtected);
 
     // --- client: allowed viewer still opens the avatar lightbox ---
     const { window: wB, rendered: rendB } = await loadClient(B.token);
@@ -274,6 +320,12 @@ async function main() {
     if (profB) {
       const avImg = wB.document.querySelector('#pf-avatar-view img.avatar');
       check('client (follower): real avatar img shown (not a lock)', !!avImg && (avImg.getAttribute('src') || '').includes('/api/avatar/'), avImg ? avImg.getAttribute('src') : 'no img');
+      // B may open the avatar but not the cover (cover is 'following'):
+      // tapping the cover shows the pill, never the lightbox.
+      const cvB = wB.document.querySelector('#pf-cover-view');
+      if (cvB) { cvB.click(); await sleep(300); }
+      check('client (follower): tapping the protected cover shows the pill, no lightbox',
+        !!wB.document.querySelector('#pf-cover-private.show') && !wB.document.querySelector('.avatar-lightbox'));
       const viewBtn = wB.document.querySelector('#pf-avatar-view');
       if (viewBtn) { viewBtn.click(); await sleep(300); }
       check('client (follower): tapping the avatar opens the lightbox', !!wB.document.querySelector('.avatar-lightbox'));
