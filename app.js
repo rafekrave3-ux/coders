@@ -722,12 +722,16 @@ app.post('/api/preferences', requireAuth, async (req, res) => {
 });
 
 // ---- feed / posts ----
+// since_id: live-update polls pass the newest post id they have seen, so
+// the server only returns newer posts (cheap) instead of the whole feed.
 app.get('/api/feed', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   try {
     const tab = req.query.tab === 'following' ? 'following' : 'foryou';
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
-    const posts = await db.listFeed({ tab, viewerId: req.user?.id || null, limit, offset, community: req.query.community || null });
+    const sinceRaw = Number(req.query.since_id);
+    const sinceId = Number.isFinite(sinceRaw) ? sinceRaw : null;
+    const posts = await db.listFeed({ tab, viewerId: req.user?.id || null, limit, offset, community: req.query.community || null, sinceId });
     res.json({ posts: await enrichPosts(posts, req.user || null) });
   } catch (e) { console.error(e); bad(res, 500, 'could not load feed'); }
 });

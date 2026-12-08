@@ -15,7 +15,8 @@ var state = {
   view: "home", viewParam: null, feedTab: "foryou",
   drawer: false, modal: null, toast: null,
   wiz: null, compose: null, composeOpen: false, composeFocus: false, profileData: null,
-  feedTimer: null, dmTimer: null, myCommunities: null, _badgeAt: 0, inviteCode: null, ai: null
+  feedTimer: null, dmTimer: null, myCommunities: null, _badgeAt: 0, inviteCode: null, ai: null,
+  feedNewestId: 0, _feedPolling: false, _feedVisBound: false
 };
 function t(k) { var d = I18N[state.lang] || I18N.ar; return d[k] !== undefined ? d[k] : (I18N.ar[k] !== undefined ? I18N.ar[k] : k); }
 function ti(k, sub) { var d = (I18N[state.lang] || I18N.ar).interests || {}; return d[sub] !== undefined ? d[sub] : sub; }
@@ -1571,6 +1572,7 @@ async function renderHome() {
   var tabFollowing = $("#tab-following"); if (tabFollowing) tabFollowing.onclick = function () { state.feedTab = "following"; render(); };
   var feed = $("#feed");
   var tab = state.feedTab;
+  state.feedNewestId = 0; /* per-tab marker: reset, the fresh fetch sets it */
   /* Cache first: if we have a recent feed for this account+tab, show it
      at once — the user never sees "جارٍ التحميل…" on a return visit. */
   var cached = readFeedCache(tab);
@@ -1588,6 +1590,11 @@ async function renderHome() {
     var posts = d.posts || [];
     writeFeedCache(tab, posts);
     if (state.view !== "home" || state.feedTab !== tab) return;
+    /* The poll starts even if a comments box or the composer is open:
+       the swap below is skipped in that case, but the poll still runs
+       and surfaces the new posts with the pill. */
+    state.feedNewestId = posts.reduce(function (m, p) { return p.id > m ? p.id : m; }, 0);
+    startFeedPoll(tab);
     var feedNow = $("#feed");
     if (!feedNow) return;
     if (document.querySelector('[data-comments-box]:not(.hidden)')) return;
@@ -1596,61 +1603,90 @@ async function renderHome() {
     feedNow.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
     bindPostCards(feedNow);
     window.scrollTo(0, y);
-    startFeedPoll(tab);
   } catch (e) {
     if (!cached || !cached.length) {
       feed.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="location.reload()">' + esc(t("retry")) + "</button></div>";
     }
     /* With a cache on screen a failed refresh stays silent — the user
        keeps reading the cached feed and the next open retries. */
+    if (cached && cached.length) state.feedNewestId = cached.reduce(function (m, p) { return p.id > m ? p.id : m; }, 0);
     startFeedPoll(tab);
   }
 }
-/* Live feed: every 10s the home feed quietly checks for new posts.
-   At the top of the feed they slide in automatically; scrolled down,
-   a "new posts" pill appears instead (tapping it inserts them and
-   jumps to the top) — no scroll jump while reading. Skipped while a
-   comments box or the composer is open, or the tab is hidden. */
-var FEED_POLL_MS = 10000;
+/* Live feed: every 30s the home feed quietly asks the server only for
+   posts newer than the newest one on screen (since_id), so the poll is
+   cheap — it never re-fetches the whole feed. At the very top the new
+   posts slide in automatically; scrolled down, a "new posts" pill
+   appears instead (tapping it inserts them and jumps to the top) — no
+   scroll jump while reading. Skipped while a comments box or the
+   composer is open, or the tab is hidden; coming back to a visible tab
+   re-checks at once. (CODERS_FEED_POLL_MS is a test seam only.) */
+var FEED_POLL_MS = window.CODERS_FEED_POLL_MS || 30000;
 function startFeedPoll(tab) {
   stopFeedPoll();
   state.feedTimer = setInterval(function () { pollFeed(tab); }, FEED_POLL_MS);
+  if (!state._feedVisBound) {
+    state._feedVisBound = true;
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && state.view === "home") pollFeed(state.feedTab);
+    });
+  }
 }
 function stopFeedPoll() {
   if (state.feedTimer) { clearInterval(state.feedTimer); state.feedTimer = null; }
 }
+function dedupPosts(list) {
+  var seenIds = {};
+  return (list || []).filter(function (p) { if (!p || seenIds[p.id]) return false; seenIds[p.id] = true; return true; });
+}
+function feedTopId() {
+  var top = state.feedNewestId || 0;
+  var feedEl = $("#feed");
+  if (feedEl) $$("[data-post]", feedEl).forEach(function (el) {
+    var n = Number(el.getAttribute("data-post"));
+    if (n > top) top = n;
+  });
+  return top;
+}
+function prependFeedPosts(feedEl, posts) {
+  var tmp = document.createElement("div");
+  tmp.innerHTML = posts.map(postCardHtml).join("");
+  while (tmp.firstChild) feedEl.insertBefore(tmp.firstChild, feedEl.firstChild);
+  bindPostCards(feedEl);
+  posts.forEach(function (p) { if (p.id > (state.feedNewestId || 0)) state.feedNewestId = p.id; });
+}
 async function pollFeed(tab) {
   if (state.view !== "home" || state.feedTab !== tab) return stopFeedPoll();
-  if (document.hidden || state.composeOpen) return;
+  if (document.hidden || state.composeOpen || state._feedPolling) return;
   if (document.querySelector('[data-comments-box]:not(.hidden)')) return;
   var feedEl = $("#feed"); if (!feedEl) return;
+  state._feedPolling = true;
   try {
-    var d = await api("/api/feed?tab=" + tab + "&limit=50");
-    var posts = d.posts || [];
-    writeFeedCache(tab, posts);
+    var sinceId = feedTopId();
+    var d = await api("/api/feed?tab=" + tab + "&limit=50" + (sinceId > 0 ? "&since_id=" + sinceId : ""));
+    var posts = dedupPosts(d.posts || []);
+    if (!posts.length) return;
+    var cached = readFeedCache(tab);
+    if (cached) writeFeedCache(tab, dedupPosts(posts.concat(cached)));
     if (state.view !== "home" || state.feedTab !== tab) return;
     var feedNow = $("#feed"); if (!feedNow) return;
     var seen = {};
     $$("[data-post]", feedNow).forEach(function (el) { seen[el.getAttribute("data-post")] = true; });
     var fresh = posts.filter(function (p) { return !seen[p.id]; });
+    var pill = $("#new-posts-pill");
+    if (pill && pill._posts) fresh = dedupPosts(fresh.concat(pill._posts.filter(function (p) { return !seen[p.id]; })));
     if (!fresh.length) return;
-    if (window.scrollY < 120) {
-      var tmp = document.createElement("div");
-      tmp.innerHTML = fresh.map(postCardHtml).join("");
-      while (tmp.firstChild) feedNow.insertBefore(tmp.firstChild, feedNow.firstChild);
-      bindPostCards(feedNow);
+    if (window.scrollY < 10) {
+      if (pill) pill.remove();
+      prependFeedPosts(feedNow, fresh);
     } else {
-      var pill = $("#new-posts-pill");
       if (!pill) {
         pill = document.createElement("button");
         pill.id = "new-posts-pill";
         pill.className = "new-posts-pill";
         pill.onclick = function () {
           var f = $("#feed"); if (!f || !pill._posts) return;
-          var t2 = document.createElement("div");
-          t2.innerHTML = pill._posts.map(postCardHtml).join("");
-          while (t2.firstChild) f.insertBefore(t2.firstChild, f.firstChild);
-          bindPostCards(f);
+          prependFeedPosts(f, pill._posts);
           pill.remove();
           window.scrollTo(0, 0);
         };
@@ -1660,6 +1696,7 @@ async function pollFeed(tab) {
       pill.textContent = "↑ " + t("newPosts") + " (" + fresh.length + ")";
     }
   } catch (e) { /* silent — the next poll retries */ }
+  finally { state._feedPolling = false; }
 }
 
 /* ---------- compose (X-style floating modal) ---------- */

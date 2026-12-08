@@ -253,6 +253,22 @@ async function main() {
     const seoMapStatic = await api('GET', '/sitemap.xml');
     check('static sitemap still serves the 7 static pages', seoMapStatic.status === 200 && (seoMapStatic.text || '').includes('https://codersapp.site/about'));
 
+    // --- live feed: since_id returns only newer posts (cheap poll) ---
+    const sinceFeed = await api('GET', '/api/feed?tab=foryou&limit=50', laylaToken);
+    const sinceTopId = sinceFeed.json?.posts?.[0]?.id;
+    check('setup: feed has a newest post id for since_id', Number.isFinite(sinceTopId), `top=${sinceTopId}`);
+    const sinceNone = await api('GET', `/api/feed?tab=foryou&limit=50&since_id=${sinceTopId}`, laylaToken);
+    check('feed since_id=newest returns no posts', sinceNone.status === 200 && (sinceNone.json?.posts || []).length === 0, JSON.stringify(sinceNone.json)?.slice(0, 120));
+    const sinceNew = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'since_id probe post' });
+    const sinceNewId = sinceNew.json?.post?.id;
+    const sinceOne = await api('GET', `/api/feed?tab=foryou&limit=50&since_id=${sinceTopId}`, laylaToken);
+    check('feed since_id returns only the newer post', sinceOne.status === 200 && (sinceOne.json?.posts || []).length === 1 && sinceOne.json.posts[0].id === sinceNewId, JSON.stringify(sinceOne.json)?.slice(0, 200));
+    const sinceBad = await api('GET', '/api/feed?tab=foryou&limit=50&since_id=abc', laylaToken);
+    check('feed since_id=abc is ignored (normal feed)', sinceBad.status === 200 && (sinceBad.json?.posts || []).length > 0);
+    const sinceSched = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'since_id scheduled probe', scheduledFor: new Date(Date.now() + 86400000).toISOString() });
+    const sinceSchedFeed = await api('GET', `/api/feed?tab=foryou&limit=50&since_id=${sinceTopId}`, laylaToken);
+    check('feed since_id never returns scheduled (future) posts', sinceSched.status === 201 && !(sinceSchedFeed.json?.posts || []).some((p) => p.id === sinceSched.json?.post?.id));
+
     // --- edit a post (PATCH) ---
     const editPost = await api('POST', '/api/posts', laylaToken, { type: 'text', content: 'edit me' });
     check('setup: post created for edit tests', editPost.status === 201 && editPost.json?.post?.id);
@@ -529,7 +545,7 @@ async function main() {
     check('main site JS has no admin API calls', appJs.status === 200 && !appJs.text.includes('/api/admin'));
     check('main site JS has no admin view', appJs.status === 200 && !appJs.text.includes('renderAdmin') && !appJs.text.includes('is_admin'));
     check('client: comments have reactions + edit + reply', appJs.text.includes('data-creact-btn') && appJs.text.includes('data-cedit') && appJs.text.includes('data-creply') && appJs.text.includes('/api/comments/') && appJs.text.includes('method: "PATCH"'));
-    check('client: feed polls every 10s with a new-posts pill', appJs.text.includes('FEED_POLL_MS = 10000') && appJs.text.includes('new-posts-pill') && appJs.text.includes('setInterval'));
+    check('client: feed polls every 30s (cheap since_id) with a new-posts pill + visibility re-check', appJs.text.includes('FEED_POLL_MS = window.CODERS_FEED_POLL_MS || 30000') && appJs.text.includes('since_id=') && appJs.text.includes('new-posts-pill') && appJs.text.includes('setInterval') && appJs.text.includes('visibilitychange'));
     check('client: posting a comment appends instantly (no card refresh + reopen)', appJs.text.includes('commentsData.push(r.comment)') && appJs.text.includes('writeCommentsCache(postId, commentsData)'));
     check('client: verified badge renders next to verified names', appJs.text.includes('function verifiedBadge(u)') && appJs.text.includes('v-badge') && (appJs.text.match(/verifiedBadge\(/g) || []).length >= 8);
     const css = await api('GET', '/style.css', null);
