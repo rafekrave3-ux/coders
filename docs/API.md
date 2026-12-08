@@ -263,6 +263,7 @@ mascot as a real PNG (converted once from the WebP inlined in
   compressed in the browser before upload (max dimension 1200px, JPEG/WebP
   quality ~0.8) — same approach as Mirsal's client-side compression.
 - Served images: `public/assets.js` defines `window.CODERS_ASSETS` with the
-  mascot (`mascot`) and the 5 robot reactions (`reactionLike`,
-  `reactionLove`, `reactionSad`, `reactionLaughing`, `reactionAngry`) as
-  data URIs. Use only these for mascot/reactions; never hotlink.
+  mascot (`mascot`) and the 7 animated reactions (`reactionLike`,
+  `reactionLove`, `reactionLaughing`, `reactionWow`, `reactionSad`,
+  `reactionCare`, `reactionAngry`) as data URIs. Use only these for
+  mascot/reactions; never hotlink.

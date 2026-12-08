@@ -296,11 +296,37 @@ var INTEREST_GROUPS = [
 var REACTIONS = [
   { kind: "like", img: "reactionLike", label: "rLike", anim: "anim-like" },
   { kind: "love", img: "reactionLove", label: "rLove", anim: "anim-love" },
-  { kind: "sad", img: "reactionSad", label: "rSad", anim: "anim-sad" },
   { kind: "laugh", img: "reactionLaughing", label: "rLaugh", anim: "anim-laugh" },
+  { kind: "wow", img: "reactionWow", label: "rWow", anim: "anim-wow" },
+  { kind: "sad", img: "reactionSad", label: "rSad", anim: "anim-sad" },
+  { kind: "care", img: "reactionCare", label: "rCare", anim: "anim-care" },
   { kind: "angry", img: "reactionAngry", label: "rAngry", anim: "anim-angry" }
 ];
 function reactionMeta(kind) { for (var i = 0; i < REACTIONS.length; i++) if (REACTIONS[i].kind === kind) return REACTIONS[i]; return null; }
+/* Short "pop" when a reaction is picked (tap-like or picker choice).
+   Synthesized with the Web Audio API — no audio file to ship. A sine
+   blip that drops in pitch with a fast gain envelope; wrapped in
+   try/catch so a missing/suspended AudioContext never breaks the tap. */
+var _popCtx = null;
+function playPopSound() {
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    _popCtx = _popCtx || new AC();
+    if (_popCtx.state === "suspended") _popCtx.resume();
+    var t0 = _popCtx.currentTime;
+    var o = _popCtx.createOscillator();
+    var g = _popCtx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(620, t0);
+    o.frequency.exponentialRampToValueAtTime(180, t0 + 0.09);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(0.22, t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
+    o.connect(g); g.connect(_popCtx.destination);
+    o.start(t0); o.stop(t0 + 0.13);
+  } catch (e) {}
+}
 /* ---------- emoji picker (composer) ----------
    Curated Unicode emoji only — they travel as plain text inside the post,
    so no server change is needed. Each item: [character, "english keywords",
@@ -546,16 +572,22 @@ document.addEventListener("keydown", function (ev) {
     closeCompose();
   } else if (ev.key === "Escape" && state.modal && (state.modal.type === "avatarView" || state.modal.type === "avatarCrop" || state.modal.type === "coverView" || state.modal.type === "coverCrop")) {
     closeModal();
+  } else if (ev.key === "Escape") {
+    /* Escape also closes any open reaction picker. */
+    $$(".react-picker").forEach(function (pk) { pk.classList.add("hidden"); });
   }
 });
 /* Tapping anywhere outside an open repost menu closes it (the button and
-   the menu itself are exempt — their own handlers run first). */
+   the menu itself are exempt — their own handlers run first). The same
+   goes for reaction pickers, except taps inside a .react-wrap (the react
+   button and its picker) are owned by their own handlers. */
 document.addEventListener("click", function (ev) {
   var tg = ev.target;
   if (!tg || !tg.closest) return;
   if (tg.closest("[data-repost-btn]") || tg.closest(".repost-menu") || tg.closest("#pf-cover-menu") || tg.closest(".cover-menu")) return;
   $$(".repost-menu").forEach(function (m) { m.classList.add("hidden"); });
   $$(".cover-menu").forEach(function (m) { m.classList.add("hidden"); });
+  if (!tg.closest(".react-wrap")) $$(".react-picker").forEach(function (pk) { pk.classList.add("hidden"); });
 });
 
 /* ---------- auth ---------- */
@@ -1421,7 +1453,7 @@ async function refreshPostCard(postId) {
 /* Update a react button's icon, count and .on class in place (optimistic
    like). kind is null (no reaction) or a reaction kind; total is the new
    total reaction count (shown blank when 0). Swapping the icon replays
-   the robot's animation, so the tap feels instant. */
+   the reaction's animation, so the tap feels instant. */
 function setReactButton(btn, kind, total) {
   if (!btn) return;
   btn.setAttribute("data-my-reaction", kind || "");
@@ -1442,6 +1474,40 @@ function setReactButton(btn, kind, total) {
 function nextReaction(cur, tapped, total) {
   if (cur === tapped) return { kind: null, total: Math.max(0, total - 1) };
   return { kind: tapped, total: cur ? total : total + 1 };
+}
+/* Long-press opens the reaction picker; a quick tap is just a like.
+   One code path for mouse + touch (Pointer Events): press-and-hold
+   ~500ms opens the picker and marks the press, so the click that follows
+   the release is swallowed — it must neither toggle the like nor close
+   the picker. Releasing early, or sliding >12px (a scroll), cancels the
+   timer and the press behaves as a normal tap. The caller checks
+   b._lpSuppress at the top of its click handler. */
+var LONG_PRESS_MS = 500;
+function bindReactLongPress(b, picker) {
+  var timer = null, sx = 0, sy = 0;
+  function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+  function openPicker() { if (picker) picker.classList.remove("hidden"); }
+  b.addEventListener("pointerdown", function (e) {
+    b._lpSuppress = false;
+    sx = (e.clientX == null ? 0 : e.clientX);
+    sy = (e.clientY == null ? 0 : e.clientY);
+    clearTimer();
+    timer = setTimeout(function () {
+      timer = null;
+      b._lpSuppress = true;
+      openPicker();
+    }, LONG_PRESS_MS);
+  });
+  b.addEventListener("pointermove", function (e) {
+    if (!timer) return;
+    var x = (e.clientX == null ? 0 : e.clientX);
+    var y = (e.clientY == null ? 0 : e.clientY);
+    if (Math.abs(x - sx) > 12 || Math.abs(y - sy) > 12) clearTimer();
+  });
+  b.addEventListener("pointerup", clearTimer);
+  b.addEventListener("pointercancel", clearTimer);
+  b.addEventListener("pointerleave", clearTimer);
+  b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 }
 function bindPostCards(root) {
   $$("[data-copy]", root).forEach(function (b) {
@@ -1491,14 +1557,12 @@ function bindPostCards(root) {
   $$("[data-react-btn]", root).forEach(function (b) {
     var pid = b.getAttribute("data-react-btn");
     var picker = root.querySelector('[data-picker="' + pid + '"]');
-    var timer = null;
-    function openPicker() { if (picker) picker.classList.remove("hidden"); }
     function closePicker() { if (picker) picker.classList.add("hidden"); }
-    b.addEventListener("mouseenter", function () { timer = setTimeout(openPicker, 450); });
-    b.addEventListener("mouseleave", function () { clearTimeout(timer); });
-    b.addEventListener("touchstart", function () { timer = setTimeout(openPicker, 450); }, { passive: true });
-    b.addEventListener("touchend", function () { clearTimeout(timer); });
+    bindReactLongPress(b, picker);
     b.onclick = function () {
+      /* A long-press just opened the picker — swallow this click so it
+         neither toggles the like nor closes the picker. */
+      if (b._lpSuppress) { b._lpSuppress = false; return; }
       if (picker && !picker.classList.contains("hidden")) { closePicker(); return; }
       /* Optimistic: flip the button right now, sync with the server in
          the background. On success nothing more happens (no card
@@ -1510,6 +1574,7 @@ function bindPostCards(root) {
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, "like", total);
       setReactButton(b, next.kind, next.total);
+      if (next.kind) playPopSound();
       var seq = (b._reactSeq = (b._reactSeq || 0) + 1);
       api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (b._reactSeq !== seq || !document.contains(b)) return;
@@ -1530,6 +1595,7 @@ function bindPostCards(root) {
       var wrap = img.closest(".react-wrap");
       var btn = wrap ? wrap.querySelector("[data-react-btn]") : null;
       if (!btn) {
+        if (kind) playPopSound();
         api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: kind } }).catch(function (e) { toast(e.message); });
         return;
       }
@@ -1538,6 +1604,7 @@ function bindPostCards(root) {
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, kind, total);
       setReactButton(btn, next.kind, next.total);
+      if (next.kind) playPopSound();
       var seq = (btn._reactSeq = (btn._reactSeq || 0) + 1);
       api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (btn._reactSeq !== seq || !document.contains(btn)) return;
@@ -1677,20 +1744,19 @@ function bindComments(box, postId) {
   $$("[data-creact-btn]", box).forEach(function (b) {
     var cid = b.getAttribute("data-creact-btn");
     var picker = box.querySelector('[data-cpicker="' + cid + '"]');
-    var timer = null;
-    function openPicker() { if (picker) picker.classList.remove("hidden"); }
     function closePicker() { if (picker) picker.classList.add("hidden"); }
-    b.addEventListener("mouseenter", function () { timer = setTimeout(openPicker, 450); });
-    b.addEventListener("mouseleave", function () { clearTimeout(timer); });
-    b.addEventListener("touchstart", function () { timer = setTimeout(openPicker, 450); }, { passive: true });
-    b.addEventListener("touchend", function () { clearTimeout(timer); });
+    bindReactLongPress(b, picker);
     b.onclick = function () {
+      /* A long-press just opened the picker — swallow this click so it
+         neither toggles the like nor closes the picker. */
+      if (b._lpSuppress) { b._lpSuppress = false; return; }
       if (picker && !picker.classList.contains("hidden")) { closePicker(); return; }
       var cur = b.getAttribute("data-my-reaction") || null;
       var span = b.querySelector("span");
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, "like", total);
       setReactButton(b, next.kind, next.total);
+      if (next.kind) playPopSound();
       var seq = (b._reactSeq = (b._reactSeq || 0) + 1);
       api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (b._reactSeq !== seq || !document.contains(b)) return;
@@ -1708,12 +1774,13 @@ function bindComments(box, postId) {
       if (pickerEl) pickerEl.classList.add("hidden");
       var wrap = img.closest(".react-wrap");
       var btn = wrap ? wrap.querySelector("[data-creact-btn]") : null;
-      if (!btn) { api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: kind } }).catch(function (e) { toast(e.message); }); return; }
+      if (!btn) { if (kind) playPopSound(); api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: kind } }).catch(function (e) { toast(e.message); }); return; }
       var cur = btn.getAttribute("data-my-reaction") || null;
       var span = btn.querySelector("span");
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, kind, total);
       setReactButton(btn, next.kind, next.total);
+      if (next.kind) playPopSound();
       var seq = (btn._reactSeq = (btn._reactSeq || 0) + 1);
       api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (btn._reactSeq !== seq || !document.contains(btn)) return;

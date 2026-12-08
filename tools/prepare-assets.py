@@ -1,85 +1,49 @@
 #!/usr/bin/env python3
 """Prepare Coders image assets for the standalone build.
 
-Crops the 4-robot reactions strip into 4 squares, resizes the like robot
-and the mascot, removes the dark-navy background the generator baked into
-the images (it would otherwise show as a black disc behind each robot in
-the light theme — invisible in dark mode, ugly in light mode), and writes
-small transparent WebP files into ../assets-src/.
+Reactions: the 7 animated reaction GIFs the user sent (128x128,
+transparent, 8-16 frames each) are converted to animated WebP with
+ffmpeg — same frames, ~60% smaller — and written into ../assets-src/.
+The GIFs already have transparent backgrounds, so no background removal
+(the old robot strip needed it; these do not).
+
+Mascot: the NEW robot Rafiq made (2026-12-03) — background fully
+removed with rembg (u2netp). The old Koby cutout (koby-nobg.png) is
+superseded. Do NOT run it through any background removal — the alpha
+channel must stay intact.
 
 Run: python3 tools/prepare-assets.py
 """
 import os
-import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+import subprocess
+from PIL import Image
 
 SRC = os.path.expanduser('~/workspace/dev-platform')
+GIFS = os.path.expanduser('~/workspace/user/media_library/image')
 DST = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets-src')
 os.makedirs(DST, exist_ok=True)
 
 
-def remove_dark_bg(im, thresh=30):
-    """Make the dark background transparent.
+# --- reactions: 7 animated GIFs from the user -> animated WebP.
+# like / love / haha / wow / cry / care / angry. Output names keep the
+# existing keys (reaction-heart = love, reaction-laughing = haha,
+# reaction-sad = cry) so tools/inline-assets.js barely changes.
+GIF_MAP = [
+    ('like-128.gif', 'reaction-like.webp'),
+    ('love-128.gif', 'reaction-heart.webp'),
+    ('haha-128.gif', 'reaction-laughing.webp'),
+    ('wow-128.gif', 'reaction-wow.webp'),
+    ('cry-128.gif', 'reaction-sad.webp'),
+    ('care-128.gif', 'reaction-care.webp'),
+    ('angry-128.gif', 'reaction-angry.webp'),
+]
+for src, name in GIF_MAP:
+    out = os.path.join(DST, name)
+    subprocess.run(['ffmpeg', '-y', '-v', 'error', '-i', os.path.join(GIFS, src),
+                    '-c:v', 'libwebp', '-loop', '0', '-pix_fmt', 'yuva420p', out], check=True)
+    print(f'{name}: {os.path.getsize(out)} bytes')
 
-    The generated images have a near-uniform very dark navy background
-    (corners ~ (12, 17, 43)) with the robot centred. Pixels close to the
-    corner colour AND connected to the image border through such pixels
-    become transparent; dark parts of the robot itself (e.g. the sad
-    robot's face) are enclosed by the robot, so the flood never reaches
-    them. A 1px blur on the alpha edge avoids a hard halo.
-    """
-    rgba = im.convert('RGBA')
-    arr = np.asarray(rgba).astype(np.int16)
-    h, w, _ = arr.shape
-    corners = np.array([arr[0, 0, :3], arr[0, -1, :3], arr[-1, 0, :3], arr[-1, -1, :3]])
-    bg = np.median(corners, axis=0)
-    dist = np.sqrt(np.sum((arr[:, :, :3] - bg) ** 2, axis=2))
-    # mask: 0 = background-like, 255 = anything else
-    # NOTE: Image.fromarray images reject ImageDraw.floodfill (Pillow
-    # quirk) — .copy() turns it into a normal writable image first.
-    mask = Image.fromarray(np.where(dist < thresh, 0, 255).astype(np.uint8), 'L').copy()
-    px = mask.load()
-    for x in range(w):
-        for y in (0, h - 1):
-            if px[x, y] == 0:
-                ImageDraw.floodfill(mask, (x, y), 128, thresh=0)
-    for y in range(h):
-        for x in (0, w - 1):
-            if px[x, y] == 0:
-                ImageDraw.floodfill(mask, (x, y), 128, thresh=0)
-    alpha = mask.point(lambda v: 0 if v == 128 else 255).filter(ImageFilter.GaussianBlur(1))
-    rgba.putalpha(alpha)
-    return rgba
-
-
-def save(im, name, size, quality=82):
-    im = remove_dark_bg(im).resize((size, size), Image.LANCZOS)
-    path = os.path.join(DST, name)
-    im.save(path, 'WEBP', quality=quality)
-    print(f'{name}: {os.path.getsize(path)} bytes')
-
-
-# --- reactions strip: 2736x912, 4 robots side by side (heart, sad, laughing, angry)
-strip = Image.open(os.path.join(SRC, 'media-generation-coders-robot-reactions-strip-0-76dcec5e-17bf-4a66-b3bd-695d2b144790.webp'))
-W, H = strip.size
-quarter = W // 4
-names = ['reaction-heart', 'reaction-sad', 'reaction-laughing', 'reaction-angry']
-for i, name in enumerate(names):
-    # each robot cell is quarter wide x H tall; take a square from its vertical centre
-    cell = strip.crop((i * quarter, 0, (i + 1) * quarter, H))
-    side = quarter
-    top = (H - side) // 2
-    sq = cell.crop((0, top, side, top + side))
-    save(sq, f'{name}.webp', 160)
-
-# --- like robot: 1600x1600 square already
-like = Image.open(os.path.join(SRC, 'media-generation-coders-robot-like-0-203f61b0-265a-4676-830c-188c92f255ca.webp'))
-save(like, 'reaction-like.webp', 160)
-
-# --- mascot: the NEW robot Rafiq made (2026-12-03) — background fully
-# removed with rembg (u2netp). The old Koby cutout (koby-nobg.png) is
-# superseded. Do NOT run it through save() — remove_dark_bg discards the
-# alpha channel and any glow would come back opaque.
+# --- mascot: resized only, alpha kept intact (see docstring).
 mascot = Image.open(os.path.join(SRC, 'koby-new.png')).convert('RGBA')
 mascot.resize((320, 320), Image.LANCZOS).save(os.path.join(DST, 'mascot.webp'), 'WEBP', quality=85)
 print(f"mascot.webp: {os.path.getsize(os.path.join(DST, 'mascot.webp'))} bytes")

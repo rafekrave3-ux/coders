@@ -105,7 +105,7 @@ create table if not exists poll_votes (
 create table if not exists reactions (
   post_id bigint not null references posts(id) on delete cascade,
   user_id bigint not null references users(id) on delete cascade,
-  kind text not null check (kind in ('like', 'love', 'sad', 'laugh', 'angry')),
+  kind text not null check (kind in ('like', 'love', 'laugh', 'wow', 'sad', 'care', 'angry')),
   created_at timestamptz not null default now(),
   primary key (post_id, user_id)
 );

@@ -83,7 +83,7 @@ function photoAllowed(user, viewer, token, kind) {
 }
 
 // ---- constants (from the artifact spec) ----
-export const REACTION_KINDS = ['like', 'love', 'sad', 'laugh', 'angry'];
+export const REACTION_KINDS = ['like', 'love', 'laugh', 'wow', 'sad', 'care', 'angry'];
 export const REPLY_POLICIES = ['everyone', 'following', 'followers_and_following', 'mentioned', 'verified'];
 export const LINK_PLATFORMS = ['github', 'x', 'linkedin', 'youtube', 'instagram', 'facebook', 'telegram', 'whatsapp', 'email', 'website'];
 export const INTERESTS = {

@@ -155,10 +155,15 @@ img{max-width:100%}
 /* Advanced-search language dropdown sits with the filter chips. */
 #search-lang{border:1px solid var(--border2);border-radius:999px;padding:8px 10px;font-size:14px;background:var(--bg)}
 .react-wrap{position:relative}
-.react-picker{position:absolute;bottom:38px;inset-inline-start:-10px;display:flex;gap:4px;background:var(--surface2);
-  border:1px solid var(--border);border-radius:999px;padding:6px;z-index:30;box-shadow:var(--shadow)}
-.react-picker img{width:40px;height:40px;border-radius:50%;cursor:pointer}
+.react-picker{position:absolute;bottom:38px;inset-inline-start:-10px;display:flex;flex-wrap:wrap;gap:4px;background:var(--surface2);
+  border:1px solid var(--border);border-radius:999px;padding:6px;z-index:30;box-shadow:var(--shadow);max-width:calc(100vw - 24px)}
+.react-picker img{width:36px;height:36px;border-radius:50%;cursor:pointer}
 .react-picker img:hover{transform:scale(1.25)}
+/* 7 reactions in the picker — shrink them on phones so the row fits. */
+@media (max-width:420px){.react-picker img{width:30px;height:30px}}
+/* Long-press on the react button must not select text or summon the
+   mobile callout menu; manipulation kills the double-tap zoom delay. */
+[data-react-btn],[data-creact-btn]{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none;touch-action:manipulation}
 /* Repost chooser (إعادة نشر / اقتباس) — same pop-up position as the
    reaction picker, styled as a text menu like the reply menu. */
 .repost-menu{position:absolute;bottom:38px;inset-inline-start:-10px;background:var(--surface2);border:1px solid var(--border);border-radius:12px;min-width:160px;z-index:30;box-shadow:var(--shadow);overflow:hidden}
@@ -185,10 +190,14 @@ img{max-width:100%}
 @keyframes rb-droop{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(4px) rotate(-4deg)}}
 @keyframes rb-shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
 @keyframes rb-tremble{0%,100%{transform:translateX(0)}25%{transform:translateX(-2px)}75%{transform:translateX(2px)}}
+@keyframes rb-pop{0%{transform:scale(.6)}50%{transform:scale(1.3)}100%{transform:scale(1)}}
+@keyframes rb-sway{0%,100%{transform:rotate(-6deg)}50%{transform:rotate(6deg)}}
 .anim-like{animation:rb-bounce 1.2s ease-in-out infinite}
 .anim-love{animation:rb-pulse 1.1s ease-in-out infinite}
 .anim-sad{animation:rb-droop 1.6s ease-in-out infinite}
 .anim-laugh{animation:rb-shake .7s ease-in-out infinite}
+.anim-wow{animation:rb-pop .8s ease-in-out infinite}
+.anim-care{animation:rb-sway 1.4s ease-in-out infinite}
 .anim-angry{animation:rb-tremble .35s ease-in-out infinite}
 .comments{margin-top:10px;border-top:1px solid var(--border);padding-top:10px}
 .comment{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)}
