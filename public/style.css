@@ -354,6 +354,14 @@ img{max-width:100%}
 .emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,28px);gap:2px;max-height:180px;overflow-y:auto}
 .emoji-btn{width:28px;height:28px;font-size:21px;line-height:28px;text-align:center;background:none;border:0;border-radius:8px;padding:0;cursor:pointer}
 .emoji-btn:hover{background:var(--surface3);transform:scale(1.15)}
+/* ---------- GIF picker (inside the compose modal) ---------- */
+.gif-picker{border:1px solid var(--border);border-radius:12px;margin:8px 0 4px;background:var(--surface2);padding:10px}
+.gif-cat-title{font-size:13px;font-weight:700;color:var(--muted);padding:2px 4px 8px}
+.gif-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px;max-height:260px;overflow-y:auto}
+.gif-item{background:var(--surface3);border:1px solid var(--border);border-radius:10px;padding:4px;cursor:pointer}
+.gif-item img{width:100%;border-radius:6px;display:block;aspect-ratio:1;object-fit:cover}
+.gif-item span{display:block;font-size:11px;text-align:center;margin-top:4px;color:var(--muted)}
+.gif-item:hover{border-color:var(--accent)}
 .thumbs{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .thumbs .th{position:relative;width:90px;height:90px}
 .thumbs img{width:100%;height:100%;object-fit:cover;border-radius:10px}

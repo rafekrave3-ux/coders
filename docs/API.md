@@ -24,6 +24,48 @@ server refuses to boot without `SESSION_SECRET` (no fallback).
 `POST /api/auth/signin` (login mode) allows 10 failed attempts per
 15 min per IP+email, then 429.
 
+**Forgot password (self-service reset, main site only):**
+`POST /api/auth/forgot-password { email }` always returns `{ ok: true }`
+— identical for known and unknown emails, so it cannot enumerate
+accounts. For a known account it creates a 30-minute single-use token
+(only its SHA-256 hash is stored, in `password_resets`; a new request
+invalidates older unused tokens) and emails the reset link via Resend
+(`RESEND_API_KEY`; the email is Arabic-only). Without the key the
+request still succeeds but no mail is sent. The reset link is never
+returned by any API response. `POST /api/auth/reset-password
+{ token, newPassword }` (min 8 chars) sets the new password, bumps
+`session_version` (all old sessions die) and consumes the token;
+unknown/expired/reused tokens all get the same 400. Limits: 5 reset
+requests/hour per IP+email, 10 reset attempts/15 min per IP, then 429.
+Screens: `#/login` has a «نسيت كلمة السر؟» link, `#/forgot-password`
+requests the link, `#/reset-password?token=...` sets the new password.
+
+**Edit profile — username + password (main site only):**
+`POST /api/profile` accepts `handle`: a username change is allowed at
+most once per 30 days, enforced server-side from
+`users.username_changed_at` (a second change inside the window gets
+400 with `nextChangeAt`); the old handle is recorded in
+`user_handle_history`, stays reserved forever, and old profile links
+(`#/profile/<old-handle>`) keep resolving via `resolveHandle`
+(current handle first, then history) — mentions resolve the same way.
+The official @coders account can never change its handle, and a handle
+matching a company handle is refused. `POST
+/api/auth/change-password/request-code { currentPassword, newPassword,
+confirmPassword }` verifies the old password (skipped for Google-only
+accounts setting a first password) and emails a 6-digit Arabic-only
+code (`password_change_codes`, only the SHA-256 hash stored, 10-minute
+expiry, single-use, dead after 5 wrong attempts; a new request
+invalidates older codes; 5 requests/hour per user, then 429). `POST
+/api/auth/change-password/verify-code { code, currentPassword,
+newPassword, confirmPassword }` applies the change for real — the old
+password dies at once, other sessions die via the `session_version`
+bump, and the current session gets a fresh token (cookie + JSON) so
+the user stays signed in. Without `RESEND_API_KEY` the request step
+fails with 503 and the code is never shown on screen. UI: the username
+field lives in the edit-profile modal (with the 30-day rule note and
+the next allowed date); «تغيير كلمة السر» opens a popup with the
+three password fields, then the code step.
+
 **Google OAuth 2.0 (real):** `GET /api/auth/google` starts the
 authorization-code flow (302 to `accounts.google.com`), and
 `GET /api/auth/google/callback` exchanges the code, verifies the

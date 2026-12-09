@@ -22,7 +22,9 @@ import {
 } from './lib/google.js';
 import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
 import { PWA_ICON_MIME, ICON_192_B64, ICON_512_B64, ICON_512_MASKABLE_B64, ICON_180_B64 } from './lib/pwa-icons.js';
+import { GIF_PACK, GIF_PACK_MIME } from './lib/gif-pack.js';
 import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
+import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, mailConfigured } from './lib/mail.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -129,6 +131,7 @@ export const VERIFY_MIN_FOLLOWERS = 100;
 export const VERIFY_MIN_POSTS = 10;
 export const VERIFY_MIN_ACCOUNT_AGE_DAYS = 30;
 const HANDLE_RE = /^[a-z0-9_]{3,24}$/;
+const USERNAME_CHANGE_MS = 30 * 24 * 60 * 60 * 1000; // a username can change at most once per 30 days
 const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
@@ -180,7 +183,7 @@ app.use('/api', (req, res, next) => {
 });
 
 // ---- helpers ----
-function bad(res, status, error) { return res.status(status).json({ error }); }
+function bad(res, status, error, extra) { return res.status(status).json(extra ? { error, ...extra } : { error }); }
 function dataUriSizeBytes(uri) {
   const m = /^data:([^;]+);base64,(.+)$/.exec(uri || '');
   if (!m) return -1;
@@ -393,7 +396,9 @@ async function notifyMentions(text, actorId, extra = {}, skipUserIds = new Set()
   const handles = [...new Set([...String(text || '').matchAll(MENTION_RE)].map((m) => m[1]))];
   for (const h of handles) {
     try {
-      const u = await db.getUserByHandle(h);
+      // Mentions resolve through the handle history too, so @oldhandle
+      // still reaches the user after a username change.
+      const u = await db.resolveHandle(h);
       if (!u || u.id === actorId || skipUserIds.has(u.id)) continue;
       skipUserIds.add(u.id);
       await db.createNotification({
@@ -510,7 +515,7 @@ async function createNewUser({ name, email, authProvider, invitedBy = null }) {
   const base = email.split('@')[0].replace(/[^a-z0-9_]/g, '_').slice(0, 20) || 'user';
   let handle = base.length >= 3 ? base : `${base}01`;
   let n = 1;
-  while (await db.getUserByHandle(handle)) { n += 1; handle = `${base}${n}`.slice(0, 24); }
+  while (await db.resolveHandle(handle)) { n += 1; handle = `${base}${n}`.slice(0, 24); }
   // Security (audit medium): only the platform owner's email
   // auto-promotes. The old "first human becomes admin" rule is gone —
   // on a fresh deploy nobody is admin until the owner signs in.
@@ -669,6 +674,220 @@ app.post('/api/auth/change-password', requireAuth, requireOnboarded, async (req,
     res.setHeader('Set-Cookie', clearSessionCookieHeader());
     res.json({ ok: true });
   } catch (e) { console.error(e); bad(res, 500, 'could not change password'); }
+});
+
+// ---- change password by email code (edit-profile popup) ----
+// Step 1 POST /api/auth/change-password/request-code
+// { currentPassword, newPassword, confirmPassword } — the old password
+// is verified first (skipped for Google-only accounts setting their
+// first password), then a 6-digit code is emailed (Arabic-only) to the
+// account's own address. The code lives 10 minutes, is single-use, and
+// only its SHA-256 hash is stored — the raw code only ever leaves the
+// server inside the email, never in an API response.
+// Step 2 POST /api/auth/change-password/verify-code
+// { code, currentPassword, newPassword, confirmPassword } — the old
+// password is re-verified, the code is checked (max 5 wrong attempts,
+// then it dies), and the password is applied for real: old sessions
+// die via the session_version bump, while the CURRENT session gets a
+// fresh token (cookie + JSON) so the user is not kicked out mid-flow.
+// If mail is unconfigured, step 1 fails loudly with 503 — the code
+// must never be shown on screen, or anyone could change any password.
+// Rate limits (in-memory, same documented best-effort limitation as
+// the sign-in limiter on serverless): 5 code requests per hour per user.
+const PW_CODE_TTL_MS = 10 * 60 * 1000;
+const PW_CODE_MAX_ATTEMPTS = 5;
+const PW_CODE_REQUEST_MAX = 5;
+const PW_CODE_REQUEST_WINDOW_MS = 60 * 60 * 1000;
+const pwCodeRequests = new Map(); // userId -> { count, firstAt }
+function hashEmailCode(code) { return crypto.createHash('sha256').update(String(code)).digest('hex'); }
+function pwCodeRequestLimited(userId) {
+  const entry = pwCodeRequests.get(Number(userId));
+  if (!entry) return false;
+  if (Date.now() - entry.firstAt > PW_CODE_REQUEST_WINDOW_MS) { pwCodeRequests.delete(Number(userId)); return false; }
+  return entry.count >= PW_CODE_REQUEST_MAX;
+}
+function pwCodeRequestRecord(userId) {
+  const now = Date.now();
+  const entry = pwCodeRequests.get(Number(userId));
+  if (!entry || now - entry.firstAt > PW_CODE_REQUEST_WINDOW_MS) { pwCodeRequests.set(Number(userId), { count: 1, firstAt: now }); return; }
+  entry.count += 1;
+}
+// Shared validation for both steps: the new password rules + (when the
+// account already has one) the current password. Returns an error
+// string, or null when everything checks out.
+function validatePasswordChange(user, currentPassword, newPassword, confirmPassword) {
+  if (!newPassword || String(newPassword).length < 8) return 'new password is required (at least 8 characters)';
+  if (String(newPassword) !== String(confirmPassword || '')) return 'new passwords do not match';
+  if (user.password_hash) {
+    if (!currentPassword || !checkPassword(String(currentPassword), user.password_hash)) return 'current password is incorrect';
+  }
+  return null;
+}
+app.post('/api/auth/change-password/request-code', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body || {};
+    const err = validatePasswordChange(req.user, currentPassword, newPassword, confirmPassword);
+    if (err) return bad(res, err === 'current password is incorrect' ? 401 : 400, err);
+    if (pwCodeRequestLimited(req.user.id)) return bad(res, 429, 'too many code requests, try again later');
+    if (!mailConfigured()) {
+      console.error('[change-password] email is not configured — cannot send verification code to user', req.user.id);
+      return bad(res, 503, 'email sending is not set up yet');
+    }
+    pwCodeRequestRecord(req.user.id);
+    await db.invalidatePasswordChangeCodes(req.user.id);
+    const code = String(crypto.randomInt(100000, 1000000));
+    await db.createPasswordChangeCode({
+      user_id: req.user.id,
+      code_hash: hashEmailCode(code),
+      expires_at: new Date(Date.now() + PW_CODE_TTL_MS).toISOString(),
+    });
+    try {
+      await sendPasswordChangeCodeEmail({ to: req.user.email, code });
+    } catch (e) {
+      console.error('[change-password] could not send verification code to user', req.user.id, '-', e.message);
+      return bad(res, 502, 'could not send the verification code, try again later');
+    }
+    res.json({ ok: true });
+  } catch (e) { console.error(e); bad(res, 500, 'could not send verification code'); }
+});
+app.post('/api/auth/change-password/verify-code', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { code, currentPassword, newPassword, confirmPassword } = req.body || {};
+    const err = validatePasswordChange(req.user, currentPassword, newPassword, confirmPassword);
+    if (err) return bad(res, err === 'current password is incorrect' ? 401 : 400, err);
+    const row = await db.getLatestPasswordChangeCode(req.user.id);
+    if (!row || new Date(row.expires_at).getTime() < Date.now()) return bad(res, 400, 'code is invalid or expired');
+    if ((Number(row.attempts) || 0) >= PW_CODE_MAX_ATTEMPTS) {
+      await db.markPasswordChangeCodeUsed(row.id);
+      return bad(res, 400, 'too many wrong attempts — request a new code');
+    }
+    if (hashEmailCode(code) !== row.code_hash) {
+      await db.incrementPasswordChangeCodeAttempts(row.id);
+      return bad(res, 400, 'code is incorrect');
+    }
+    const consumed = await db.markPasswordChangeCodeUsed(row.id);
+    if (!consumed) return bad(res, 400, 'code is invalid or expired');
+    // Apply for real: old password dies, every OTHER session dies with
+    // the version bump, and this session gets a fresh token so the user
+    // stays signed in.
+    const newVersion = sessionVersionOf(req.user) + 1;
+    await db.updateUser(req.user.id, {
+      password_hash: hashPassword(String(newPassword)),
+      session_version: newVersion,
+    });
+    const token = issueToken(req.user.id, SECRET, newVersion);
+    setSessionCookie(res, token);
+    res.json({ ok: true, token });
+  } catch (e) { console.error(e); bad(res, 500, 'could not change password'); }
+});
+
+// ---- forgot password (self-service reset, main site only) ----
+// POST /api/auth/forgot-password { email } -> always { ok: true }.
+// The response is IDENTICAL whether the email exists or not, so the
+// endpoint cannot be used to enumerate accounts. When the account
+// exists, a 30-minute single-use token is created (only its SHA-256
+// hash is stored — the raw token only ever leaves the server inside
+// the Arabic reset email) and the mail is sent via Resend. If mail is
+// unconfigured, the request still succeeds (no enumeration) and the
+// server logs a warning — the reset link is NEVER returned in any API
+// response, or anyone could reset any account.
+// POST /api/auth/reset-password { token, newPassword } sets the new
+// password (scrypt, min 8 chars), bumps session_version (all old
+// sessions die) and consumes the token. Unknown / expired / reused
+// tokens all get the same generic 400.
+// Rate limits (in-memory, same documented best-effort limitation as
+// the sign-in limiter on serverless): 5 reset requests per hour per
+// (IP + email), 10 reset attempts per 15 minutes per IP.
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const RESET_REQUEST_MAX = 5;
+const RESET_REQUEST_WINDOW_MS = 60 * 60 * 1000;
+const RESET_ATTEMPT_MAX = 10;
+const RESET_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+const resetRequests = new Map(); // key ip|email -> { count, firstAt }
+const resetAttempts = new Map(); // key ip -> { count, firstAt }
+function resetRequestKey(req, email) { return `${req.ip}|${email}`; }
+function resetRequestLimited(req, email) {
+  const entry = resetRequests.get(resetRequestKey(req, email));
+  if (!entry) return false;
+  if (Date.now() - entry.firstAt > RESET_REQUEST_WINDOW_MS) { resetRequests.delete(resetRequestKey(req, email)); return false; }
+  return entry.count >= RESET_REQUEST_MAX;
+}
+function resetRequestRecord(req, email) {
+  const key = resetRequestKey(req, email);
+  const now = Date.now();
+  const entry = resetRequests.get(key);
+  if (!entry || now - entry.firstAt > RESET_REQUEST_WINDOW_MS) { resetRequests.set(key, { count: 1, firstAt: now }); return; }
+  entry.count += 1;
+}
+function resetAttemptLimited(req) {
+  const entry = resetAttempts.get(req.ip);
+  if (!entry) return false;
+  if (Date.now() - entry.firstAt > RESET_ATTEMPT_WINDOW_MS) { resetAttempts.delete(req.ip); return false; }
+  return entry.count >= RESET_ATTEMPT_MAX;
+}
+function resetAttemptRecord(req) {
+  const now = Date.now();
+  const entry = resetAttempts.get(req.ip);
+  if (!entry || now - entry.firstAt > RESET_ATTEMPT_WINDOW_MS) { resetAttempts.set(req.ip, { count: 1, firstAt: now }); return; }
+  entry.count += 1;
+}
+function hashResetToken(token) { return crypto.createHash('sha256').update(String(token)).digest('hex'); }
+const RESET_LINK_INVALID = 'reset link is invalid or expired';
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body || {};
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    // Same generic answer for every case — including a malformed email.
+    if (!cleanEmail) return res.json({ ok: true });
+    if (resetRequestLimited(req, cleanEmail)) return bad(res, 429, 'too many reset requests, try again later');
+    resetRequestRecord(req, cleanEmail);
+    const user = await db.getUserByEmail(cleanEmail);
+    if (user) {
+      await db.invalidatePasswordResets(cleanEmail);
+      const token = crypto.randomBytes(32).toString('hex');
+      await db.createPasswordReset({
+        email: cleanEmail,
+        token_hash: hashResetToken(token),
+        expires_at: new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString(),
+      });
+      const resetUrl = `${(process.env.SITE_URL || 'https://codersapp.site').replace(/\/+$/, '')}/#/reset-password?token=${token}`;
+      try {
+        await sendPasswordResetEmail({ to: cleanEmail, resetUrl });
+      } catch (e) {
+        // Mail unconfigured or failed: still answer generically (no
+        // enumeration), but say so in the server log so the owner knows.
+        console.error('[forgot-password] could not send reset email to', cleanEmail, '-', e.message);
+      }
+    }
+    return res.json({ ok: true });
+  } catch (e) { console.error(e); bad(res, 500, 'could not request password reset'); }
+});
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { token, newPassword } = req.body || {};
+    if (!newPassword || String(newPassword).length < 8) return bad(res, 400, 'new password is required (at least 8 characters)');
+    if (resetAttemptLimited(req)) return bad(res, 429, 'too many reset attempts, try again later');
+    const row = token ? await db.getPasswordResetByHash(hashResetToken(token)) : null;
+    if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now()) {
+      resetAttemptRecord(req);
+      return bad(res, 400, RESET_LINK_INVALID);
+    }
+    const user = await db.getUserByEmail(row.email);
+    if (!user) {
+      resetAttemptRecord(req);
+      return bad(res, 400, RESET_LINK_INVALID);
+    }
+    const consumed = await db.markPasswordResetUsed(row.id);
+    if (!consumed) {
+      resetAttemptRecord(req);
+      return bad(res, 400, RESET_LINK_INVALID);
+    }
+    await db.updateUser(user.id, {
+      password_hash: hashPassword(String(newPassword)),
+      session_version: sessionVersionOf(user) + 1,
+    });
+    res.json({ ok: true });
+  } catch (e) { console.error(e); bad(res, 500, 'could not reset password'); }
 });
 
 // ---- two-factor authentication (TOTP, strictly optional) ----
@@ -925,7 +1144,9 @@ app.get('/api/invite/:code', async (req, res) => {
 app.get('/api/users/check-handle', async (req, res) => {
   const handle = String(req.query.handle || '').toLowerCase();
   if (!HANDLE_RE.test(handle)) return res.json({ available: false, error: 'handle must be 3-24 lowercase letters, digits or _' });
-  const taken = await db.getUserByHandle(handle);
+  // Old handles stay reserved forever (handle history) and company
+  // handles can never be taken as a username either.
+  const taken = (await db.getUserByHandle(handle)) || (await db.getUserByOldHandle(handle)) || (await db.getCompanyByHandle(handle));
   res.json({ available: !taken });
 });
 
@@ -942,6 +1163,12 @@ app.post('/api/onboarding/complete', requireAuth, async (req, res) => {
     if (!HANDLE_RE.test(cleanHandle)) return bad(res, 400, 'handle must be 3-24 lowercase letters, digits or _');
     const taken = await db.getUserByHandle(cleanHandle);
     if (taken && taken.id !== me.id) return bad(res, 400, 'this handle is already taken');
+    // Old handles stay reserved (handle history) and company handles
+    // can never be taken as a username.
+    const oldOwner = await db.getUserByOldHandle(cleanHandle);
+    if (oldOwner && oldOwner.id !== me.id) return bad(res, 400, 'this handle is already taken');
+    const company = await db.getCompanyByHandle(cleanHandle);
+    if (company) return bad(res, 400, 'this handle is already taken');
     // Password: REQUIRED for email signups, optional for Google signups.
     let passwordHash = me.password_hash;
     if (me.auth_provider === 'email') {
@@ -1550,7 +1777,9 @@ app.get('/api/profile/links', requireAuth, requireOnboarded, async (req, res) =>
   res.json({ links: await db.listLinks(req.user.id) });
 });
 app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
-  const user = await db.getUserByHandle(req.params.handle);
+  // Resolves through the handle history too, so old profile links
+  // (#/profile/<old-handle>) keep working after a username change.
+  const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const isOwner = !!req.user && req.user.id === user.id;
   // Profile views: one per viewer per day, never for your own profile.
@@ -1579,8 +1808,43 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
 
 app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { name, bio, location, website, birthDate, gender, discoverableByEmail, avatar_visibility, cover_visibility } = req.body || {};
+    const { name, bio, location, website, birthDate, gender, discoverableByEmail, avatar_visibility, cover_visibility, handle } = req.body || {};
     const patch = {};
+    // Username change (edit profile): at most once per 30 days, enforced
+    // here from users.username_changed_at — the client only shows the
+    // countdown. The old handle is recorded in user_handle_history
+    // first, so old profile links keep resolving and nobody else can
+    // ever take it. The official @coders account can never change its
+    // handle, and a handle that matches a company handle is refused
+    // (company handles never change).
+    if (handle !== undefined) {
+      const cleanHandle = String(handle).toLowerCase();
+      if (cleanHandle !== req.user.handle) {
+        if (req.user.email === OFFICIAL_EMAIL) return bad(res, 400, 'the official account handle cannot be changed');
+        if (!HANDLE_RE.test(cleanHandle)) return bad(res, 400, 'handle must be 3-24 lowercase letters, digits or _');
+        const lastChanged = req.user.username_changed_at ? new Date(req.user.username_changed_at).getTime() : 0;
+        if (lastChanged && Date.now() - lastChanged < USERNAME_CHANGE_MS) {
+          const next = new Date(lastChanged + USERNAME_CHANGE_MS);
+          return bad(res, 400, 'username can only be changed once every 30 days', { nextChangeAt: next.toISOString() });
+        }
+        const taken = await db.getUserByHandle(cleanHandle);
+        if (taken && taken.id !== req.user.id) return bad(res, 400, 'this handle is already taken');
+        const oldOwner = await db.getUserByOldHandle(cleanHandle);
+        if (oldOwner && oldOwner.id !== req.user.id) return bad(res, 400, 'this handle is already taken');
+        const company = await db.getCompanyByHandle(cleanHandle);
+        if (company) return bad(res, 400, 'this handle is already taken');
+        try {
+          await db.recordHandleHistory(req.user.id, req.user.handle);
+        } catch (e) {
+          // Pre-migration DBs have no history table: fail the handle
+          // change loudly instead of silently dropping it.
+          if (/user_handle_history|username_changed_at/.test(e.message || '')) return bad(res, 400, 'username change is not available yet');
+          throw e;
+        }
+        patch.handle = cleanHandle;
+        patch.username_changed_at = new Date().toISOString();
+      }
+    }
     if (name !== undefined) {
       if (String(name).trim().length < 2) return bad(res, 400, 'name is required (at least 2 characters)');
       patch.name = String(name).trim();
@@ -1621,6 +1885,10 @@ app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
     try {
       user = await db.updateUser(req.user.id, patch);
     } catch (e) {
+      // Pre-migration DBs have no username_changed_at column: fail the
+      // handle change loudly instead of saving the rest and pretending
+      // the handle changed.
+      if (patch.handle !== undefined && /username_changed_at/.test(e.message || '')) return bad(res, 400, 'username change is not available yet');
       // Pre-migration DBs have no visibility columns: save everything
       // else instead of failing the whole profile edit.
       if ((patch.avatar_visibility !== undefined || patch.cover_visibility !== undefined) && /avatar_visibility|cover_visibility/.test(e.message || '')) {
@@ -1671,7 +1939,7 @@ function validHttpUrl(u) {
   return /^https?:\/\/\S{1,300}$/.test(String(u || ''));
 }
 app.get('/api/profile/:handle/portfolio', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
-  const user = await db.getUserByHandle(req.params.handle);
+  const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   res.json(await db.getPortfolio(user.id));
 });
@@ -2436,6 +2704,29 @@ function servePwaIcon(req, res) {
 }
 app.get('/api/:name(icon-192|icon-512|icon-512-maskable|apple-touch-icon).png', servePwaIcon);
 app.get('/:name(icon-192|icon-512|icon-512-maskable|apple-touch-icon).png', servePwaIcon);
+
+// ---- Koby tech GIF pack (composer GIF picker) ----
+// Bundled animated GIFs, embedded as base64 in lib/gif-pack.js — same
+// text-only-repo pattern as the mascot and PWA icons. Public assets, no
+// auth (like the mascot). GET /api/gifs lists id + labels (no base64);
+// GET /api/gif/:id serves the bytes as image/gif, immutable cache.
+// A picked GIF is attached to the post as a normal post image (data URI),
+// so it follows the same rules as uploaded images: max 4 per post,
+// public, and the feed renders it in a plain <img> so it really animates.
+// Uploaded GIFs keep their animation too: handleImageFiles passes
+// image/gif through without the canvas JPEG conversion (post images
+// only — avatars/covers/logos still go through compressImage).
+const GIF_PACK_MAP = new Map(GIF_PACK.map((g) => [g.id, Buffer.from(g.b64, 'base64')]));
+app.get('/api/gifs', (req, res) => {
+  res.json({ gifs: GIF_PACK.map((g) => ({ id: g.id, ar: g.ar, en: g.en })) });
+});
+app.get('/api/gif/:id', (req, res) => {
+  const buf = GIF_PACK_MAP.get(req.params.id);
+  if (!buf) return res.status(404).json({ error: 'gif not found' });
+  res.setHeader('Content-Type', GIF_PACK_MIME);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(buf);
+});
 
 // ---- user / post images as URLs (not inline base64) ----
 // Avatars, covers and post images are stored as base64 data URIs in the

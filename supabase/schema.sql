@@ -37,6 +37,7 @@ create table if not exists users (
   two_factor_enabled boolean not null default false,
   two_factor_last_step bigint, -- 30s TOTP step of the last accepted code (replay guard)
   session_version integer not null default 0, -- bumped by logout-everywhere / password change; tokens carry it
+  username_changed_at timestamptz, -- when the handle last changed (null = never); 30-day rule enforced in app.js
   invite_code text unique,
   invited_by bigint references users(id) on delete set null,
   created_at timestamptz not null default now()
@@ -420,3 +421,43 @@ create table if not exists ai_messages (
 );
 create index if not exists ai_messages_chat_id_idx on ai_messages (chat_id);
 create index if not exists ai_messages_created_idx on ai_messages (created_at);
+
+-- Password resets (forgot password, 2026-12-08): only the SHA-256 hash
+-- of the token is stored; the raw token only ever leaves the server
+-- inside the Arabic reset email. 30-minute expiry, single-use.
+create table if not exists password_resets (
+  id bigint generated always as identity primary key,
+  email text not null,
+  token_hash text not null unique,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists password_resets_email_idx on password_resets (email);
+alter table password_resets enable row level security;
+
+-- Edit profile (2026-12-08): username changes (once per 30 days, see
+-- users.username_changed_at) with a handle history so old profile
+-- links keep working, and password change by 6-digit email code.
+-- username_changed_at lives on users (added below, next to
+-- session_version); only the SHA-256 hash of a code is stored.
+create table if not exists user_handle_history (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  handle text not null unique,
+  changed_at timestamptz not null default now()
+);
+create index if not exists user_handle_history_user_id_idx on user_handle_history (user_id);
+alter table user_handle_history enable row level security;
+
+create table if not exists password_change_codes (
+  id bigint generated always as identity primary key,
+  user_id bigint not null references users(id) on delete cascade,
+  code_hash text not null,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  attempts integer not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists password_change_codes_user_id_idx on password_change_codes (user_id);
+alter table password_change_codes enable row level security;

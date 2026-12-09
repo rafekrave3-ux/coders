@@ -349,6 +349,21 @@ async function handleImageFiles(files, current, max) {
   for (var i = 0; i < files.length; i++) {
     if (list.length >= max) { toast(t("errImages4")); break; }
     if (!files[i].type || files[i].type.indexOf("image/") !== 0) continue;
+    /* GIF passthrough (post images only): the canvas in compressImage
+       draws just the first frame and re-exports JPEG, which would kill
+       the animation. A GIF is read as-is instead — the server already
+       allows image/gif and serves the stored bytes unchanged, so it
+       animates in the feed. Size is checked on the raw file (the server
+       cap is 2MB of decoded bytes). Avatars/covers/logos still go
+       through compressImage and stay static JPEGs. */
+    if (files[i].type === "image/gif") {
+      if (files[i].size > 2 * 1024 * 1024) { toast(t("errTooLarge")); continue; }
+      try {
+        var guri = await new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = function () { rej(new Error("read")); }; r.readAsDataURL(files[i]); });
+        list.push(guri);
+      } catch (e) { toast(t("errorGeneric")); }
+      continue;
+    }
     try { var uri = await compressImage(files[i]); if (uri.length > 2 * 1024 * 1024) { toast(t("errTooLarge")); continue; } list.push(uri); }
     catch (e) { toast(t("errorGeneric")); }
   }
@@ -597,6 +612,56 @@ function bindEmojiGrid() {
     };
   });
 }
+/* ---------- GIF picker (composer) ----------
+   Bundled Koby tech GIFs, served by the app at /api/gifs (list) and
+   /api/gif/:id (bytes). Picking one fetches the bytes, turns them into
+   a data URI and attaches it as a normal post image — so it follows the
+   same rules as an uploaded image (max 4 per post, 2MB cap, public)
+   and the feed renders it in a plain <img>, which really animates.
+   The list is fetched lazily on first open and cached for the session. */
+var gifPackCache = null;
+var gifPackLoading = false;
+function gifLabel(g) { return state.lang === "en" ? g.en : g.ar; }
+function gifGridHtml() {
+  if (!gifPackCache) return '<div class="muted">' + esc(t("loading")) + "</div>";
+  if (!gifPackCache.length) return '<div class="muted">' + esc(t("errorGeneric")) + "</div>";
+  return gifPackCache.map(function (g) {
+    return '<button type="button" class="gif-item" data-gif="' + escAttr(g.id) + '" title="' + escAttr(gifLabel(g)) + '"><img src="/api/gif/' + escAttr(g.id) + '" alt="" loading="lazy"><span>' + esc(gifLabel(g)) + "</span></button>";
+  }).join("");
+}
+function loadGifPack(c) {
+  if (gifPackCache || gifPackLoading) return;
+  gifPackLoading = true;
+  api("/api/gifs").then(function (r) { gifPackCache = (r && r.gifs) || []; gifPackLoading = false; refreshGifGrid(c); })
+    .catch(function () { gifPackCache = []; gifPackLoading = false; refreshGifGrid(c); });
+}
+function refreshGifGrid(c) {
+  var g = $("#cp-gif-grid"); if (g) g.innerHTML = gifGridHtml();
+  bindGifGrid(c);
+}
+function bindGifGrid(c) {
+  $$(".gif-item").forEach(function (b) {
+    b.onclick = function () {
+      var id = b.getAttribute("data-gif");
+      if (c.images.length >= 4) { toast(t("errImages4")); return; }
+      fetch("/api/gif/" + encodeURIComponent(id)).then(function (r) { if (!r.ok) throw new Error("gif"); return r.blob(); })
+        .then(function (blob) {
+          if (blob.size > 2 * 1024 * 1024) { toast(t("errTooLarge")); return null; }
+          return blob.arrayBuffer();
+        })
+        .then(function (buf) {
+          if (!buf) return null;
+          /* No FileReader here: arrayBuffer + btoa works the same in
+             every browser and keeps the attach path dependency-free. */
+          var bytes = new Uint8Array(buf), bin = "", CH = 8192, i;
+          for (i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+          return "data:image/gif;base64," + btoa(bin);
+        })
+        .then(function (uri) { if (!uri) return; c.images.push(uri); c.gifOpen = false; rerenderModal(); })
+        .catch(function () { toast(t("errorGeneric")); });
+    };
+  });
+}
 /* The icon inside the react button: the robot image for a set reaction,
    the outline thumbs-up when there is none. One source of truth — used
    both when a card is first rendered and when a like is applied
@@ -657,6 +722,8 @@ function go(view, param) {
   else if (view === "tools") h = "#/tools";
   else if (view === "ai") h = "#/ai";
   else if (view === "login") h = "#/login";
+  else if (view === "forgot") h = "#/forgot-password";
+  else if (view === "reset") h = "#/reset-password?token=" + encodeURIComponent(param || "");
   else if (view === "signup") h = "#/signup" + (state.inviteCode ? "?invite=" + state.inviteCode : "");
   if (h !== (location.hash || "")) { state._skipHash = true; location.hash = h; }
   render();
@@ -674,6 +741,8 @@ function parseHash() {
   if (h === "#/tools" || h.indexOf("#/tools") === 0) return { view: "tools" };
   if (h === "#/ai" || h.indexOf("#/ai") === 0) return { view: "ai" };
   if (h === "#/login" || h.indexOf("#/login") === 0) return { view: "login" };
+  if (h === "#/forgot-password" || h.indexOf("#/forgot-password") === 0) return { view: "forgot" };
+  if (h.indexOf("#/reset-password") === 0) { var tm = h.match(/token=([^&]*)/); return { view: "reset", param: tm ? decodeURIComponent(tm[1]) : "" }; }
   if (h === "#/signup" || h.indexOf("#/signup") === 0) return { view: "signup" };
   return null;
 }
@@ -681,7 +750,7 @@ window.addEventListener("hashchange", function () {
   if (state._skipHash) { state._skipHash = false; return; }
   readInviteFromHash();
   var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
-  else if (r && !state.user && (r.view === "login" || r.view === "signup")) { state.view = r.view; render(); }
+  else if (r && !state.user && (r.view === "login" || r.view === "signup" || r.view === "forgot" || r.view === "reset")) { state.view = r.view; state.viewParam = r.param; render(); }
 });
 /* Escape closes the compose modal (asks first if the draft has content) —
    but if the emoji picker is open, Escape closes the picker first.
@@ -689,6 +758,7 @@ window.addEventListener("hashchange", function () {
 document.addEventListener("keydown", function (ev) {
   if (ev.key === "Escape" && state.composeOpen) {
     if (state.compose && state.compose.emojiOpen) { state.compose.emojiOpen = false; rerenderModal(); return; }
+    if (state.compose && state.compose.gifOpen) { state.compose.gifOpen = false; rerenderModal(); return; }
     closeCompose();
   } else if (ev.key === "Escape" && state.modal && (state.modal.type === "avatarView" || state.modal.type === "avatarCrop" || state.modal.type === "coverView" || state.modal.type === "coverCrop")) {
     closeModal();
@@ -826,8 +896,8 @@ async function boot() {
     return;
   } catch (e) { /* no usable session cookie — fall through to login */ }
   // Logged out: the login page, unless the URL already points at the
-  // signup page (#/signup).
-  var r0 = parseHash(); go(r0 && r0.view === "signup" ? "signup" : "login");
+  // signup, forgot-password or reset-password page.
+  var r0 = parseHash(); go(r0 && (r0.view === "signup" || r0.view === "forgot" || r0.view === "reset") ? r0.view : "login", r0 ? r0.param : null);
 }
 function freshWizard() {
   return { step: 1, dobDay: "", dobMonth: "", dobYear: "", gender: "", name: state.user ? state.user.name : "", handle: "", handleState: null, password: "", discoverable: true, interests: [], suggestions: [], avatar: null };
@@ -874,9 +944,11 @@ function renderLogin() {
     '</form>' +
     googleBtnHtml() +
     '<div style="margin-top:18px"><button class="link-btn" id="lg-signup">' + esc(t("noAccount")) + '</button></div>' +
+    '<div style="margin-top:8px"><button class="link-btn" id="lg-forgot">' + esc(t("forgotLink")) + '</button></div>' +
     langToggleHtml("lg-lang"));
   $("#lg-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
   $("#lg-signup").onclick = function () { go("signup"); };
+  $("#lg-forgot").onclick = function () { go("forgot"); };
   // Real Google OAuth: the server redirects to accounts.google.com and
   // back with a session token in the URL fragment (handled in boot()).
   $("#au-google").onclick = function () { location.href = "/api/auth/google"; };
@@ -941,6 +1013,94 @@ function renderSignup() {
   if (state.googleError) { state.googleError = false; var ge = $("#su-err"); if (ge) ge.textContent = t("googleNotConfigured"); }
   if (state.googleLinkingError) { state.googleLinkingError = false; var gle = $("#su-err"); if (gle) gle.textContent = t("googleLinkingError"); }
   var em2 = $("#su-email"); if (em2) em2.focus();
+  updateInstallPopup();
+}
+
+/* Forgot password (#/forgot-password): one email field. The server
+   answers identically whether the email exists or not, so the screen
+   always shows the same "check your inbox" message — never revealing
+   if an account exists. */
+function renderForgot() {
+  var root = $("#app");
+  root.innerHTML = authShell(t("forgotTitle"), t("forgotSub"),
+    '<form id="fg-form" style="text-align:start">' +
+    '<label>' + esc(t("email")) + '</label><input id="fg-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
+    '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
+    '<div id="fg-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("forgotBtn")) + '</button>' +
+    '</form>' +
+    '<div id="fg-sent" class="hidden" style="margin-top:14px">' + esc(t("forgotSent")) + '</div>' +
+    '<div style="margin-top:18px"><button class="link-btn" id="fg-login">' + esc(t("forgotBackToLogin")) + '</button></div>' +
+    langToggleHtml("fg-lang"));
+  $("#fg-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
+  $("#fg-login").onclick = function () { go("login"); };
+  $("#fg-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var email = $("#fg-email").value.trim().toLowerCase();
+    var errEl = $("#fg-err");
+    if (!/^[^\s@]+@gmail\.com$/.test(email) && email !== "team@coders.local") { errEl.textContent = t("emailGmail"); return; }
+    errEl.textContent = "";
+    api("/api/auth/forgot-password", { method: "POST", body: { email: email } })
+      .then(function () {
+        $("#fg-form").classList.add("hidden");
+        $("#fg-sent").classList.remove("hidden");
+      })
+      .catch(function (e) { errEl.textContent = e.message || t("errorGeneric"); });
+  });
+  var em = $("#fg-email"); if (em) em.focus();
+  updateInstallPopup();
+}
+
+/* Reset password (#/reset-password?token=...): new password + confirm.
+   The link is single-use and expires after 30 minutes; an invalid or
+   expired token shows the same error and a link to request a new one. */
+function renderReset(token) {
+  var root = $("#app");
+  if (!token) {
+    root.innerHTML = authShell(t("resetTitle"), t("resetSub"),
+      '<div class="err-msg" style="margin-top:10px">' + esc(t("resetInvalid")) + '</div>' +
+      '<div style="margin-top:18px"><button class="link-btn" id="rs-new">' + esc(t("resetRequestNew")) + '</button></div>' +
+      langToggleHtml("rs-lang"));
+    $("#rs-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
+    $("#rs-new").onclick = function () { go("forgot"); };
+    updateInstallPopup();
+    return;
+  }
+  root.innerHTML = authShell(t("resetTitle"), t("resetSub"),
+    '<form id="rs-form" style="text-align:start">' +
+    '<label>' + esc(t("newPassword")) + '</label><input id="rs-pass" type="password" placeholder="' + escAttr(t("passwordPh")) + '" autocomplete="new-password">' +
+    '<label>' + esc(t("confirmPassword")) + '</label><input id="rs-pass2" type="password" placeholder="' + escAttr(t("passwordPh")) + '" autocomplete="new-password">' +
+    '<div id="rs-err" class="err-msg" style="margin-top:10px"></div>' +
+    '<button class="btn-accent" type="submit" style="width:100%;margin-top:14px;padding:13px;font-size:16px">' + esc(t("resetBtn")) + '</button>' +
+    '</form>' +
+    '<div id="rs-done" class="hidden" style="margin-top:14px">' + esc(t("resetDone")) + '</div>' +
+    '<div id="rs-invalid" class="hidden" style="margin-top:14px"><span class="err-msg">' + esc(t("resetInvalid")) + '</span><div style="margin-top:10px"><button class="link-btn" id="rs-new2">' + esc(t("resetRequestNew")) + '</button></div></div>' +
+    '<div style="margin-top:18px"><button class="link-btn" id="rs-login">' + esc(t("forgotBackToLogin")) + '</button></div>' +
+    langToggleHtml("rs-lang"));
+  $("#rs-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
+  $("#rs-login").onclick = function () { go("login"); };
+  $("#rs-new2").onclick = function () { go("forgot"); };
+  $("#rs-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var pw = $("#rs-pass").value;
+    var pw2 = $("#rs-pass2").value;
+    var errEl = $("#rs-err");
+    if (!pw || pw.length < 8) { errEl.textContent = t("passwordRequired"); return; }
+    if (pw !== pw2) { errEl.textContent = t("passwordsMismatch"); return; }
+    errEl.textContent = "";
+    api("/api/auth/reset-password", { method: "POST", body: { token: token, newPassword: pw } })
+      .then(function () {
+        $("#rs-form").classList.add("hidden");
+        $("#rs-done").classList.remove("hidden");
+      })
+      .catch(function (e) {
+        if (e.status === 400) {
+          $("#rs-form").classList.add("hidden");
+          $("#rs-invalid").classList.remove("hidden");
+        } else { errEl.textContent = e.message || t("errorGeneric"); }
+      });
+  });
+  var p = $("#rs-pass"); if (p) p.focus();
   updateInstallPopup();
 }
 
@@ -1293,8 +1453,22 @@ function modalHtml() {
   }
   if (m.type === "editProfile") {
     var u = m.user;
+    /* Username: changeable at most once per 30 days (server-enforced
+       from state.user.username_changed_at — the private profile, since
+       the modal's public profile object does not carry it). While the
+       window is open the field is disabled and the next allowed date
+       is shown; the server is the authority either way. */
+    var me = state.user || {};
+    var handleLocked = false, nextChangeStr = "";
+    if (me.username_changed_at) {
+      var nextMs = new Date(me.username_changed_at).getTime() + 30 * 24 * 60 * 60 * 1000;
+      if (Date.now() < nextMs) { handleLocked = true; nextChangeStr = fmtDate(new Date(nextMs).toISOString()); }
+    }
     return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0">' + esc(t("editProfile")) + "</h2>" +
       '<label>' + esc(t("name")) + '</label><input id="ep-name" value="' + escAttr(u.name || "") + '">' +
+      '<label>' + esc(t("username")) + '</label>' +
+      '<div style="display:flex;align-items:center;gap:4px"><span class="muted" dir="ltr">@</span><input id="ep-handle" dir="ltr" style="text-align:left;flex:1" maxlength="24" value="' + escAttr(u.handle || "") + '"' + (handleLocked ? " disabled" : "") + '></div>' +
+      '<div class="small muted">' + esc(t("usernameChangeRule")) + (handleLocked ? " • " + esc(t("usernameNextChange").replace("{date}", nextChangeStr)) : "") + '</div>' +
       '<label>' + esc(t("bio")) + '</label><textarea id="ep-bio" maxlength="160">' + esc(u.bio || "") + "</textarea>" +
       '<label>' + esc(t("location")) + '</label><input id="ep-loc" maxlength="60" value="' + escAttr(u.location || "") + '">' +
       '<label>' + esc(t("website")) + '</label><input id="ep-web" dir="ltr" style="text-align:left" value="' + escAttr(u.website || "") + '">' +
@@ -1302,8 +1476,32 @@ function modalHtml() {
       '<label>' + esc(t("gender")) + '</label><select id="ep-gender"><option value="">—</option><option value="male"' + (u.gender === "male" ? " selected" : "") + ">" + esc(t("male")) + '</option><option value="female"' + (u.gender === "female" ? " selected" : "") + ">" + esc(t("female")) + "</option></select>" +
       '<label class="check-row"><input type="checkbox" id="ep-disc" ' + (u.discoverable_by_email ? "checked" : "") + "> " + esc(t("discoverable")) + "</label>" +
       '<div class="small muted">' + esc(t("ownerOnlyInfo")) + '</div><div id="ep-err" class="err-msg"></div>' +
+      '<button class="btn-ghost" id="ep-chpw" style="width:100%;margin-top:6px">' + esc(t("changePassword")) + '</button>' +
       '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
       '<button class="btn-accent" id="ep-save" style="flex:2">' + esc(t("save")) + "</button></div></div></div>";
+  }
+  if (m.type === "changePassword") {
+    /* Two-step popup: first the three password fields, then the
+       6-digit email code. The old-password field is skipped for
+       Google-only accounts (state.user.has_password is false) — they
+       are setting a first password. */
+    var hasPw = !!(state.user && state.user.has_password);
+    if (m.step === "code") {
+      return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0">' + esc(t("codeTitle")) + "</h2>" +
+        '<p class="small">' + esc(t("codeSentTo")) + '</p>' +
+        '<label>' + esc(t("codeTitle")) + '</label><input id="cp-code" type="text" inputmode="numeric" maxlength="6" dir="ltr" style="text-align:center;font-size:20px;letter-spacing:6px" placeholder="' + escAttr(t("codePh")) + '">' +
+        '<div id="cp-err" class="err-msg"></div>' +
+        '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
+        '<button class="btn-accent" id="cp-verify" style="flex:2">' + esc(t("verifyCodeBtn")) + "</button></div>" +
+        '<div style="text-align:center;margin-top:10px"><button class="link-btn" id="cp-resend">' + esc(t("codeResend")) + "</button></div></div></div>";
+    }
+    return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0">' + esc(t("changePassword")) + "</h2>" +
+      (hasPw ? '<label>' + esc(t("currentPassword")) + '</label><input id="cp-old" type="password" autocomplete="current-password">' : "") +
+      '<label>' + esc(t("newPassword")) + '</label><input id="cp-new" type="password" autocomplete="new-password">' +
+      '<label>' + esc(t("confirmPassword")) + '</label><input id="cp-confirm" type="password" autocomplete="new-password">' +
+      '<div id="cp-err" class="err-msg"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:14px"><button class="btn-ghost" id="modal-cancel" style="flex:1">' + esc(t("cancel")) + '</button>' +
+      '<button class="btn-accent" id="cp-send" style="flex:2">' + esc(t("sendCode")) + "</button></div></div></div>";
   }
   if (m.type === "avatarView") {
     return '<div class="avatar-lightbox" id="modal-back" role="dialog" aria-modal="true">' +
@@ -1364,9 +1562,58 @@ function bindModal() {
     var body = { name: $("#ep-name").value.trim(), bio: $("#ep-bio").value.trim(), location: $("#ep-loc").value.trim(), website: $("#ep-web").value.trim(), discoverableByEmail: $("#ep-disc").checked };
     var dob = $("#ep-dob").value; if (dob) body.birthDate = dob;
     var g = $("#ep-gender").value; if (g) body.gender = g;
+    var oldHandle = state.user && state.user.handle;
+    var hv = $("#ep-handle");
+    if (hv && !hv.disabled) { var clean = hv.value.trim().toLowerCase(); if (clean && clean !== oldHandle) body.handle = clean; }
     api("/api/profile", { method: "POST", body: body }).then(function (d) {
-      state.user = d.user; state.modal = null; render(); toast(t("profileUpdated"));
-    }).catch(function (e) { $("#ep-err").textContent = e.message; });
+      var changed = oldHandle && d.user.handle && d.user.handle !== oldHandle;
+      state.user = d.user; state.modal = null;
+      if (changed) { go("profile", d.user.handle); toast(t("usernameChanged")); }
+      else { render(); toast(t("profileUpdated")); }
+    }).catch(function (e) {
+      var el = $("#ep-err");
+      if (!el) return;
+      /* The server returns the next allowed date for the 30-day rule —
+         show it localized instead of the raw English message. */
+      if (e.data && e.data.nextChangeAt) { el.textContent = t("usernameNextChange").replace("{date}", fmtDate(e.data.nextChangeAt)); return; }
+      el.textContent = e.message;
+    });
+  };
+  var chpw = $("#ep-chpw");
+  if (chpw) chpw.onclick = function () { state.modal = { type: "changePassword", step: "form" }; render(); };
+  /* Change-password popup: map the few server errors to localized
+     strings; anything else is shown as the server wrote it. */
+  var cpErrText = function (e) {
+    if (e.status === 401) return t("wrongPassword");
+    if (e.status === 503) return t("emailNotConfigured");
+    if ((e.message || "").indexOf("too many wrong attempts") !== -1) return t("codeTooManyAttempts");
+    if ((e.message || "").indexOf("code is") === 0) return t("codeInvalid");
+    return e.message;
+  };
+  var cps = $("#cp-send");
+  if (cps) cps.onclick = function () {
+    var oldPw = $("#cp-old") ? $("#cp-old").value : "";
+    var np = $("#cp-new").value, cf = $("#cp-confirm").value;
+    if (np.length < 8) { $("#cp-err").textContent = t("passwordTooShort"); return; }
+    if (np !== cf) { $("#cp-err").textContent = t("passwordsMismatch"); return; }
+    api("/api/auth/change-password/request-code", { method: "POST", body: { currentPassword: oldPw, newPassword: np, confirmPassword: cf } }).then(function () {
+      state.modal = { type: "changePassword", step: "code", oldPw: oldPw, newPw: np, confirmPw: cf };
+      render();
+    }).catch(function (e) { var el = $("#cp-err"); if (el) el.textContent = cpErrText(e); });
+  };
+  var cpv = $("#cp-verify");
+  if (cpv) cpv.onclick = function () {
+    var m = state.modal;
+    var code = $("#cp-code").value.trim();
+    if (!/^\d{6}$/.test(code)) { $("#cp-err").textContent = t("codeInvalid"); return; }
+    api("/api/auth/change-password/verify-code", { method: "POST", body: { code: code, currentPassword: m.oldPw, newPassword: m.newPw, confirmPassword: m.confirmPw } }).then(function () {
+      state.modal = null; render(); toast(t("passwordChanged"));
+    }).catch(function (e) { var el = $("#cp-err"); if (el) el.textContent = cpErrText(e); });
+  };
+  var cpr = $("#cp-resend");
+  if (cpr) cpr.onclick = function () {
+    var m = state.modal;
+    api("/api/auth/change-password/request-code", { method: "POST", body: { currentPassword: m.oldPw, newPassword: m.newPw, confirmPassword: m.confirmPw } }).then(function () { toast(t("codeSentTo")); }).catch(function (e) { var el = $("#cp-err"); if (el) el.textContent = cpErrText(e); });
   };
 }
 /* Crop editor bindings: drag (mouse + touch via pointer events) to move,
@@ -2238,7 +2485,7 @@ async function pollFeed(tab) {
 
 /* ---------- compose (X-style floating modal) ---------- */
 function freshCompose() {
-  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "", communityId: null, quote: null };
+  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "", gifOpen: false, communityId: null, quote: null };
 }
 /* The composer is a centered floating modal over the current view (like X
    on the web) — it never navigates away from the feed. state.composeOpen
@@ -2346,6 +2593,10 @@ function renderComposeModal() {
       '<div class="emoji-cat-title" id="cp-emoji-title">' + esc(emojiTitleText(c)) + "</div>" +
       '<div class="emoji-grid" id="cp-emoji-grid">' + emojiGridHtml(c) + "</div>" +
       "</div>" : "") +
+    (c.gifOpen ? '<div class="gif-picker" id="cp-gif-picker">' +
+      '<div class="gif-cat-title">' + esc(t("gifPick")) + "</div>" +
+      '<div class="gif-grid" id="cp-gif-grid">' + gifGridHtml() + "</div>" +
+      "</div>" : "") +
     '<div class="toggle-row"><span>' + esc(t("schedule")) + '</span><input type="checkbox" id="cp-sched-on" ' + (c.scheduledDate || c.scheduledTime ? "checked" : "") + "></div>" +
     '<div id="cp-sched" class="' + ((c.scheduledDate || c.scheduledTime) ? "" : "hidden") + '"><div class="sched-row"><input type="date" id="cp-date" value="' + escAttr(c.scheduledDate) + '"><input type="time" id="cp-time" value="' + escAttr(c.scheduledTime) + '"></div></div>' +
     '<label>' + esc(t("disclose")) + "</label>" +
@@ -2356,7 +2607,7 @@ function renderComposeModal() {
     '<div class="compose-modal-foot"><div class="compose-tools">' +
     '<input type="file" id="cp-file" accept="image/*" multiple class="hidden">' +
     '<button class="tool-btn" id="cp-img" title="' + escAttr(t("addImages")) + '">' + ICONS.image + "</button>" +
-    '<button class="tool-btn" disabled title="' + escAttr(t("gifSoon")) + '">' + ICONS.gif + "</button>" +
+    '<button class="tool-btn' + (c.gifOpen ? " on" : "") + '" id="cp-gif" title="' + escAttr(t("gif")) + '">' + ICONS.gif + "</button>" +
     '<button class="tool-btn' + (c.type === "poll" ? " on" : "") + '" id="cp-poll" title="' + escAttr(t("typePoll")) + '">' + ICONS.poll + "</button>" +
     '<button class="tool-btn' + (c.emojiOpen ? " on" : "") + '" id="cp-emoji" title="' + escAttr(t("emoji")) + '">' + ICONS.smile + "</button>" +
     '<button class="tool-btn" id="cp-sched-btn" title="' + escAttr(t("schedule")) + '">' + ICONS.clock + "</button>" +
@@ -2373,12 +2624,12 @@ function renderComposeModal() {
      stray rerender while the request is in flight. */
   root.addEventListener("click", function (ev) {
     var cc = state.compose;
-    if (!cc || !cc.emojiOpen) return;
+    if (!cc || (!cc.emojiOpen && !cc.gifOpen)) return;
     var tg = ev.target;
     if (!tg || !tg.closest) return;
-    if (tg.closest("#cp-emoji-picker") || tg.closest("#cp-emoji")) return;
+    if (tg.closest("#cp-emoji-picker") || tg.closest("#cp-emoji") || tg.closest("#cp-gif-picker") || tg.closest("#cp-gif")) return;
     if (tg.closest("button, input, textarea, select, a, label")) return;
-    cc.emojiOpen = false; rerenderModal();
+    cc.emojiOpen = false; cc.gifOpen = false; rerenderModal();
   });
   var back = $("#compose-modal-back");
   back.onclick = function (ev) { if (ev.target === back) closeCompose(); };
@@ -2406,7 +2657,10 @@ function renderComposeModal() {
   $("#cp-sched-btn").onclick = function () { schedOn.checked = !schedOn.checked; schedOn.dispatchEvent(new Event("change")); };
   $("#cp-poll").onclick = function () { c.type = c.type === "poll" ? "text" : "poll"; c.content = $("#cp-content").value; rerenderModal(); };
   var emBtn = $("#cp-emoji");
-  if (emBtn) emBtn.onclick = function () { c.content = $("#cp-content").value; c.emojiOpen = !c.emojiOpen; rerenderModal(); };
+  if (emBtn) emBtn.onclick = function () { c.content = $("#cp-content").value; c.emojiOpen = !c.emojiOpen; if (c.emojiOpen) c.gifOpen = false; rerenderModal(); };
+  var gifBtn = $("#cp-gif");
+  if (gifBtn) gifBtn.onclick = function () { c.content = $("#cp-content").value; c.gifOpen = !c.gifOpen; if (c.gifOpen) { c.emojiOpen = false; loadGifPack(c); } rerenderModal(); };
+  bindGifGrid(c);
   var emSearch = $("#cp-emoji-search");
   if (emSearch) emSearch.addEventListener("input", function (ev) { c.emojiQuery = ev.target.value; refreshEmojiGrid(c); });
   $$("[data-ecat]").forEach(function (b) {
@@ -3819,7 +4073,7 @@ function render() {
   if (state.view !== "home") stopFeedPoll();
   if (state.view !== "chat") stopDmPoll();
   var oldModal = document.getElementById("compose-modal-root"); if (oldModal) oldModal.remove();
-  if (!state.user) { state.composeOpen = false; if (state.view === "2fa" && state.twoFaChallenge) renderTwoFactor(state.twoFaChallenge); else if (state.view === "signup") renderSignup(); else renderLogin(); return; }
+  if (!state.user) { state.composeOpen = false; if (state.view === "2fa" && state.twoFaChallenge) renderTwoFactor(state.twoFaChallenge); else if (state.view === "signup") renderSignup(); else if (state.view === "forgot") renderForgot(); else if (state.view === "reset") renderReset(state.viewParam); else renderLogin(); return; }
   if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
   if (state.view === "wizard") { renderWizard(); return; }
   /* Legacy "compose" view (e.g. a stale in-memory state): the full-page
