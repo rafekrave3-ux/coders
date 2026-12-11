@@ -167,7 +167,7 @@ app.use((req, res, next) => {
   // Framing + CSP (audit medium): the app has inline scripts/styles, so
   // 'unsafe-inline' stays for now — documented, not ideal.
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
   next();
 });
 
@@ -450,7 +450,7 @@ async function enrichPosts(posts, viewer) {
     needsViewerFollowing ? db.getFollowingIds(viewerId).then((arr) => new Set(arr)) : Promise.resolve(null),
     followAuthors.length ? db.getFollowingIdsBulk(followAuthors) : Promise.resolve(null),
     db.getPostViewCounts(ids),
-    // Pets temporarily hidden (PETS_ENABLED off): don't even fetch pet
+    // Pets switch off: don't even fetch pet
     // rows, so the feed carries no author.pet and no badge can render.
     PETS_ENABLED ? db.getPetsByUserIds(authorIds) : Promise.resolve([]),
   ]);
@@ -1807,7 +1807,7 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
     db.listLinks(user.id),
     isOwner ? db.listInterests(user.id) : Promise.resolve([]),
     req.user ? db.isFollowing(req.user.id, user.id) : Promise.resolve(false),
-    // Pets temporarily hidden (PETS_ENABLED off): profile carries no pet.
+    // Pets switch off: profile carries no pet.
     PETS_ENABLED ? db.getPetByUserId(user.id) : Promise.resolve(null),
   ]);
   const visMap = isOwner ? null : await photoVisibilityMap(db, req.user?.id || null, [user]);
@@ -2745,15 +2745,15 @@ app.get('/api/gif/:id', (req, res) => {
 });
 
 // ---- pets (الحيوان الأليف) ----
-// Four round pets, embedded as base64 in lib/pet-pack.js — same
+// Six round pets, embedded as base64 in lib/pet-pack.js — same
 // text-only-repo pattern as the GIF pack. Public assets, no auth.
 // GET /api/pets lists id + labels (no base64); GET /api/pet/:id serves
 // the bytes as image/webp, immutable cache.
 // Stats decay server-side from last_updated (lib/pets.js) — never from
 // the user's device clock. One pet per user.
 //
-// TEMPORARILY HIDDEN (2026-12-11): petsGate 404s every pet endpoint
-// while PETS_ENABLED is off (see lib/pets.js). Code/data stay intact.
+// petsGate 404s every pet endpoint while PETS_ENABLED is off
+// (see lib/pets.js); the switch is ON since the 3D pet shipped.
 const petsGate = (req, res, next) => (PETS_ENABLED ? next() : bad(res, 404, 'not found'));
 const PET_PACK_MAP = new Map(PET_PACK.map((g) => [g.id, Buffer.from(g.b64, 'base64')]));
 app.get('/api/pets', petsGate, (req, res) => {

@@ -6,6 +6,8 @@ Sources: assets-src/pets/*.webp — the four round, chubby pets:
   - cat.webp: orange cat, green eyes, blue collar
   - dog.webp: brown dog, blue collar with bone tag
   - fox.webp: orange fox, white chest
+  - turtle.webp: green turtle, spotted shell, sprout on head
+  - bear.webp: brown bear, cream muzzle and belly
   - robot.webp: mini Koby — teal robot, orange accents
 All 512x512, white background, under 200KB each (they are ~9-18KB).
 
@@ -28,6 +30,8 @@ PETS = [
     ('cat', 'cat.webp', 'قطة', 'Cat'),
     ('dog', 'dog.webp', 'كلب', 'Dog'),
     ('fox', 'fox.webp', 'ثعلب', 'Fox'),
+    ('turtle', 'turtle.webp', 'سلحفاة', 'Turtle'),
+    ('bear', 'bear.webp', 'دب', 'Bear'),
     ('robot', 'robot.webp', 'روبي الروبوت', 'Ruby the Robot'),
 ]
 
@@ -55,7 +59,7 @@ def main():
 
     lines = []
     lines.append('// GENERATED — do not edit by hand. Run: python3 tools/prepare-pet-pack.py')
-    lines.append('// Coders pet pack: the four round pets (see tools/prepare-pet-pack.py')
+    lines.append('// Coders pet pack: the six round pets (see tools/prepare-pet-pack.py')
     lines.append('// for the sources). Served at GET /api/pets (list) and GET /api/pet/:id (bytes).')
     lines.append("export const PET_PACK_MIME = 'image/webp';")
     lines.append('export const PET_PACK = [')

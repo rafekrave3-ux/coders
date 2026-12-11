@@ -1,14 +1,13 @@
 // Coders (كودرز) — pet tests (local JSON driver, fresh DATA_DIR).
 //
-// Pets are TEMPORARILY HIDDEN in production (PETS_ENABLED off — see
-// lib/pets.js). This suite therefore runs in two phases:
-//   1. Feature ON (PETS_ENABLED=1 in the test server env): the full
-//      flow below, proving the feature still works when re-enabled.
-//   2. Feature OFF (server restarted on the SAME data dir without the
-//      env flag): every pet endpoint 404s, the feed carries no
+// Pets are LIVE with the real 3D pet (PETS_ENABLED on in server +
+// client — see lib/pets.js). This suite runs in two phases:
+//   1. Feature ON (the production default): the full flow below,
+//      including all six pets and the lazy 3D card checks.
+//   2. Feature OFF (server restarted on the SAME data dir with
+//      PETS_ENABLED=0): every pet endpoint 404s, the feed carries no
 //      author.pet, profiles carry pet:null — existing pet data stays
-//      in the DB, just invisible. Client static checks pin the
-//      mirrored PETS_ENABLED=false and its gates.
+//      in the DB, just invisible. The gate still works if ever needed.
 //
 // Flow covered (phase 1): GET /api/pets (list) -> GET /api/pet/:id
 // (real WebP bytes) -> choose (invalid type 400, valid saves + stats
@@ -22,7 +21,8 @@
 // -> no-pet user (404s, null states) -> unauth 401s -> client static
 // checks: avatar badge, CSS animations, sounds only from taps (no
 // autoplay), ar/en parity, light/dark + mobile rules, version bumps
-// (css v26, i18n v18, app v32, cache v5).
+// (css v27, i18n v19, app v33, cache v6), lazy Three.js loading with
+// image fallback, one-canvas + pause/cleanup performance rules.
 //
 // Run: npm test   (starts the server on a test port, runs, kills it)
 import { spawn } from 'node:child_process';
@@ -92,8 +92,8 @@ async function main() {
     s.stderr.on('data', (d) => { serverLog += d; });
     return s;
   }
-  // Phase 1: feature ON in the test env only (production flag is off).
-  let server = startServer({ PETS_ENABLED: '1' });
+  // Phase 1: feature ON — the production default, no env override.
+  let server = startServer({});
   try {
     check('server starts', await waitHealth());
     if (!serverLog.includes('listening')) console.log(serverLog.slice(0, 500));
@@ -111,10 +111,10 @@ async function main() {
     // --- pet pack (public assets) ---
     const list = await api('GET', '/api/pets');
     const pets = list.json?.pets || [];
-    check('GET /api/pets lists the 4 pets', list.status === 200 && pets.length === 4, `got ${pets.length}`);
-    check('pack ids are cat/dog/fox/robot', ['cat', 'dog', 'fox', 'robot'].every((id) => pets.some((p) => p.id === id)), pets.map((p) => p.id).join(','));
+    check('GET /api/pets lists the 6 pets', list.status === 200 && pets.length === 6, `got ${pets.length}`);
+    check('pack ids are cat/dog/fox/turtle/bear/robot', ['cat', 'dog', 'fox', 'turtle', 'bear', 'robot'].every((id) => pets.some((p) => p.id === id)), pets.map((p) => p.id).join(','));
     check('pack items carry ar + en, no base64', pets.every((p) => p.ar && p.en) && !JSON.stringify(list.json).includes('base64'));
-    for (const id of ['cat', 'dog', 'fox', 'robot']) {
+    for (const id of ['cat', 'dog', 'fox', 'turtle', 'bear', 'robot']) {
       const r = await fetch(`${BASE}/api/pet/${id}`);
       const buf = Buffer.from(await r.arrayBuffer());
       check(`GET /api/pet/${id} serves a small WebP`, r.status === 200
@@ -226,6 +226,15 @@ async function main() {
     check('alice shows her pet again', shown.status === 200 && shown.json?.pet?.hidden === false);
     check('shown pet: back on the profile for bob', (await api('GET', '/api/profile/alice', bob.token)).json?.pet?.type === 'dog');
     check('shown pet: bob feed hits the 1h cooldown again (not 404)', (await api('POST', '/api/pets/alice/feed', bob.token, {})).status === 429);
+    const chTurtle = await api('POST', '/api/pets/choose', alice.token, { type: 'turtle' });
+    check('choose turtle works (new pet)', chTurtle.status === 200 && chTurtle.json?.pet?.type === 'turtle'
+      && chTurtle.json?.pet?.image === '/api/pet/turtle', JSON.stringify(chTurtle.json?.pet));
+    const chBear = await api('POST', '/api/pets/choose', alice.token, { type: 'bear' });
+    check('choose bear works (new pet)', chBear.status === 200 && chBear.json?.pet?.type === 'bear'
+      && chBear.json?.pet?.image === '/api/pet/bear', JSON.stringify(chBear.json?.pet));
+    const chBack = await api('POST', '/api/pets/choose', alice.token, { type: 'dog' });
+    check('changing back to dog keeps XP + visibility', chBack.status === 200 && chBack.json?.pet?.type === 'dog'
+      && chBack.json?.pet?.xp === 35 && chBack.json?.pet?.hidden === false, JSON.stringify(chBack.json?.pet));
 
     // --- client static checks ---
     const appJs = await fs.readFile(path.join(ROOT, 'public', 'app.js'), 'utf8');
@@ -237,23 +246,45 @@ async function main() {
     check('client: chooser modal + profile card + settings change exist', appJs.includes('petChoose') && appJs.includes('petCardHtml') && appJs.includes('pet-settings-change'));
     const loadMyPetBody = appJs.slice(appJs.indexOf('function loadMyPet'), appJs.indexOf('function loadMyPet') + 600);
     check('client: loading my pet never re-renders the feed (cheap polling intact)', !loadMyPetBody.includes('render()') && loadMyPetBody.includes('showModalOnly'));
-    check('client: pet states (idle/happy/eat/play/sleep/sad) have CSS animations', ['pet-anim-idle', 'pet-anim-happy', 'pet-anim-eating', 'pet-anim-playing', 'pet-anim-sleepy', 'pet-anim-sad'].every((c) => css.includes(c)));
+    check('client: profile card is a real 3D stage with image fallback (no CSS picture pet)', appJs.includes('pet-stage pet-3d-stage')
+      && appJs.includes('class="pet-3d-fallback"') && css.includes('.pet-3d-canvas') && css.includes('.pet-stage.pet-3d-ready .pet-3d-fallback{display:none}')
+      && !appJs.includes('pet-walker') && !css.includes('@keyframes pet-walk') && !css.includes('.pet-wag'));
     check('client: avatar pet badge is animated (not a still picture)', appJs.includes('class="avatar-pet pet-anim-badge"') && css.includes('@keyframes pet-badge-hop') && css.includes('.pet-anim-badge{animation:pet-badge-hop'));
     const petSettingsBody = appJs.slice(appJs.indexOf('function petSettingsHtml'), appJs.indexOf('function petSettingsHtml') + 900);
-    check('client: settings pet image is animated too', petSettingsBody.includes('class="pet-anim-idle"'));
-    check('client: idle motion is clearly visible (walk sway + 11px bob, fast)', css.includes('@keyframes pet-bob{0%,100%{transform:translate(-4px,0) rotate(-7deg)}25%{transform:translate(0,-11px)')
-      && css.includes('.pet-anim-idle{animation:pet-bob 1.15s'));
-    check('client: happy/eat/play motion is strong (19px hop, squash, 23px play jump)', css.includes('translateY(-19px) scale(1.13)')
-      && css.includes('@keyframes pet-play') && css.includes('translate(-5px,-23px)')
-      && css.includes('.pet-anim-playing{animation:pet-play .55s'));
-    check('client: feed/play taps actually trigger eating/playing motion', appJs.includes('petAnimate("pet-anim-eating")') && appJs.includes('petAnimate("pet-anim-playing")') && appJs.includes('function petAnimate'));
-    check('client: chooser pets are animated too', appJs.includes('pet-choose-card"><img class="pet-anim-idle"'));
-    check('client: reduced-motion still disables every pet animation', css.includes('@media (prefers-reduced-motion:reduce){.pet-anim-idle')
-      && css.includes('.pet-walker,.pet-wag,.pet-heart,.pet-tear{animation:none}'));
+    check('client: settings pet image hops lightly (badge style)', petSettingsBody.includes('class="pet-anim-badge"'));
+    check('client: feed/play taps trigger 3D reactions + hearts', appJs.includes('petReact("eat")') && appJs.includes('petReact("play")')
+      && appJs.includes('function petReact') && appJs.includes('pet3dPendingAction'));
+    check('client: chooser lists all six pets with badge images', appJs.includes('var PET_TYPES = ["cat", "dog", "fox", "turtle", "bear", "robot"];')
+      && appJs.includes('pet-choose-card"><img class="pet-anim-badge"')
+      && i18nJs.includes('petTurtle: "سلحفاة"') && i18nJs.includes('petBear: "دب"')
+      && i18nJs.includes('petTurtle: "Turtle"') && i18nJs.includes('petBear: "Bear"'));
+    check('client: reduced-motion keeps the fallback image (no 3D mount)', appJs.includes('prefers-reduced-motion: reduce')
+      && appJs.includes('stage.dataset.pet3d = "fallback"')
+      && css.includes('@media (prefers-reduced-motion:reduce){.pet-anim-badge,.pet-heart{animation:none}'));
+    const pet3dJs = await fs.readFile(path.join(ROOT, 'public', 'pet3d.js'), 'utf8');
+    check('3d: Three.js loads lazily from jsDelivr only inside pet3d mount path', pet3dJs.includes('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js')
+      && pet3dJs.includes('import(THREE_URL)') && appJs.includes('sc.src = "/pet3d.js?v=1"')
+      && !indexHtml.includes('pet3d') && !indexHtml.includes('three'));
+    check('3d: script load failure falls back to the image, never an error', appJs.includes('pet3d load failed')
+      && appJs.includes('CDN/WebGL failure: the fallback image stays'));
+    check('3d: one canvas max + full cleanup on navigation/refresh', pet3dJs.includes('if (active) active.destroy();')
+      && pet3dJs.includes('renderer.dispose()') && pet3dJs.includes('forceContextLoss')
+      && appJs.includes('function destroyPet3D()') && appJs.includes('function render() {\n  destroyPet3D();'));
+    check('3d: rendering pauses off-screen and in hidden tabs', pet3dJs.includes('IntersectionObserver')
+      && pet3dJs.includes('visibilitychange') && pet3dJs.includes('document.hidden'));
+    check('3d: pixel ratio capped for mobile performance', pet3dJs.includes('Math.min(window.devicePixelRatio || 1, 1.75)'));
+    check('3d: all six procedural species exist (incl. turtle shell + Koby robot)', ['cat:', 'dog:', 'fox:', 'turtle:', 'bear:', 'robot:'].every((k) => pet3dJs.includes(k))
+      && pet3dJs.includes('spotted shell') && pet3dJs.includes('Coders') && pet3dJs.includes('"</>"'));
+    check('3d: feet stand ON the ground (not sunk), tail is segmented', pet3dJs.includes('foot bottom lands at y')
+      && pet3dJs.includes('tailSegs') && pet3dJs.includes('nested segments'));
+    check('3d: moods + reactions (walk/wag/hearts bowl/tear/Zzz/drag/tap)', pet3dJs.includes('function react(kind)')
+      && pet3dJs.includes('bowl.visible = true') && pet3dJs.includes('tear.visible = sad')
+      && pet3dJs.includes('zzz.forEach') && pet3dJs.includes('pointerdown') && pet3dJs.includes('wasTap'));
+    check('3d: CSP allows the jsDelivr script origin only', (await fs.readFile(path.join(ROOT, 'app.js'), 'utf8')).includes("script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net"));
     check('client: pet speech covers mood + time of day', ['petLineHungry', 'petLineHappy', 'petLineSleepy', 'petHelloMorning', 'petHelloNight'].every((k) => appJs.includes(k)));
     const soundCalls = appJs.split('\n').filter((l) => l.includes('petSound('));
     check('client: sounds only fire from tap handlers (no autoplay)', soundCalls.length > 0
-      && soundCalls.every((l) => l.includes('onclick') || l.includes('function petSound')),
+      && soundCalls.every((l) => l.includes('onclick') || l.includes('function petSound') || l.includes('onTap:')),
       soundCalls.map((l) => l.trim().slice(0, 80)).join(' | '));
     const petSoundBody = appJs.slice(appJs.indexOf('function petSound'), appJs.indexOf('function petSound') + 2000);
     check('client: AudioContext is created only inside petSound (pet sounds)', petSoundBody.includes('AudioContext')
@@ -264,8 +295,8 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v26, i18n v18, app v32', indexHtml.includes('/style.css?v=26') && indexHtml.includes('/i18n.js?v=18') && indexHtml.includes('/app.js?v=32'));
-    check('sw: cache v5 + versioned shell', swJs.includes('coders-pwa-v5') && swJs.includes('/style.css?v=26') && swJs.includes('/app.js?v=32'));
+    check('versions bumped: css v27, i18n v19, app v33', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=33'));
+    check('sw: cache v6 + versioned shell', swJs.includes('coders-pwa-v6') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=33') && swJs.includes('/i18n.js?v=19'));
     const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
     check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
       && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
@@ -275,39 +306,38 @@ async function main() {
     check('client: chooser opens via modal injection, closes without render', appJs.includes('function openPetChooser() { if (!PETS_ENABLED) return; state.modal = { type: "petChoose" }; showModalOnly(); }')
       && appJs.includes('m.type === "petChoose") { var back = $("#modal-back"); if (back) back.remove(); return; }'));
     check('client: mute toggles its label in place', bindPetCardBody.includes('muteBtn.textContent'));
-    check('client: big pet walks back and forth across the card (flip at ends)', appJs.includes('class="pet-stage"') && appJs.includes('class="pet-walker"')
-      && css.includes('@keyframes pet-walk') && css.includes('left:calc(100% - 102px)') && css.includes('scaleX(-1)'));
-    check('client: tail-wag wiggle, fast when happy/fed/played', css.includes('@keyframes pet-wag') && css.includes('.pet-wag-fast{animation-duration:.32s}')
-      && appJs.includes('pet-wag-fast'));
-    check('client: hearts/stars float up on feed/play', appJs.includes('function petBurst') && appJs.includes('petBurst();')
+    check('client: hearts/stars float up on feed/play/tap', appJs.includes('function petBurst') && appJs.includes('petBurst();')
       && css.includes('@keyframes pet-float') && css.includes('.pet-heart'));
-    check('client: sad pet droops, desaturates and sheds a tear', css.includes('filter:grayscale(45%)')
-      && appJs.includes('class="pet-tear"') && css.includes('@keyframes pet-tear'));
+    check('client: 3D card mounts on profile bind (owner + visitor alike)', appJs.includes('if (pet) mountPet3D(pet);')
+      && appJs.includes('function mountPet3D(pet)'));
     check('client: hide/show button in card + settings, ar/en strings', appJs.includes('id="pet-visibility"')
       && appJs.includes('id="pet-settings-visibility"') && appJs.includes('/api/pets/visibility')
       && i18nJs.includes('إخفاء الحيوان عن الجميع') && i18nJs.includes('Hide pet from everyone')
       && i18nJs.includes('إظهار الحيوان للجميع') && i18nJs.includes('Show pet to everyone'));
     const hiddenMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-11-pets-hidden.sql'), 'utf8');
     check('migration: hidden column, default false', hiddenMigration.includes('add column if not exists hidden boolean not null default false'));
+    const sixMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-11-pets-turtle-bear.sql'), 'utf8');
+    check('migration: pet_type widened to six (drop-if-exists + add)', sixMigration.includes('drop constraint if exists user_pets_pet_type_check')
+      && sixMigration.includes("check (pet_type in ('cat', 'dog', 'fox', 'turtle', 'bear', 'robot'))"));
     check('index: Google verification meta untouched', indexHtml.includes('google-site-verification'));
     check('index: viewport meta present (mobile)', indexHtml.includes('width=device-width'));
     const migration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-11-pets.sql'), 'utf8');
     check('migration: user_pets + pet_feeds with RLS + 1h-cooldown index', migration.includes('create table if not exists user_pets')
       && migration.includes('create table if not exists pet_feeds') && migration.includes('enable row level security'));
 
-    // --- feature switch: temporarily hidden (2026-12-11) ---
+    // --- feature switch: LIVE again with 3D (2026-12-11) ---
     const petsLib = await fs.readFile(path.join(ROOT, 'lib', 'pets.js'), 'utf8');
     const serverJs = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
-    check('switch: server PETS_ENABLED defaults OFF (env is test-only override)',
-      petsLib.includes("export const PETS_ENABLED = process.env.PETS_ENABLED === '1' || false;"));
+    check('switch: server PETS_ENABLED defaults ON (env 0 forces off)',
+      petsLib.includes("export const PETS_ENABLED = process.env.PETS_ENABLED !== '0';"));
     check('switch: every pet endpoint sits behind petsGate (404 while off)',
       (serverJs.match(/petsGate/g) || []).length >= 11
       && serverJs.includes("const petsGate = (req, res, next) => (PETS_ENABLED ? next() : bad(res, 404, 'not found'));"));
     check('switch: feed/profile skip pet data while off',
       serverJs.includes('PETS_ENABLED ? db.getPetsByUserIds(authorIds) : Promise.resolve([])')
       && serverJs.includes('PETS_ENABLED ? db.getPetByUserId(user.id) : Promise.resolve(null)'));
-    check('switch: client PETS_ENABLED is false (mirrored constant)',
-      appJs.includes('var PETS_ENABLED = false;'));
+    check('switch: client PETS_ENABLED is true (mirrored constant)',
+      appJs.includes('var PETS_ENABLED = true;'));
     check('switch: client gates badge/chooser/card/settings behind the flag',
       appJs.includes('var pt = PETS_ENABLED && user && user.pet && user.pet.type;')
       && appJs.includes('if (!PETS_ENABLED || !state.user) return;')
@@ -321,7 +351,7 @@ async function main() {
     // in the DB — it must be completely invisible, nothing deleted) ---
     server.kill();
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(5000)]);
-    server = startServer({ PETS_ENABLED: '' });
+    server = startServer({ PETS_ENABLED: '0' });
     check('phase 2: server restarts with pets off', await waitHealth());
     check('off: GET /api/pets 404s', (await api('GET', '/api/pets')).status === 404);
     check('off: GET /api/pet/cat 404s (image too)', (await api('GET', '/api/pet/cat')).status === 404);
