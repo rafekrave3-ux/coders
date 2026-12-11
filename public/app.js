@@ -185,7 +185,7 @@ var LOCK_SVG = '<svg class="lock-ic" viewBox="0 0 24 24" aria-hidden="true"><pat
    Rafiq approved the demo: «ضيفه للموقع ده حلو»). Mirror of
    PETS_ENABLED in lib/pets.js. Flipping both back to false hides the
    whole feature again without deleting anything. */
-var PETS_ENABLED = true;
+var PETS_ENABLED = false;
 function avatarHtml(user, cls) {
   var inner;
   if (user && user.avatar) {

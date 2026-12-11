@@ -92,8 +92,9 @@ async function main() {
     s.stderr.on('data', (d) => { serverLog += d; });
     return s;
   }
-  // Phase 1: feature ON — the production default, no env override.
-  let server = startServer({});
+  // Phase 1: feature ON via env (production default is OFF — hidden
+  // at Rafiq's request 2026-12-11; phase 2 proves the default hides it).
+  let server = startServer({ PETS_ENABLED: '1' });
   try {
     check('server starts', await waitHealth());
     if (!serverLog.includes('listening')) console.log(serverLog.slice(0, 500));
@@ -296,8 +297,8 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v27, i18n v19, app v35', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=35'));
-    check('sw: cache v8 + versioned shell', swJs.includes('coders-pwa-v8') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=35') && swJs.includes('/i18n.js?v=19'));
+    check('versions bumped: css v27, i18n v19, app v36', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=36'));
+    check('sw: cache v9 + versioned shell', swJs.includes('coders-pwa-v9') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=36') && swJs.includes('/i18n.js?v=19'));
     const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
     check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
       && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
@@ -326,19 +327,19 @@ async function main() {
     check('migration: user_pets + pet_feeds with RLS + 1h-cooldown index', migration.includes('create table if not exists user_pets')
       && migration.includes('create table if not exists pet_feeds') && migration.includes('enable row level security'));
 
-    // --- feature switch: LIVE again with 3D (2026-12-11) ---
+    // --- feature switch: HIDDEN again at Rafiq's request (2026-12-11) ---
     const petsLib = await fs.readFile(path.join(ROOT, 'lib', 'pets.js'), 'utf8');
     const serverJs = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
-    check('switch: server PETS_ENABLED defaults ON (env 0 forces off)',
-      petsLib.includes("export const PETS_ENABLED = process.env.PETS_ENABLED !== '0';"));
+    check('switch: server PETS_ENABLED defaults OFF (env 1 forces on for tests)',
+      petsLib.includes("export const PETS_ENABLED = process.env.PETS_ENABLED === '1' || false;"));
     check('switch: every pet endpoint sits behind petsGate (404 while off)',
       (serverJs.match(/petsGate/g) || []).length >= 11
       && serverJs.includes("const petsGate = (req, res, next) => (PETS_ENABLED ? next() : bad(res, 404, 'not found'));"));
     check('switch: feed/profile skip pet data while off',
       serverJs.includes('PETS_ENABLED ? db.getPetsByUserIds(authorIds) : Promise.resolve([])')
       && serverJs.includes('PETS_ENABLED ? db.getPetByUserId(user.id) : Promise.resolve(null)'));
-    check('switch: client PETS_ENABLED is true (mirrored constant)',
-      appJs.includes('var PETS_ENABLED = true;'));
+    check('switch: client PETS_ENABLED is false (mirrored constant)',
+      appJs.includes('var PETS_ENABLED = false;'));
     check('switch: client gates badge/chooser/card/settings behind the flag',
       appJs.includes('var pt = PETS_ENABLED && user && user.pet && user.pet.type;')
       && appJs.includes('if (!PETS_ENABLED || !state.user) return;')
@@ -348,11 +349,12 @@ async function main() {
       && appJs.includes('if (PETS_ENABLED) bindPetSettings();')
       && appJs.includes('if (m.type === "petChoose" && PETS_ENABLED) {'));
 
-    // --- phase 2: feature OFF on the same data (alice still HAS a pet
-    // in the DB — it must be completely invisible, nothing deleted) ---
+    // --- phase 2: feature OFF on the same data, production default
+    // (no env override — alice still HAS a pet in the DB, it must be
+    // completely invisible, nothing deleted) ---
     server.kill();
     await Promise.race([new Promise((r) => server.once('exit', r)), sleep(5000)]);
-    server = startServer({ PETS_ENABLED: '0' });
+    server = startServer({});
     check('phase 2: server restarts with pets off', await waitHealth());
     check('off: GET /api/pets 404s', (await api('GET', '/api/pets')).status === 404);
     check('off: GET /api/pet/cat 404s (image too)', (await api('GET', '/api/pet/cat')).status === 404);
