@@ -188,6 +188,28 @@ async function main() {
     check('profile carries the pet (level + mood)', prof.status === 200 && prof.json?.pet?.type === 'dog'
       && prof.json?.pet?.level === 1 && typeof prof.json?.pet?.mood === 'string');
 
+    // --- hide / show the pet for everyone ---
+    check('visibility needs auth', (await api('POST', '/api/pets/visibility', null, { hidden: true })).status === 401);
+    check('visibility with no pet 404s', (await api('POST', '/api/pets/visibility', carol.token, { hidden: true })).status === 404);
+    const hid = await api('POST', '/api/pets/visibility', alice.token, { hidden: true });
+    check('alice hides her pet', hid.status === 200 && hid.json?.pet?.hidden === true, JSON.stringify(hid.json?.pet));
+    check('hidden pet: gone from profile for bob', (await api('GET', '/api/profile/alice', bob.token)).json?.pet === null);
+    check('hidden pet: owner still sees it on her profile', (await api('GET', '/api/profile/alice', alice.token)).json?.pet?.type === 'dog');
+    check('hidden pet: /api/pets/:handle is null for bob + guest', (await api('GET', '/api/pets/alice', bob.token)).json?.pet === null
+      && (await api('GET', '/api/pets/alice', null)).json?.pet === null);
+    check('hidden pet: owner still sees /api/pets/:handle', (await api('GET', '/api/pets/alice', alice.token)).json?.pet?.type === 'dog');
+    check('hidden pet: bob cannot feed it (404, no leak)', (await api('POST', '/api/pets/alice/feed', bob.token, {})).status === 404);
+    const feedHidden = await api('GET', '/api/feed', bob.token);
+    const mineHidden = (feedHidden.json?.posts || []).find((p) => p.id === post.json?.post?.id);
+    check('hidden pet: no avatar badge in the feed for bob', !mineHidden?.author?.pet, JSON.stringify(mineHidden?.author?.pet));
+    const feedOwn = await api('GET', '/api/feed', alice.token);
+    const mineOwn = (feedOwn.json?.posts || []).find((p) => p.id === post.json?.post?.id);
+    check('hidden pet: owner still gets her own badge', mineOwn?.author?.pet?.type === 'dog');
+    const shown = await api('POST', '/api/pets/visibility', alice.token, { hidden: false });
+    check('alice shows her pet again', shown.status === 200 && shown.json?.pet?.hidden === false);
+    check('shown pet: back on the profile for bob', (await api('GET', '/api/profile/alice', bob.token)).json?.pet?.type === 'dog');
+    check('shown pet: bob feed hits the 1h cooldown again (not 404)', (await api('POST', '/api/pets/alice/feed', bob.token, {})).status === 429);
+
     // --- client static checks ---
     const appJs = await fs.readFile(path.join(ROOT, 'public', 'app.js'), 'utf8');
     const i18nJs = await fs.readFile(path.join(ROOT, 'public', 'i18n.js'), 'utf8');
@@ -199,6 +221,18 @@ async function main() {
     const loadMyPetBody = appJs.slice(appJs.indexOf('function loadMyPet'), appJs.indexOf('function loadMyPet') + 600);
     check('client: loading my pet never re-renders the feed (cheap polling intact)', !loadMyPetBody.includes('render()') && loadMyPetBody.includes('showModalOnly'));
     check('client: pet states (idle/happy/eat/play/sleep/sad) have CSS animations', ['pet-anim-idle', 'pet-anim-happy', 'pet-anim-eating', 'pet-anim-playing', 'pet-anim-sleepy', 'pet-anim-sad'].every((c) => css.includes(c)));
+    check('client: avatar pet badge is animated (not a still picture)', appJs.includes('class="avatar-pet pet-anim-badge"') && css.includes('@keyframes pet-badge-hop') && css.includes('.pet-anim-badge{animation:pet-badge-hop'));
+    const petSettingsBody = appJs.slice(appJs.indexOf('function petSettingsHtml'), appJs.indexOf('function petSettingsHtml') + 900);
+    check('client: settings pet image is animated too', petSettingsBody.includes('class="pet-anim-idle"'));
+    check('client: idle motion is clearly visible (walk sway + 11px bob, fast)', css.includes('@keyframes pet-bob{0%,100%{transform:translate(-4px,0) rotate(-7deg)}25%{transform:translate(0,-11px)')
+      && css.includes('.pet-anim-idle{animation:pet-bob 1.15s'));
+    check('client: happy/eat/play motion is strong (19px hop, squash, 23px play jump)', css.includes('translateY(-19px) scale(1.13)')
+      && css.includes('@keyframes pet-play') && css.includes('translate(-5px,-23px)')
+      && css.includes('.pet-anim-playing{animation:pet-play .55s'));
+    check('client: feed/play taps actually trigger eating/playing motion', appJs.includes('petAnimate("pet-anim-eating")') && appJs.includes('petAnimate("pet-anim-playing")') && appJs.includes('function petAnimate'));
+    check('client: chooser pets are animated too', appJs.includes('pet-choose-card"><img class="pet-anim-idle"'));
+    check('client: reduced-motion still disables every pet animation', css.includes('@media (prefers-reduced-motion:reduce){.pet-anim-idle')
+      && css.includes('.pet-walker,.pet-wag,.pet-heart,.pet-tear{animation:none}'));
     check('client: pet speech covers mood + time of day', ['petLineHungry', 'petLineHappy', 'petLineSleepy', 'petHelloMorning', 'petHelloNight'].every((k) => appJs.includes(k)));
     const soundCalls = appJs.split('\n').filter((l) => l.includes('petSound('));
     check('client: sounds only fire from tap handlers (no autoplay)', soundCalls.length > 0
@@ -213,8 +247,31 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v25, i18n v17, app v30', indexHtml.includes('/style.css?v=25') && indexHtml.includes('/i18n.js?v=17') && indexHtml.includes('/app.js?v=30'));
-    check('sw: cache v3 + versioned shell', swJs.includes('coders-pwa-v3') && swJs.includes('/style.css?v=25') && swJs.includes('/app.js?v=30'));
+    check('versions bumped: css v26, i18n v18, app v31', indexHtml.includes('/style.css?v=26') && indexHtml.includes('/i18n.js?v=18') && indexHtml.includes('/app.js?v=31'));
+    check('sw: cache v4 + versioned shell', swJs.includes('coders-pwa-v4') && swJs.includes('/style.css?v=26') && swJs.includes('/app.js?v=31'));
+    const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
+    check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
+      && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
+    const choosePetBody = appJs.slice(appJs.indexOf('function choosePet'), appJs.indexOf('function choosePet') + 1100);
+    check('client: choosing a pet closes + refreshes in place (no render)', !choosePetBody.includes('render()')
+      && choosePetBody.includes('refreshPetCard') && choosePetBody.includes('refreshPetSettings'));
+    check('client: chooser opens via modal injection, closes without render', appJs.includes('function openPetChooser() { state.modal = { type: "petChoose" }; showModalOnly(); }')
+      && appJs.includes('m.type === "petChoose") { var back = $("#modal-back"); if (back) back.remove(); return; }'));
+    check('client: mute toggles its label in place', bindPetCardBody.includes('muteBtn.textContent'));
+    check('client: big pet walks back and forth across the card (flip at ends)', appJs.includes('class="pet-stage"') && appJs.includes('class="pet-walker"')
+      && css.includes('@keyframes pet-walk') && css.includes('left:calc(100% - 102px)') && css.includes('scaleX(-1)'));
+    check('client: tail-wag wiggle, fast when happy/fed/played', css.includes('@keyframes pet-wag') && css.includes('.pet-wag-fast{animation-duration:.32s}')
+      && appJs.includes('pet-wag-fast'));
+    check('client: hearts/stars float up on feed/play', appJs.includes('function petBurst') && appJs.includes('petBurst();')
+      && css.includes('@keyframes pet-float') && css.includes('.pet-heart'));
+    check('client: sad pet droops, desaturates and sheds a tear', css.includes('filter:grayscale(45%)')
+      && appJs.includes('class="pet-tear"') && css.includes('@keyframes pet-tear'));
+    check('client: hide/show button in card + settings, ar/en strings', appJs.includes('id="pet-visibility"')
+      && appJs.includes('id="pet-settings-visibility"') && appJs.includes('/api/pets/visibility')
+      && i18nJs.includes('إخفاء الحيوان عن الجميع') && i18nJs.includes('Hide pet from everyone')
+      && i18nJs.includes('إظهار الحيوان للجميع') && i18nJs.includes('Show pet to everyone'));
+    const hiddenMigration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-11-pets-hidden.sql'), 'utf8');
+    check('migration: hidden column, default false', hiddenMigration.includes('add column if not exists hidden boolean not null default false'));
     check('index: Google verification meta untouched', indexHtml.includes('google-site-verification'));
     check('index: viewport meta present (mobile)', indexHtml.includes('width=device-width'));
     const migration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-11-pets.sql'), 'utf8');

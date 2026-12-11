@@ -195,7 +195,7 @@ function avatarHtml(user, cls) {
      A 24px circle — it never changes the avatar's own size or layout. */
   var pt = user && user.pet && user.pet.type;
   if (!pt) return inner;
-  return '<span class="avatar-with-pet ' + (cls || "") + '">' + inner + '<span class="avatar-pet" title="' + escAttr(petName(pt)) + '"><img src="/api/pet/' + escAttr(pt) + '" alt=""></span></span>';
+  return '<span class="avatar-with-pet ' + (cls || "") + '">' + inner + '<span class="avatar-pet pet-anim-badge" title="' + escAttr(petName(pt)) + '"><img src="/api/pet/' + escAttr(pt) + '" alt=""></span></span>';
 }
 /* ---------- pets (الحيوان الأليف) ---------- */
 var PET_TYPES = ["cat", "dog", "fox", "robot"];
@@ -203,6 +203,42 @@ var PET_NAMES = { cat: "petCat", dog: "petDog", fox: "petFox", robot: "petRobot"
 function petName(type) { return t(PET_NAMES[type] || "petCat"); }
 function petMoodClass(mood) { return { happy: "pet-anim-happy", hungry: "pet-anim-hungry", sad: "pet-anim-sad", sleepy: "pet-anim-sleepy" }[mood] || "pet-anim-idle"; }
 function petMoodLabel(mood) { return t({ hungry: "petMoodHungry", happy: "petMoodHappy", sleepy: "petMoodSleepy", sad: "petMoodSad" }[mood] || "petMoodIdle"); }
+/* Swap the big pet image to an action animation on the tap itself, so
+   eating/playing motion is seen immediately (before the API returns). */
+function petAnimate(cls) {
+  var img = document.querySelector(".pet-card img.pet-big");
+  if (!img) return;
+  img.classList.remove("pet-anim-idle", "pet-anim-happy", "pet-anim-eating", "pet-anim-playing", "pet-anim-sleepy", "pet-anim-hungry", "pet-anim-sad");
+  void img.offsetWidth;
+  img.classList.add(cls);
+  /* Tail-wag illusion: the whole body wiggles fast from the base, like a
+     wagging tail, while hearts/stars float up around the pet. */
+  var wag = document.querySelector(".pet-card .pet-wag");
+  if (wag) {
+    wag.classList.add("pet-wag-fast");
+    setTimeout(function () { wag.classList.remove("pet-wag-fast"); }, 1900);
+  }
+  petBurst();
+}
+/* Little hearts/stars that float up on feed/play (tap-only, like the
+   sounds; skipped entirely when the device asks for reduced motion). */
+function petBurst() {
+  try {
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    var fx = document.querySelector(".pet-card .pet-fx");
+    if (!fx) return;
+    for (var i = 0; i < 7; i++) {
+      var s = document.createElement("span");
+      s.className = "pet-heart";
+      s.textContent = i % 2 ? "★" : "♥";
+      s.style.left = (12 + Math.random() * 68) + "%";
+      s.style.color = i % 2 ? "#f5b301" : "#f43f5e";
+      s.style.animationDelay = (i * 70) + "ms";
+      fx.appendChild(s);
+      (function (el) { setTimeout(function () { el.remove(); }, 1700); })(s);
+    }
+  } catch (e) { /* decoration only — never break the action */ }
+}
 /* Speech: mood first, else a greeting by time of day (morning / afternoon
    / evening / night, from the user's own clock — display only, the
    server never trusts it for stats). */
@@ -248,8 +284,8 @@ function petSound(kind) {
 }
 /* Show the current state.modal without re-rendering the page: layout()
    would re-fetch the feed (a second full load with no since_id, which
-   also breaks the cheap-polling contract). The next render() picks the
-   modal up normally; closing it re-renders as usual. */
+   also breaks the cheap-polling contract) and the scroll would jump.
+   The pet chooser also CLOSES without a re-render (see closeModal). */
 function showModalOnly() {
   var root = $("#app");
   if (!root || $("#modal-back")) return;
@@ -266,20 +302,31 @@ function loadMyPet() {
     if (!state.petChooseDismissed) { state.modal = { type: "petChoose" }; showModalOnly(); }
   }).catch(function () { /* pet is optional — never block boot */ });
 }
+function openPetChooser() { state.modal = { type: "petChoose" }; showModalOnly(); }
 function choosePet(type) {
   api("/api/pets/choose", { method: "POST", body: { type: type } }).then(function (d) {
     state.myPet = d.pet;
     if (state.user) state.user.pet = { type: d.pet.type };
-    state.modal = null; render(); toast(t("saved"));
+    /* Close + refresh in place only: no full page re-render, scroll stays. */
+    state.modal = null;
+    var back = $("#modal-back"); if (back) back.remove();
+    $$(".avatar-pet img").forEach(function (img) { img.src = "/api/pet/" + d.pet.type; });
+    refreshPetSettings();
+    if (state.view === "profile" && state.user && (!state.viewParam || state.viewParam === state.user.handle)) {
+      refreshPetCard(d.pet, state.user.handle, true);
+    }
+    toast(t("saved"));
   }).catch(function (e) { toast(e.message); });
 }
 function petSettingsHtml() {
   var pet = state.myPet;
   if (!pet) return '<p class="muted small">' + esc(t("petNoPet")) + '</p>' +
     '<button class="btn-ghost" id="pet-settings-change">' + esc(t("petChooseFirst")) + '</button>';
-  return '<div style="display:flex;gap:10px;align-items:center"><img src="' + escAttr(pet.image || ("/api/pet/" + pet.type)) + '" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover">' +
+  return '<div style="display:flex;gap:10px;align-items:center"><img class="pet-anim-idle" src="' + escAttr(pet.image || ("/api/pet/" + pet.type)) + '" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover">' +
     '<div><b>' + esc(petName(pet.type)) + '</b> <span class="muted small">' + esc(t("petLevel")) + ' ' + pet.level + ' • ' + esc(petMoodLabel(pet.mood)) + '</span></div></div>' +
-    '<div style="margin-top:10px"><button class="btn-ghost" id="pet-settings-change">' + esc(t("petChange")) + '</button></div>';
+    (pet.hidden ? '<div class="muted small" style="margin-top:6px">' + esc(t("petHiddenNote")) + '</div>' : '') +
+    '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn-ghost" id="pet-settings-change">' + esc(t("petChange")) + '</button>' +
+    '<button class="btn-ghost" id="pet-settings-visibility">' + esc(t(pet.hidden ? "petShow" : "petHide")) + '</button></div>';
 }
 function petStatBar(label, value) {
   return '<div class="pet-stat"><div class="lbl"><span>' + esc(label) + '</span><span>' + value + '%</span></div>' +
@@ -294,9 +341,15 @@ function petCardHtml(pet, owner, isOwner) {
   var title = pet.title ? (pet.title[state.lang] || pet.title.ar || "") : "";
   var nextLevelXp = pet.level * 100;
   var xpInLevel = (pet.xp || 0) - (pet.level - 1) * 100;
-  var html = '<div class="pet-card"><div class="pet-card-top">' +
-    '<img class="pet-big ' + petMoodClass(pet.mood) + '" src="' + escAttr(pet.image || ("/api/pet/" + pet.type)) + '" alt="">' +
-    '<div class="pet-bubble">' + esc(petLine(pet)) + '</div></div>' +
+  var sad = pet.mood === "sad" || pet.mood === "hungry";
+  var html = '<div class="pet-card"><div class="pet-stage">' +
+    '<span class="pet-walker" data-mood="' + escAttr(pet.mood || "idle") + '">' +
+    '<span class="pet-wag' + (pet.mood === "happy" ? " pet-wag-fast" : "") + '">' +
+    '<img class="pet-big ' + petMoodClass(pet.mood) + '" src="' + escAttr(pet.image || ("/api/pet/" + pet.type)) + '" alt=""></span>' +
+    (sad ? '<span class="pet-tear" aria-hidden="true">💧</span>' : '') +
+    '<span class="pet-fx" aria-hidden="true"></span></span></div>' +
+    '<div class="pet-bubble">' + esc(petLine(pet)) + '</div>' +
+    (isOwner && pet.hidden ? '<div class="muted small" style="margin-top:8px">' + esc(t("petHiddenNote")) + '</div>' : '') +
     '<div style="margin-top:10px"><b>' + esc(petName(pet.type)) + '</b>' +
     (title ? '<span class="pet-title-badge">' + esc(title) + '</span>' : "") +
     ' <span class="muted small">' + esc(t("petLevel")) + ' ' + pet.level + ' • ' + esc(petMoodLabel(pet.mood)) + '</span></div>' +
@@ -308,13 +361,64 @@ function petCardHtml(pet, owner, isOwner) {
     html += '<button class="btn-accent" id="pet-feed">' + esc(t("petFeed")) + '</button>' +
       '<button class="btn-ghost" id="pet-play">' + esc(t("petPlay")) + '</button>' +
       '<button class="btn-ghost" id="pet-mute">' + esc(petMuted() ? t("petUnmute") : t("petMute")) + '</button>' +
-      '<button class="btn-ghost" id="pet-change">' + esc(t("petChange")) + '</button>';
+      '<button class="btn-ghost" id="pet-change">' + esc(t("petChange")) + '</button>' +
+      '<button class="btn-ghost" id="pet-visibility">' + esc(t(pet.hidden ? "petShow" : "petHide")) + '</button>';
   } else {
     html += '<button class="btn-accent" id="pet-feed-other">' + esc(t("petFeedOther")) + '</button>';
   }
   html += '</div>';
   if (isOwner) html += '<div id="pet-feed-log" style="margin-top:12px"><div class="muted small">' + esc(t("petFeedLog")) + '</div></div>';
   return html + '</div>';
+}
+/* Refresh ONLY the pet card in place (feed/play/hide/choose): the page
+   is never re-rendered, so the scroll position stays where it was. */
+function refreshPetCard(pet, handle, isOwner) {
+  var card = document.querySelector(".pet-card");
+  if (!card) return;
+  card.outerHTML = petCardHtml(pet, { handle: handle }, isOwner);
+  bindPetCard(handle, isOwner, pet);
+}
+function refreshPetSettings() {
+  var box = $("#pet-settings");
+  if (!box) return;
+  box.innerHTML = petSettingsHtml();
+  bindPetSettings();
+}
+function bindPetSettings() {
+  var ch = $("#pet-settings-change"); if (ch) ch.onclick = function () { openPetChooser(); };
+  var vis = $("#pet-settings-visibility"); if (vis) vis.onclick = function () { togglePetVisibility(); };
+}
+function togglePetVisibility() {
+  if (!state.myPet) return;
+  api("/api/pets/visibility", { method: "POST", body: { hidden: !state.myPet.hidden } }).then(function (dd) {
+    state.myPet = dd.pet;
+    toast(t(dd.pet.hidden ? "petNowHidden" : "petNowShown"));
+    if (state.user) refreshPetCard(dd.pet, state.user.handle, true);
+    refreshPetSettings();
+  }).catch(function (e) { toast(e.message); });
+}
+/* Pet card actions. Sound + motion fire on the tap itself (never on
+   render); every update swaps only the card, never the whole page. */
+function bindPetCard(handle, isOwner, pet) {
+  if (isOwner && pet) state.myPet = pet;
+  var chooseBtn = $("#pet-choose-first"); if (chooseBtn) chooseBtn.onclick = function () { openPetChooser(); };
+  var feedBtn = $("#pet-feed"); if (feedBtn) feedBtn.onclick = function () { petSound("eat"); petAnimate("pet-anim-eating"); api("/api/pets/feed", { method: "POST" }).then(function (dd) { state.myPet = dd.pet; toast(t("petFed")); refreshPetCard(dd.pet, handle, true); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
+  var playBtn = $("#pet-play"); if (playBtn) playBtn.onclick = function () { petSound("play"); petAnimate("pet-anim-playing"); api("/api/pets/play", { method: "POST" }).then(function (dd) { state.myPet = dd.pet; toast(t("petPlayed")); refreshPetCard(dd.pet, handle, true); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
+  var muteBtn = $("#pet-mute"); if (muteBtn) muteBtn.onclick = function () { setPetMuted(!petMuted()); muteBtn.textContent = t(petMuted() ? "petUnmute" : "petMute"); };
+  var changeBtn = $("#pet-change"); if (changeBtn) changeBtn.onclick = function () { openPetChooser(); };
+  var visBtn = $("#pet-visibility"); if (visBtn) visBtn.onclick = function () { togglePetVisibility(); };
+  var feedOtherBtn = $("#pet-feed-other"); if (feedOtherBtn) feedOtherBtn.onclick = function () { petSound("eat"); petAnimate("pet-anim-eating"); api("/api/pets/" + encodeURIComponent(handle) + "/feed", { method: "POST" }).then(function (dd) { toast(t("petFedOther")); refreshPetCard(dd.pet, handle, false); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
+  /* Feed log (owner only): who fed my pet, newest first. A failure
+     hides quietly — the log is a bonus, not the profile. */
+  var pflog = $("#pet-feed-log");
+  if (pflog && isOwner && pet) {
+    api("/api/pets/" + encodeURIComponent(handle) + "/feed-log").then(function (ld) {
+      var box = $("#pet-feed-log"); if (!box) return;
+      var rows = ld.feeds || [];
+      box.innerHTML = '<div class="muted small" style="margin-bottom:4px">' + esc(t("petFeedLog")) + '</div>' +
+        (rows.length ? rows.map(function (f) { return '<div class="pet-feed-row"><b>' + esc(f.feeder.name || ("@" + (f.feeder.handle || "?"))) + '</b><span class="muted">' + esc(t("petFedBy")) + '</span><span class="muted small">' + fmtTime(f.created_at) + '</span></div>'; }).join("") : '<p class="muted small">' + esc(t("petFeedLogEmpty")) + '</p>');
+    }).catch(function () {});
+  }
 }
 /* X-style verified badge (blue check) next to a verified user's name.
    Shown everywhere a name renders — posts, comments, profile, people,
@@ -438,7 +542,12 @@ function cropCoverDataUri(imgEl, rect, outW, outH) {
 function closeModal() {
   var m = state.modal;
   if (m && (m.type === "avatarCrop" || m.type === "coverCrop") && m.imgUrl) { try { URL.revokeObjectURL(m.imgUrl); } catch (e) {} }
-  state.modal = null; render();
+  state.modal = null;
+  /* The pet chooser was injected without a render (showModalOnly), so it
+     also closes by just removing its node — no page refresh, no scroll
+     jump. Every other modal keeps the normal re-render close. */
+  if (m && m.type === "petChoose") { var back = $("#modal-back"); if (back) back.remove(); return; }
+  render();
 }
 function openAvatarCropEditor(imgUrl, imgW, imgH) {
   state.modal = { type: "avatarCrop", imgUrl: imgUrl, imgW: imgW, imgH: imgH, zoom: 1, ox: 0, oy: 0 };
@@ -1579,7 +1688,7 @@ function modalHtml() {
     return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0;text-align:center;color:#1d4ed8">' + esc(t("petChooseTitle")) + '</h2>' +
       '<p class="muted small" style="text-align:center">' + esc(t("petChooseSub")) + '</p>' +
       '<div class="pet-choose-grid">' + PET_TYPES.map(function (ty) {
-        return '<div class="pet-choose-card"><img src="/api/pet/' + ty + '" alt=""><h3>' + esc(t(PET_NAMES[ty])) + '</h3><button class="pet-choose-btn" data-pet-choose="' + ty + '">' + esc(t("petChoose")) + '</button></div>';
+        return '<div class="pet-choose-card"><img class="pet-anim-idle" src="/api/pet/' + ty + '" alt=""><h3>' + esc(t(PET_NAMES[ty])) + '</h3><button class="pet-choose-btn" data-pet-choose="' + ty + '">' + esc(t("petChoose")) + '</button></div>';
       }).join("") + '</div>' +
       '<p class="muted small" style="text-align:center">' + esc(t("petOneOnly")) + '</p>' +
       '<div style="text-align:center"><button class="link-btn" id="pet-later">' + esc(t("petLater")) + '</button></div></div></div>';
@@ -2967,24 +3076,7 @@ async function renderProfile(handle) {
       "</div>" +
       '<div id="pf-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
     bindPostCards(wrap);
-    /* Pet card actions (sound plays on the tap itself, never on render). */
-    var pchooseBtn = $("#pet-choose-first"); if (pchooseBtn) pchooseBtn.onclick = function () { state.modal = { type: "petChoose" }; render(); };
-    var pfeedBtn = $("#pet-feed"); if (pfeedBtn) pfeedBtn.onclick = function () { petSound("eat"); api("/api/pets/feed", { method: "POST" }).then(function (dd) { state.myPet = dd.pet; toast(t("petFed")); render(); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
-    var pplayBtn = $("#pet-play"); if (pplayBtn) pplayBtn.onclick = function () { petSound("play"); api("/api/pets/play", { method: "POST" }).then(function (dd) { state.myPet = dd.pet; toast(t("petPlayed")); render(); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
-    var pmuteBtn = $("#pet-mute"); if (pmuteBtn) pmuteBtn.onclick = function () { setPetMuted(!petMuted()); render(); };
-    var pchangeBtn = $("#pet-change"); if (pchangeBtn) pchangeBtn.onclick = function () { state.modal = { type: "petChoose" }; render(); };
-    var pfeedOtherBtn = $("#pet-feed-other"); if (pfeedOtherBtn) pfeedOtherBtn.onclick = function () { petSound("eat"); api("/api/pets/" + encodeURIComponent(p.handle) + "/feed", { method: "POST" }).then(function () { toast(t("petFedOther")); render(); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
-    /* Feed log (owner only): who fed my pet, newest first. A failure
-       hides quietly — the log is a bonus, not the profile. */
-    var pflog = $("#pet-feed-log");
-    if (pflog && isOwner && d.pet) {
-      api("/api/pets/" + encodeURIComponent(p.handle) + "/feed-log").then(function (ld) {
-        var box = $("#pet-feed-log"); if (!box) return;
-        var rows = ld.feeds || [];
-        box.innerHTML = '<div class="muted small" style="margin-bottom:4px">' + esc(t("petFeedLog")) + '</div>' +
-          (rows.length ? rows.map(function (f) { return '<div class="pet-feed-row"><b>' + esc(f.feeder.name || ("@" + (f.feeder.handle || "?"))) + '</b><span class="muted">' + esc(t("petFedBy")) + '</span><span class="muted small">' + fmtTime(f.created_at) + '</span></div>'; }).join("") : '<p class="muted small">' + esc(t("petFeedLogEmpty")) + '</p>');
-      }).catch(function () {});
-    }
+    bindPetCard(p.handle, isOwner, d.pet);
     $$(".pf-add", wrap).forEach(function (b) { b.onclick = function () { go("settings"); }; });
     var ed = $("#pf-edit"); if (ed) ed.onclick = function () { state.modal = { type: "editProfile", user: p }; render(); };
     var fol = $("#pf-follow"); if (fol) fol.onclick = function () {
@@ -3126,7 +3218,7 @@ async function renderSettings() {
   $("#set-light").onclick = function () { savePrefs({ theme: "light" }); };
   $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
   $("#set-en").onclick = function () { savePrefs({ lang: "en" }); };
-  var psetBtn = $("#pet-settings-change"); if (psetBtn) psetBtn.onclick = function () { state.modal = { type: "petChoose" }; render(); };
+  bindPetSettings();
   /* ---- photo privacy: who can open my avatar / cover ---- */
   var privSel = { avatar: (state.user && state.user.avatar_visibility) || "public", cover: (state.user && state.user.cover_visibility) || "public" };
   function bindPrivGroup(id, kind) {

@@ -475,7 +475,8 @@ async function enrichPosts(posts, viewer) {
   // can draw the pet badge next to the avatar (avatarHtml in the client).
   for (const pr of (petRows || [])) {
     const a = authorMap.get(Number(pr.user_id));
-    if (a) a.pet = { type: pr.pet_type };
+    // A hidden pet gets no avatar badge for anyone but its owner.
+    if (a && (!pr.hidden || Number(pr.user_id) === Number(viewerId))) a.pet = { type: pr.pet_type };
   }
   if (quoteIds.length) {
     const qAuthorMap = new Map(qAuthors.map((a) => [a.id, publicUser(a, viewerId, visMap)]));
@@ -1810,7 +1811,8 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
   const profile = isOwner ? privateUser(user) : publicUser(user, req.user?.id || null, visMap);
   res.json({
     profile,
-    pet: publicPet(petRow),
+    // A hidden pet does not appear on the profile for anyone but its owner.
+    pet: (isOwner || !petRow?.hidden) ? publicPet(petRow) : null,
     stats: { followers, following, posts: postsCount },
     posts: await enrichPosts(posts, req.user || null),
     links, interests, isFollowing,
@@ -2815,7 +2817,16 @@ app.get('/api/pets/:handle', optionalAuth, requireOnboardedOrGuest, async (req, 
   const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const row = await db.getPetByUserId(user.id);
-  res.json({ handle: user.handle, pet: publicPet(row) });
+  const isOwner = !!req.user && Number(req.user.id) === Number(user.id);
+  res.json({ handle: user.handle, pet: (isOwner || !row?.hidden) ? publicPet(row) : null });
+});
+// Hide / show my pet for everyone. Hidden: no badge, no profile card,
+// nobody else can feed it. The owner always sees and controls it.
+app.post('/api/pets/visibility', requireAuth, requireOnboarded, async (req, res) => {
+  const row = await db.getPetByUserId(req.user.id);
+  if (!row) return bad(res, 404, 'no pet yet');
+  const saved = await db.savePet({ ...row, hidden: req.body?.hidden === true });
+  res.json({ pet: publicPet(saved) });
 });
 // Feed someone else's pet (or your own — same cooldown rules as /feed).
 // One feed per feeder per pet per hour; the owner gets a notification.
@@ -2823,7 +2834,8 @@ app.post('/api/pets/:handle/feed', requireAuth, requireOnboarded, async (req, re
   const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const row = await db.getPetByUserId(user.id);
-  if (!row) return bad(res, 404, 'user has no pet');
+  // A hidden pet cannot be fed by anyone but its owner (404, no leak).
+  if (!row || (row.hidden && Number(req.user.id) !== Number(user.id))) return bad(res, 404, 'user has no pet');
   const left = await petCooldownLeft(req.user.id, user.id);
   if (left > 0) return bad(res, 429, 'feed cooldown', { retry_after_seconds: left });
   const pet = await persistPet(decayPet(row), feedDelta(decayPet(row)));
