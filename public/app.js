@@ -935,6 +935,7 @@ function langToggleHtml(id) {
 function renderLogin() {
   var root = $("#app");
   root.innerHTML = authShell(t("loginTitle"), t("loginSub"),
+    '<p class="muted" style="text-align:center;margin:0 0 14px">' + esc(t("loginTagline")) + '</p>' +
     '<form id="lg-form" style="text-align:start">' +
     '<label>' + esc(t("email")) + '</label><input id="lg-email" type="email" placeholder="' + escAttr(t("emailPh")) + '" autocomplete="email" dir="ltr" style="text-align:left">' +
     '<div class="small muted" style="margin-top:6px">' + esc(t("emailHint")) + '</div>' +
@@ -945,6 +946,7 @@ function renderLogin() {
     googleBtnHtml() +
     '<div style="margin-top:18px"><button class="link-btn" id="lg-signup">' + esc(t("noAccount")) + '</button></div>' +
     '<div style="margin-top:8px"><button class="link-btn" id="lg-forgot">' + esc(t("forgotLink")) + '</button></div>' +
+    '<div style="margin-top:8px"><a class="link-btn" href="/about" target="_blank" rel="noopener">' + esc(t("aboutLink")) + '</a></div>' +
     langToggleHtml("lg-lang"));
   $("#lg-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
   $("#lg-signup").onclick = function () { go("signup"); };
@@ -987,6 +989,7 @@ function renderSignup() {
     '</form>' +
     googleBtnHtml() +
     '<div style="margin-top:18px"><button class="link-btn" id="su-login">' + esc(t("haveAccount")) + '</button></div>' +
+    '<div style="margin-top:8px"><a class="link-btn" href="/about" target="_blank" rel="noopener">' + esc(t("aboutLink")) + '</a></div>' +
     langToggleHtml("su-lang"));
   $("#su-lang").onclick = function () { savePrefs({ lang: state.lang === "ar" ? "en" : "ar" }); };
   $("#su-login").onclick = function () { go("login"); };

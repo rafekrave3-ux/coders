@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coders</title>
+<meta name="description" content="كودرز منصة عربية للمطورين: انشر كودك ومشاريعك، اسأل وتعلّم، لاقِ فرص شغل، وابنِ بورتفوليو وCV — التسجيل مجاني بحساب Google أو Gmail.">
+<title>عن كودرز — Coders</title>
 <link rel="stylesheet" href="/style.css">
 <script src="/assets.js"></script>
 <script src="/i18n.js"></script>
@@ -38,6 +39,8 @@
     document.getElementById('pg-title').textContent = d['static_'+key+'_title'] || key;
     document.getElementById('pg-body').innerHTML = d['static_'+key+'_body'] || '';
     document.title = (d['static_'+key+'_title'] || key) + ' — Coders';
+    var md = document.querySelector('meta[name="description"]');
+    if (md && d['static_'+key+'_desc']) md.setAttribute('content', d['static_'+key+'_desc']);
     document.querySelectorAll('[data-i18n]').forEach(function(el){ el.textContent = d[el.getAttribute('data-i18n')] || el.textContent; });
   }
   document.getElementById('lang-ar').onclick = function(){ lang='ar'; localStorage.setItem('coders_lang','ar'); render(); };

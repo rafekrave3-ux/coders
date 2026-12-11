@@ -448,6 +448,9 @@ img{max-width:100%}
 .cvc-modal input[type="range"]{width:100%}
 .static-page{max-width:680px;margin:0 auto;padding:24px 16px}
 .static-page h1{font-size:28px}
+.static-page h2{font-size:20px;margin:22px 0 8px}
+.static-page p{line-height:1.9}
+.static-page ul{padding-inline-start:22px;line-height:1.9;margin:8px 0}
 .static-page .lang-switch{margin:12px 0}
 
 /* ---------- compose modal (X-style floating composer) ---------- */
