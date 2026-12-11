@@ -1,17 +1,28 @@
 // Coders (كودرز) — pet tests (local JSON driver, fresh DATA_DIR).
 //
-// Flow covered: GET /api/pets (list) -> GET /api/pet/:id (real WebP
-// bytes) -> choose (invalid type 400, valid saves + stats 80, level 1)
-// -> /api/pets/me + /api/pets/:handle (guest-visible) -> feed (stats +
-// XP up, immediate second feed 429 cooldown) -> play (stats + XP up,
-// second play 429) -> server-side decay with time (PET_DECAY_PER_HOUR
-// env knob: 3600/hr = 1/sec, so ~3s drops ~3) -> change pet keeps XP
-// -> feed someone else's pet from their profile + 1h cooldown + feed
-// log + pet_feed notification -> pet rides on feed author (avatar
-// badge) and on the profile -> no-pet user (404s, null states) ->
-// unauth 401s -> client static checks: avatar badge, CSS animations,
-// sounds only from taps (no autoplay), ar/en parity, light/dark +
-// mobile rules, version bumps (v25/v17/v30, cache v3).
+// Pets are TEMPORARILY HIDDEN in production (PETS_ENABLED off — see
+// lib/pets.js). This suite therefore runs in two phases:
+//   1. Feature ON (PETS_ENABLED=1 in the test server env): the full
+//      flow below, proving the feature still works when re-enabled.
+//   2. Feature OFF (server restarted on the SAME data dir without the
+//      env flag): every pet endpoint 404s, the feed carries no
+//      author.pet, profiles carry pet:null — existing pet data stays
+//      in the DB, just invisible. Client static checks pin the
+//      mirrored PETS_ENABLED=false and its gates.
+//
+// Flow covered (phase 1): GET /api/pets (list) -> GET /api/pet/:id
+// (real WebP bytes) -> choose (invalid type 400, valid saves + stats
+// 80, level 1) -> /api/pets/me + /api/pets/:handle (guest-visible) ->
+// feed (stats + XP up, immediate second feed 429 cooldown) -> play
+// (stats + XP up, second play 429) -> server-side decay with time
+// (PET_DECAY_PER_HOUR env knob: 3600/hr = 1/sec, so ~3s drops ~3) ->
+// change pet keeps XP -> feed someone else's pet from their profile +
+// 1h cooldown + feed log + pet_feed notification -> pet rides on feed
+// author (avatar badge) and on the profile -> hide/show for everyone
+// -> no-pet user (404s, null states) -> unauth 401s -> client static
+// checks: avatar badge, CSS animations, sounds only from taps (no
+// autoplay), ar/en parity, light/dark + mobile rules, version bumps
+// (css v26, i18n v18, app v32, cache v5).
 //
 // Run: npm test   (starts the server on a test port, runs, kills it)
 import { spawn } from 'node:child_process';
@@ -65,18 +76,24 @@ async function signupOnboard(name, email, handle) {
 
 async function main() {
   await fs.rm(DATA_DIR, { recursive: true, force: true });
-  const server = spawn('node', ['server.js'], {
-    cwd: ROOT,
-    env: {
-      ...process.env, PORT: String(PORT), DATA_DIR,
-      SESSION_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@gmail.com',
-      RATE_LIMIT_MAX: '1000', PET_DECAY_PER_HOUR: '3600', // decay 1/sec so tests can see time pass
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
   let serverLog = '';
-  server.stdout.on('data', (d) => { serverLog += d; });
-  server.stderr.on('data', (d) => { serverLog += d; });
+  function startServer(extraEnv) {
+    const s = spawn('node', ['server.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env, PORT: String(PORT), DATA_DIR,
+        SESSION_SECRET: 'test-secret', ADMIN_EMAIL: 'admin@gmail.com',
+        RATE_LIMIT_MAX: '1000', PET_DECAY_PER_HOUR: '3600', // decay 1/sec so tests can see time pass
+        ...extraEnv,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    s.stdout.on('data', (d) => { serverLog += d; });
+    s.stderr.on('data', (d) => { serverLog += d; });
+    return s;
+  }
+  // Phase 1: feature ON in the test env only (production flag is off).
+  let server = startServer({ PETS_ENABLED: '1' });
   try {
     check('server starts', await waitHealth());
     if (!serverLog.includes('listening')) console.log(serverLog.slice(0, 500));
@@ -247,15 +264,15 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v26, i18n v18, app v31', indexHtml.includes('/style.css?v=26') && indexHtml.includes('/i18n.js?v=18') && indexHtml.includes('/app.js?v=31'));
-    check('sw: cache v4 + versioned shell', swJs.includes('coders-pwa-v4') && swJs.includes('/style.css?v=26') && swJs.includes('/app.js?v=31'));
+    check('versions bumped: css v26, i18n v18, app v32', indexHtml.includes('/style.css?v=26') && indexHtml.includes('/i18n.js?v=18') && indexHtml.includes('/app.js?v=32'));
+    check('sw: cache v5 + versioned shell', swJs.includes('coders-pwa-v5') && swJs.includes('/style.css?v=26') && swJs.includes('/app.js?v=32'));
     const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
     check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
       && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
     const choosePetBody = appJs.slice(appJs.indexOf('function choosePet'), appJs.indexOf('function choosePet') + 1100);
     check('client: choosing a pet closes + refreshes in place (no render)', !choosePetBody.includes('render()')
       && choosePetBody.includes('refreshPetCard') && choosePetBody.includes('refreshPetSettings'));
-    check('client: chooser opens via modal injection, closes without render', appJs.includes('function openPetChooser() { state.modal = { type: "petChoose" }; showModalOnly(); }')
+    check('client: chooser opens via modal injection, closes without render', appJs.includes('function openPetChooser() { if (!PETS_ENABLED) return; state.modal = { type: "petChoose" }; showModalOnly(); }')
       && appJs.includes('m.type === "petChoose") { var back = $("#modal-back"); if (back) back.remove(); return; }'));
     check('client: mute toggles its label in place', bindPetCardBody.includes('muteBtn.textContent'));
     check('client: big pet walks back and forth across the card (flip at ends)', appJs.includes('class="pet-stage"') && appJs.includes('class="pet-walker"')
@@ -277,6 +294,61 @@ async function main() {
     const migration = await fs.readFile(path.join(ROOT, 'supabase', 'migration-2026-12-11-pets.sql'), 'utf8');
     check('migration: user_pets + pet_feeds with RLS + 1h-cooldown index', migration.includes('create table if not exists user_pets')
       && migration.includes('create table if not exists pet_feeds') && migration.includes('enable row level security'));
+
+    // --- feature switch: temporarily hidden (2026-12-11) ---
+    const petsLib = await fs.readFile(path.join(ROOT, 'lib', 'pets.js'), 'utf8');
+    const serverJs = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
+    check('switch: server PETS_ENABLED defaults OFF (env is test-only override)',
+      petsLib.includes("export const PETS_ENABLED = process.env.PETS_ENABLED === '1' || false;"));
+    check('switch: every pet endpoint sits behind petsGate (404 while off)',
+      (serverJs.match(/petsGate/g) || []).length >= 11
+      && serverJs.includes("const petsGate = (req, res, next) => (PETS_ENABLED ? next() : bad(res, 404, 'not found'));"));
+    check('switch: feed/profile skip pet data while off',
+      serverJs.includes('PETS_ENABLED ? db.getPetsByUserIds(authorIds) : Promise.resolve([])')
+      && serverJs.includes('PETS_ENABLED ? db.getPetByUserId(user.id) : Promise.resolve(null)'));
+    check('switch: client PETS_ENABLED is false (mirrored constant)',
+      appJs.includes('var PETS_ENABLED = false;'));
+    check('switch: client gates badge/chooser/card/settings behind the flag',
+      appJs.includes('var pt = PETS_ENABLED && user && user.pet && user.pet.type;')
+      && appJs.includes('if (!PETS_ENABLED || !state.user) return;')
+      && appJs.includes('(PETS_ENABLED ? petCardHtml(d.pet, p, isOwner) : "")')
+      && appJs.includes('if (PETS_ENABLED) bindPetCard(p.handle, isOwner, d.pet);')
+      && appJs.includes('(PETS_ENABLED ? \'<h2 style="font-size:18px;margin-top:20px">\' + esc(t("petMyPet"))')
+      && appJs.includes('if (PETS_ENABLED) bindPetSettings();')
+      && appJs.includes('if (m.type === "petChoose" && PETS_ENABLED) {'));
+
+    // --- phase 2: feature OFF on the same data (alice still HAS a pet
+    // in the DB — it must be completely invisible, nothing deleted) ---
+    server.kill();
+    await Promise.race([new Promise((r) => server.once('exit', r)), sleep(5000)]);
+    server = startServer({ PETS_ENABLED: '' });
+    check('phase 2: server restarts with pets off', await waitHealth());
+    check('off: GET /api/pets 404s', (await api('GET', '/api/pets')).status === 404);
+    check('off: GET /api/pet/cat 404s (image too)', (await api('GET', '/api/pet/cat')).status === 404);
+    check('off: GET /api/pets/me 404s (owner + guest, not 401)',
+      (await api('GET', '/api/pets/me', alice.token)).status === 404
+      && (await api('GET', '/api/pets/me')).status === 404);
+    check('off: choose/feed/play/visibility all 404',
+      (await api('POST', '/api/pets/choose', alice.token, { type: 'cat' })).status === 404
+      && (await api('POST', '/api/pets/feed', alice.token, {})).status === 404
+      && (await api('POST', '/api/pets/play', alice.token, {})).status === 404
+      && (await api('POST', '/api/pets/visibility', alice.token, { hidden: true })).status === 404);
+    check('off: GET /api/pets/:handle 404s (bob + guest + owner)',
+      (await api('GET', '/api/pets/alice', bob.token)).status === 404
+      && (await api('GET', '/api/pets/alice')).status === 404
+      && (await api('GET', '/api/pets/alice', alice.token)).status === 404);
+    check('off: feed-other + feed-log 404',
+      (await api('POST', '/api/pets/alice/feed', bob.token, {})).status === 404
+      && (await api('GET', '/api/pets/alice/feed-log', alice.token)).status === 404);
+    const feedOff = await api('GET', '/api/feed', bob.token);
+    const mineOff = (feedOff.json?.posts || []).find((p) => p.id === post.json?.post?.id);
+    check('off: feed still works, author carries NO pet (no badge data)',
+      feedOff.status === 200 && !!mineOff && !mineOff.author?.pet, JSON.stringify(mineOff?.author?.pet));
+    const profOff = await api('GET', '/api/profile/alice', bob.token);
+    const profOffOwn = await api('GET', '/api/profile/alice', alice.token);
+    check('off: profile still works, pet is null for everyone (owner too)',
+      profOff.status === 200 && profOff.json?.pet === null
+      && profOffOwn.status === 200 && profOffOwn.json?.pet === null);
   } finally {
     server.kill();
   }

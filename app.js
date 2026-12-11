@@ -24,7 +24,7 @@ import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
 import { PWA_ICON_MIME, ICON_192_B64, ICON_512_B64, ICON_512_MASKABLE_B64, ICON_180_B64 } from './lib/pwa-icons.js';
 import { GIF_PACK, GIF_PACK_MIME } from './lib/gif-pack.js';
 import { PET_PACK, PET_PACK_MIME } from './lib/pet-pack.js';
-import { PET_TYPES, PET_FEED_OTHER_COOLDOWN_MS, PET_OWN_ACTION_COOLDOWN_MS, decayPet, publicPet, feedDelta, playDelta, levelForXp } from './lib/pets.js';
+import { PETS_ENABLED, PET_TYPES, PET_FEED_OTHER_COOLDOWN_MS, PET_OWN_ACTION_COOLDOWN_MS, decayPet, publicPet, feedDelta, playDelta, levelForXp } from './lib/pets.js';
 import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
 import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, mailConfigured } from './lib/mail.js';
 
@@ -450,7 +450,9 @@ async function enrichPosts(posts, viewer) {
     needsViewerFollowing ? db.getFollowingIds(viewerId).then((arr) => new Set(arr)) : Promise.resolve(null),
     followAuthors.length ? db.getFollowingIdsBulk(followAuthors) : Promise.resolve(null),
     db.getPostViewCounts(ids),
-    db.getPetsByUserIds(authorIds),
+    // Pets temporarily hidden (PETS_ENABLED off): don't even fetch pet
+    // rows, so the feed carries no author.pet and no badge can render.
+    PETS_ENABLED ? db.getPetsByUserIds(authorIds) : Promise.resolve([]),
   ]);
   const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
   // Quotes: one level deep only. Fetch the quoted posts (bulk), then
@@ -1805,7 +1807,8 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
     db.listLinks(user.id),
     isOwner ? db.listInterests(user.id) : Promise.resolve([]),
     req.user ? db.isFollowing(req.user.id, user.id) : Promise.resolve(false),
-    db.getPetByUserId(user.id),
+    // Pets temporarily hidden (PETS_ENABLED off): profile carries no pet.
+    PETS_ENABLED ? db.getPetByUserId(user.id) : Promise.resolve(null),
   ]);
   const visMap = isOwner ? null : await photoVisibilityMap(db, req.user?.id || null, [user]);
   const profile = isOwner ? privateUser(user) : publicUser(user, req.user?.id || null, visMap);
@@ -2748,11 +2751,15 @@ app.get('/api/gif/:id', (req, res) => {
 // the bytes as image/webp, immutable cache.
 // Stats decay server-side from last_updated (lib/pets.js) — never from
 // the user's device clock. One pet per user.
+//
+// TEMPORARILY HIDDEN (2026-12-11): petsGate 404s every pet endpoint
+// while PETS_ENABLED is off (see lib/pets.js). Code/data stay intact.
+const petsGate = (req, res, next) => (PETS_ENABLED ? next() : bad(res, 404, 'not found'));
 const PET_PACK_MAP = new Map(PET_PACK.map((g) => [g.id, Buffer.from(g.b64, 'base64')]));
-app.get('/api/pets', (req, res) => {
+app.get('/api/pets', petsGate, (req, res) => {
   res.json({ pets: PET_PACK.map((g) => ({ id: g.id, ar: g.ar, en: g.en })) });
 });
-app.get('/api/pet/:id', (req, res) => {
+app.get('/api/pet/:id', petsGate, (req, res) => {
   const buf = PET_PACK_MAP.get(req.params.id);
   if (!buf) return res.status(404).json({ error: 'pet not found' });
   res.setHeader('Content-Type', PET_PACK_MIME);
@@ -2779,11 +2786,11 @@ async function petCooldownLeft(feederId, ownerId) {
   const left = windowMs - (Date.now() - new Date(last.created_at).getTime());
   return left > 0 ? Math.ceil(left / 1000) : 0;
 }
-app.get('/api/pets/me', requireAuth, requireOnboarded, async (req, res) => {
+app.get('/api/pets/me', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const row = await db.getPetByUserId(req.user.id);
   res.json({ pet: publicPet(row) });
 });
-app.post('/api/pets/choose', requireAuth, requireOnboarded, async (req, res) => {
+app.post('/api/pets/choose', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const type = String(req.body?.type || '');
   if (!PET_TYPES.includes(type)) return bad(res, 400, 'unknown pet type');
   const now = new Date().toISOString();
@@ -2794,7 +2801,7 @@ app.post('/api/pets/choose', requireAuth, requireOnboarded, async (req, res) => 
     : { user_id: req.user.id, pet_type: type, hunger: 80, happiness: 80, energy: 80, xp: 0, level: 1, last_updated: now, last_played_at: null });
   res.json({ pet: publicPet(row) });
 });
-app.post('/api/pets/feed', requireAuth, requireOnboarded, async (req, res) => {
+app.post('/api/pets/feed', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const row = await db.getPetByUserId(req.user.id);
   if (!row) return bad(res, 404, 'no pet yet');
   const left = await petCooldownLeft(req.user.id, req.user.id);
@@ -2803,7 +2810,7 @@ app.post('/api/pets/feed', requireAuth, requireOnboarded, async (req, res) => {
   await db.recordPetFeed({ feeder_id: req.user.id, owner_id: req.user.id });
   res.json({ pet });
 });
-app.post('/api/pets/play', requireAuth, requireOnboarded, async (req, res) => {
+app.post('/api/pets/play', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const row = await db.getPetByUserId(req.user.id);
   if (!row) return bad(res, 404, 'no pet yet');
   const lastPlayed = row.last_played_at ? new Date(row.last_played_at).getTime() : 0;
@@ -2813,7 +2820,7 @@ app.post('/api/pets/play', requireAuth, requireOnboarded, async (req, res) => {
   res.json({ pet });
 });
 // Public pet state for a profile — guests may see it too (profiles are public).
-app.get('/api/pets/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+app.get('/api/pets/:handle', petsGate, optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const row = await db.getPetByUserId(user.id);
@@ -2822,7 +2829,7 @@ app.get('/api/pets/:handle', optionalAuth, requireOnboardedOrGuest, async (req, 
 });
 // Hide / show my pet for everyone. Hidden: no badge, no profile card,
 // nobody else can feed it. The owner always sees and controls it.
-app.post('/api/pets/visibility', requireAuth, requireOnboarded, async (req, res) => {
+app.post('/api/pets/visibility', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const row = await db.getPetByUserId(req.user.id);
   if (!row) return bad(res, 404, 'no pet yet');
   const saved = await db.savePet({ ...row, hidden: req.body?.hidden === true });
@@ -2830,7 +2837,7 @@ app.post('/api/pets/visibility', requireAuth, requireOnboarded, async (req, res)
 });
 // Feed someone else's pet (or your own — same cooldown rules as /feed).
 // One feed per feeder per pet per hour; the owner gets a notification.
-app.post('/api/pets/:handle/feed', requireAuth, requireOnboarded, async (req, res) => {
+app.post('/api/pets/:handle/feed', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const row = await db.getPetByUserId(user.id);
@@ -2845,7 +2852,7 @@ app.post('/api/pets/:handle/feed', requireAuth, requireOnboarded, async (req, re
   }
   res.json({ pet });
 });
-app.get('/api/pets/:handle/feed-log', requireAuth, requireOnboarded, async (req, res) => {
+app.get('/api/pets/:handle/feed-log', petsGate, requireAuth, requireOnboarded, async (req, res) => {
   const user = await db.resolveHandle(req.params.handle);
   if (!user || user.suspended) return bad(res, 404, 'user not found');
   const feeds = await db.listPetFeeds(user.id, { limit: 20 });

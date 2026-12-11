@@ -181,6 +181,13 @@ function fmtDateTime(iso) { try { return new Date(iso).toLocaleString(state.lang
    badge at the bottom (they may look, but not open / copy / download).
    The lightbox is gated separately at the call sites. */
 var LOCK_SVG = '<svg class="lock-ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1a5 5 0 00-5 5v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2h-1V6a5 5 0 00-5-5zm-3 8V6a3 3 0 116 0v3H9z"/></svg>';
+/* FEATURE SWITCH — pets are temporarily hidden (2026-12-11). Mirror of
+   PETS_ENABLED in lib/pets.js: while false there is no chooser, no
+   avatar badge, no profile card, no settings section, and the client
+   never calls /api/pets*. Nothing is deleted. To bring pets back:
+   flip this to true AND the switch in lib/pets.js, bump the asset
+   versions, and publish. */
+var PETS_ENABLED = false;
 function avatarHtml(user, cls) {
   var inner;
   if (user && user.avatar) {
@@ -193,7 +200,7 @@ function avatarHtml(user, cls) {
   /* Pet badge: the user's pet sits on the avatar's corner (feed authors
      carry author.pet from the server; profile users carry profile.pet).
      A 24px circle — it never changes the avatar's own size or layout. */
-  var pt = user && user.pet && user.pet.type;
+  var pt = PETS_ENABLED && user && user.pet && user.pet.type;
   if (!pt) return inner;
   return '<span class="avatar-with-pet ' + (cls || "") + '">' + inner + '<span class="avatar-pet pet-anim-badge" title="' + escAttr(petName(pt)) + '"><img src="/api/pet/' + escAttr(pt) + '" alt=""></span></span>';
 }
@@ -295,14 +302,14 @@ function showModalOnly() {
 /* My pet, loaded once per boot (never blocks boot — a pet failure is
    invisible). Users without a pet get the chooser once per session. */
 function loadMyPet() {
-  if (!state.user) return;
+  if (!PETS_ENABLED || !state.user) return;
   api("/api/pets/me").then(function (d) {
     state.myPet = d.pet || null;
     if (d.pet) { if (state.user) state.user.pet = { type: d.pet.type }; return; }
     if (!state.petChooseDismissed) { state.modal = { type: "petChoose" }; showModalOnly(); }
   }).catch(function () { /* pet is optional — never block boot */ });
 }
-function openPetChooser() { state.modal = { type: "petChoose" }; showModalOnly(); }
+function openPetChooser() { if (!PETS_ENABLED) return; state.modal = { type: "petChoose" }; showModalOnly(); }
 function choosePet(type) {
   api("/api/pets/choose", { method: "POST", body: { type: type } }).then(function (d) {
     state.myPet = d.pet;
@@ -382,7 +389,7 @@ function refreshPetSettings() {
   var box = $("#pet-settings");
   if (!box) return;
   box.innerHTML = petSettingsHtml();
-  bindPetSettings();
+  if (PETS_ENABLED) bindPetSettings();
 }
 function bindPetSettings() {
   var ch = $("#pet-settings-change"); if (ch) ch.onclick = function () { openPetChooser(); };
@@ -1684,7 +1691,7 @@ function bindDrawer() {
 }
 function modalHtml() {
   var m = state.modal;
-  if (m.type === "petChoose") {
+  if (m.type === "petChoose" && PETS_ENABLED) {
     return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0;text-align:center;color:#1d4ed8">' + esc(t("petChooseTitle")) + '</h2>' +
       '<p class="muted small" style="text-align:center">' + esc(t("petChooseSub")) + '</p>' +
       '<div class="pet-choose-grid">' + PET_TYPES.map(function (ty) {
@@ -3069,14 +3076,14 @@ async function renderProfile(handle) {
       (isOwner && p.dob ? '<div class="small muted">' + esc(t("birthDate")) + ": " + fmtDate(p.dob) + (p.gender ? " • " + esc(t(p.gender === "male" ? "male" : "female")) : "") + "</div>" : "") +
       linksHtml +
       '<div class="stat-row"><span><b>' + stats.posts + "</b> " + esc(t("posts")) + "</span><span><b>" + stats.followers + "</b> " + esc(t("followers")) + "</span><span><b>" + stats.following + "</b> " + esc(t("followingCount")) + "</span></div>" +
-      petCardHtml(d.pet, p, isOwner) +
+      (PETS_ENABLED ? petCardHtml(d.pet, p, isOwner) : "") +
       (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-analytics">' + esc(t("myAnalytics")) + "</button></div>" : "") +
       (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-links">' + esc(t("links")) + " (" + links.length + "/12) • " + esc(t("editProfile")) + "</button></div>" : "") +
       portfolioHtml +
       "</div>" +
       '<div id="pf-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
     bindPostCards(wrap);
-    bindPetCard(p.handle, isOwner, d.pet);
+    if (PETS_ENABLED) bindPetCard(p.handle, isOwner, d.pet);
     $$(".pf-add", wrap).forEach(function (b) { b.onclick = function () { go("settings"); }; });
     var ed = $("#pf-edit"); if (ed) ed.onclick = function () { state.modal = { type: "editProfile", user: p }; render(); };
     var fol = $("#pf-follow"); if (fol) fol.onclick = function () {
@@ -3191,7 +3198,7 @@ async function renderSettings() {
   layout('<div class="topbar"><h1>' + esc(t("settings")) + '</h1></div><div class="page">' +
     '<h2 style="font-size:18px">' + esc(t("theme")) + '</h2><div class="type-switch"><button class="' + (state.theme === "dark" ? "on" : "") + '" id="set-dark">' + esc(t("dark")) + '</button><button class="' + (state.theme === "light" ? "on" : "") + '" id="set-light">' + esc(t("light")) + "</button></div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("language")) + '</h2><div class="type-switch"><button class="' + (state.lang === "ar" ? "on" : "") + '" id="set-ar">' + esc(t("arabic")) + '</button><button class="' + (state.lang === "en" ? "on" : "") + '" id="set-en">' + esc(t("english")) + "</button></div>" +
-    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("petMyPet")) + '</h2><div id="pet-settings">' + petSettingsHtml() + '</div>' +
+    (PETS_ENABLED ? '<h2 style="font-size:18px;margin-top:20px">' + esc(t("petMyPet")) + '</h2><div id="pet-settings">' + petSettingsHtml() + '</div>' : '') +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("security")) + '</h2><div id="tfa-box">' + tfaBoxHtml() + "</div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("portfolio")) + '</h2><div id="pf-editor"></div>' +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("changeCover")) + '</h2>' +
@@ -3218,7 +3225,7 @@ async function renderSettings() {
   $("#set-light").onclick = function () { savePrefs({ theme: "light" }); };
   $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
   $("#set-en").onclick = function () { savePrefs({ lang: "en" }); };
-  bindPetSettings();
+  if (PETS_ENABLED) bindPetSettings();
   /* ---- photo privacy: who can open my avatar / cover ---- */
   var privSel = { avatar: (state.user && state.user.avatar_visibility) || "public", cover: (state.user && state.user.cover_visibility) || "public" };
   function bindPrivGroup(id, kind) {
