@@ -206,6 +206,7 @@ function avatarHtml(user, cls) {
 var PET_TYPES = ["cat", "dog", "fox", "turtle", "bear", "robot"];
 var PET_NAMES = { cat: "petCat", dog: "petDog", fox: "petFox", turtle: "petTurtle", bear: "petBear", robot: "petRobot" };
 function petName(type) { return t(PET_NAMES[type] || "petCat"); }
+function petMoodLabel(mood) { return t({ happy: "petMoodHappy", hungry: "petMoodHungry", sad: "petMoodSad", sleepy: "petMoodSleepy" }[mood] || "petMoodIdle"); }
 /* ---- real 3D pet (profile card only) ----
    Three.js + the procedural model in /pet3d.js load LAZILY, only when
    a pet card is actually on screen — the feed and every other page

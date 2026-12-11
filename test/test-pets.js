@@ -244,6 +244,7 @@ async function main() {
     const swJs = await fs.readFile(path.join(ROOT, 'public', 'sw.js'), 'utf8');
     check('client: avatarHtml draws the pet badge next to the avatar', appJs.includes('avatar-with-pet') && appJs.includes('avatar-pet') && appJs.includes('/api/pet/'));
     check('client: chooser modal + profile card + settings change exist', appJs.includes('petChoose') && appJs.includes('petCardHtml') && appJs.includes('pet-settings-change'));
+    check('client: pet helpers called by card/settings are defined (petMoodLabel regression)', appJs.includes('function petMoodLabel(') && appJs.includes('function petName(') && appJs.includes('function petLine('));
     const loadMyPetBody = appJs.slice(appJs.indexOf('function loadMyPet'), appJs.indexOf('function loadMyPet') + 600);
     check('client: loading my pet never re-renders the feed (cheap polling intact)', !loadMyPetBody.includes('render()') && loadMyPetBody.includes('showModalOnly'));
     check('client: profile card is a real 3D stage with image fallback (no CSS picture pet)', appJs.includes('pet-stage pet-3d-stage')
@@ -295,8 +296,8 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v27, i18n v19, app v33', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=33'));
-    check('sw: cache v6 + versioned shell', swJs.includes('coders-pwa-v6') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=33') && swJs.includes('/i18n.js?v=19'));
+    check('versions bumped: css v27, i18n v19, app v34', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=34'));
+    check('sw: cache v7 + versioned shell', swJs.includes('coders-pwa-v7') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=34') && swJs.includes('/i18n.js?v=19'));
     const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
     check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
       && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
