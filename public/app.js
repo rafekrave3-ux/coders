@@ -182,12 +182,139 @@ function fmtDateTime(iso) { try { return new Date(iso).toLocaleString(state.lang
    The lightbox is gated separately at the call sites. */
 var LOCK_SVG = '<svg class="lock-ic" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1a5 5 0 00-5 5v3H6a2 2 0 00-2 2v8a2 2 0 002 2h12a2 2 0 002-2v-8a2 2 0 00-2-2h-1V6a5 5 0 00-5-5zm-3 8V6a3 3 0 116 0v3H9z"/></svg>';
 function avatarHtml(user, cls) {
+  var inner;
   if (user && user.avatar) {
-    if (user.avatar_visible === false) return '<span class="avatar-wrap avatar-protected ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '"><img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="" draggable="false"><span class="avatar-lock-badge">' + LOCK_SVG + "</span></span>";
-    return '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
+    if (user.avatar_visible === false) inner = '<span class="avatar-wrap avatar-protected ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '"><img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="" draggable="false"><span class="avatar-lock-badge">' + LOCK_SVG + "</span></span>";
+    else inner = '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
+  } else {
+    var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
+    inner = '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
   }
-  var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
-  return '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
+  /* Pet badge: the user's pet sits on the avatar's corner (feed authors
+     carry author.pet from the server; profile users carry profile.pet).
+     A 24px circle — it never changes the avatar's own size or layout. */
+  var pt = user && user.pet && user.pet.type;
+  if (!pt) return inner;
+  return '<span class="avatar-with-pet ' + (cls || "") + '">' + inner + '<span class="avatar-pet" title="' + escAttr(petName(pt)) + '"><img src="/api/pet/' + escAttr(pt) + '" alt=""></span></span>';
+}
+/* ---------- pets (الحيوان الأليف) ---------- */
+var PET_TYPES = ["cat", "dog", "fox", "robot"];
+var PET_NAMES = { cat: "petCat", dog: "petDog", fox: "petFox", robot: "petRobot" };
+function petName(type) { return t(PET_NAMES[type] || "petCat"); }
+function petMoodClass(mood) { return { happy: "pet-anim-happy", hungry: "pet-anim-hungry", sad: "pet-anim-sad", sleepy: "pet-anim-sleepy" }[mood] || "pet-anim-idle"; }
+function petMoodLabel(mood) { return t({ hungry: "petMoodHungry", happy: "petMoodHappy", sleepy: "petMoodSleepy", sad: "petMoodSad" }[mood] || "petMoodIdle"); }
+/* Speech: mood first, else a greeting by time of day (morning / afternoon
+   / evening / night, from the user's own clock — display only, the
+   server never trusts it for stats). */
+function petLine(pet) {
+  if (!pet) return "";
+  if (pet.mood === "hungry") return t("petLineHungry");
+  if (pet.mood === "happy") return t("petLineHappy");
+  if (pet.mood === "sleepy") return t("petLineSleepy");
+  if (pet.mood === "sad") return t("petLineSad");
+  var h = new Date().getHours();
+  if (h < 12) return t("petHelloMorning");
+  if (h < 17) return t("petHelloAfternoon");
+  if (h < 22) return t("petHelloEvening");
+  return t("petHelloNight");
+}
+/* Sounds are synthesized with Web Audio and ONLY ever start from a user
+   tap (feed / play / pet click) — never on load, never on render, never
+   on a timer. Browsers block autoplay anyway, and a pet that sings by
+   itself would be rude. The mute preference persists in localStorage. */
+var PET_MUTED_KEY = "coders_pet_muted";
+function petMuted() { try { return localStorage.getItem(PET_MUTED_KEY) === "1"; } catch (e) { return false; } }
+function setPetMuted(m) { try { localStorage.setItem(PET_MUTED_KEY, m ? "1" : "0"); } catch (e) {} }
+function petSound(kind) {
+  if (petMuted()) return;
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    var ctx = new AC();
+    var notes = kind === "eat" ? [[660, 0, .12], [520, .13, .12]]
+      : kind === "play" ? [[523, 0, .1], [659, .1, .1], [784, .2, .16]]
+      : [[523, 0, .12], [659, .12, .12], [784, .24, .2]];
+    notes.forEach(function (n) {
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = n[0];
+      g.gain.setValueAtTime(.0001, ctx.currentTime + n[1]);
+      g.gain.exponentialRampToValueAtTime(.18, ctx.currentTime + n[1] + .02);
+      g.gain.exponentialRampToValueAtTime(.0001, ctx.currentTime + n[1] + n[2]);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(ctx.currentTime + n[1]); o.stop(ctx.currentTime + n[1] + n[2] + .05);
+    });
+    setTimeout(function () { try { ctx.close(); } catch (e) {} }, 1200);
+  } catch (e) { /* sound is decoration — it must never break the action */ }
+}
+/* Show the current state.modal without re-rendering the page: layout()
+   would re-fetch the feed (a second full load with no since_id, which
+   also breaks the cheap-polling contract). The next render() picks the
+   modal up normally; closing it re-renders as usual. */
+function showModalOnly() {
+  var root = $("#app");
+  if (!root || $("#modal-back")) return;
+  root.insertAdjacentHTML("beforeend", modalHtml());
+  bindModal();
+}
+/* My pet, loaded once per boot (never blocks boot — a pet failure is
+   invisible). Users without a pet get the chooser once per session. */
+function loadMyPet() {
+  if (!state.user) return;
+  api("/api/pets/me").then(function (d) {
+    state.myPet = d.pet || null;
+    if (d.pet) { if (state.user) state.user.pet = { type: d.pet.type }; return; }
+    if (!state.petChooseDismissed) { state.modal = { type: "petChoose" }; showModalOnly(); }
+  }).catch(function () { /* pet is optional — never block boot */ });
+}
+function choosePet(type) {
+  api("/api/pets/choose", { method: "POST", body: { type: type } }).then(function (d) {
+    state.myPet = d.pet;
+    if (state.user) state.user.pet = { type: d.pet.type };
+    state.modal = null; render(); toast(t("saved"));
+  }).catch(function (e) { toast(e.message); });
+}
+function petSettingsHtml() {
+  var pet = state.myPet;
+  if (!pet) return '<p class="muted small">' + esc(t("petNoPet")) + '</p>' +
+    '<button class="btn-ghost" id="pet-settings-change">' + esc(t("petChooseFirst")) + '</button>';
+  return '<div style="display:flex;gap:10px;align-items:center"><img src="' + escAttr(pet.image || ("/api/pet/" + pet.type)) + '" alt="" style="width:56px;height:56px;border-radius:50%;object-fit:cover">' +
+    '<div><b>' + esc(petName(pet.type)) + '</b> <span class="muted small">' + esc(t("petLevel")) + ' ' + pet.level + ' • ' + esc(petMoodLabel(pet.mood)) + '</span></div></div>' +
+    '<div style="margin-top:10px"><button class="btn-ghost" id="pet-settings-change">' + esc(t("petChange")) + '</button></div>';
+}
+function petStatBar(label, value) {
+  return '<div class="pet-stat"><div class="lbl"><span>' + esc(label) + '</span><span>' + value + '%</span></div>' +
+    '<div class="pet-bar' + (value < 25 ? " low" : "") + '"><i style="width:' + value + '%"></i></div></div>';
+}
+function petCardHtml(pet, owner, isOwner) {
+  if (!pet) {
+    if (!isOwner) return "";
+    return '<div class="pet-card"><div class="pet-card-top"><div class="pet-bubble">' + esc(t("petNoPet")) + '</div></div>' +
+      '<div class="pet-actions"><button class="btn-accent" id="pet-choose-first">' + esc(t("petChooseFirst")) + '</button></div></div>';
+  }
+  var title = pet.title ? (pet.title[state.lang] || pet.title.ar || "") : "";
+  var nextLevelXp = pet.level * 100;
+  var xpInLevel = (pet.xp || 0) - (pet.level - 1) * 100;
+  var html = '<div class="pet-card"><div class="pet-card-top">' +
+    '<img class="pet-big ' + petMoodClass(pet.mood) + '" src="' + escAttr(pet.image || ("/api/pet/" + pet.type)) + '" alt="">' +
+    '<div class="pet-bubble">' + esc(petLine(pet)) + '</div></div>' +
+    '<div style="margin-top:10px"><b>' + esc(petName(pet.type)) + '</b>' +
+    (title ? '<span class="pet-title-badge">' + esc(title) + '</span>' : "") +
+    ' <span class="muted small">' + esc(t("petLevel")) + ' ' + pet.level + ' • ' + esc(petMoodLabel(pet.mood)) + '</span></div>' +
+    '<div class="pet-stat"><div class="lbl"><span>' + esc(t("petXp")) + '</span><span>' + xpInLevel + '/' + (nextLevelXp - (pet.level - 1) * 100) + '</span></div>' +
+    '<div class="pet-bar"><i style="width:' + Math.min(100, Math.round((xpInLevel / 100) * 100)) + '%"></i></div></div>' +
+    petStatBar(t("petHunger"), pet.hunger) + petStatBar(t("petHappiness"), pet.happiness) + petStatBar(t("petEnergy"), pet.energy) +
+    '<div class="pet-actions">';
+  if (isOwner) {
+    html += '<button class="btn-accent" id="pet-feed">' + esc(t("petFeed")) + '</button>' +
+      '<button class="btn-ghost" id="pet-play">' + esc(t("petPlay")) + '</button>' +
+      '<button class="btn-ghost" id="pet-mute">' + esc(petMuted() ? t("petUnmute") : t("petMute")) + '</button>' +
+      '<button class="btn-ghost" id="pet-change">' + esc(t("petChange")) + '</button>';
+  } else {
+    html += '<button class="btn-accent" id="pet-feed-other">' + esc(t("petFeedOther")) + '</button>';
+  }
+  html += '</div>';
+  if (isOwner) html += '<div id="pet-feed-log" style="margin-top:12px"><div class="muted small">' + esc(t("petFeedLog")) + '</div></div>';
+  return html + '</div>';
 }
 /* X-style verified badge (blue check) next to a verified user's name.
    Shown everywhere a name renders — posts, comments, profile, people,
@@ -891,6 +1018,7 @@ async function boot() {
     // boot before the feed even started.
     var results = await Promise.all([api("/api/session"), loadServerPrefs()]);
     var s = results[0]; state.user = s.user;
+    loadMyPet(); // pet loads in the background; a failure never blocks boot
     if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
     else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); }
     return;
@@ -1447,6 +1575,15 @@ function bindDrawer() {
 }
 function modalHtml() {
   var m = state.modal;
+  if (m.type === "petChoose") {
+    return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0;text-align:center;color:#1d4ed8">' + esc(t("petChooseTitle")) + '</h2>' +
+      '<p class="muted small" style="text-align:center">' + esc(t("petChooseSub")) + '</p>' +
+      '<div class="pet-choose-grid">' + PET_TYPES.map(function (ty) {
+        return '<div class="pet-choose-card"><img src="/api/pet/' + ty + '" alt=""><h3>' + esc(t(PET_NAMES[ty])) + '</h3><button class="pet-choose-btn" data-pet-choose="' + ty + '">' + esc(t("petChoose")) + '</button></div>';
+      }).join("") + '</div>' +
+      '<p class="muted small" style="text-align:center">' + esc(t("petOneOnly")) + '</p>' +
+      '<div style="text-align:center"><button class="link-btn" id="pet-later">' + esc(t("petLater")) + '</button></div></div></div>';
+  }
   if (m.type === "report") {
     return '<div class="modal-back" id="modal-back"><div class="modal"><h2 style="margin-top:0">' + esc(t("report")) + '</h2>' +
       '<label>' + esc(t("reportReason")) + '</label><textarea id="report-text" placeholder="' + escAttr(t("reportPh")) + '"></textarea>' +
@@ -1549,6 +1686,11 @@ function modalHtml() {
 function bindModal() {
   var back = $("#modal-back"); if (back) back.onclick = function (ev) { if (ev.target === back) { closeModal(); } };
   var cancel = $("#modal-cancel"); if (cancel) cancel.onclick = function () { closeModal(); };
+  /* Pet chooser: one tap per card. A backdrop / "later" tap dismisses it
+     for this session only — it comes back on the next login until a pet
+     is chosen. */
+  $$("[data-pet-choose]").forEach(function (b) { b.onclick = function () { choosePet(b.getAttribute("data-pet-choose")); }; });
+  var pl = $("#pet-later"); if (pl) pl.onclick = function () { state.petChooseDismissed = true; closeModal(); };
   var m0 = state.modal; if (m0 && m0.type === "avatarCrop") bindAvatarCrop();
   if (m0 && m0.type === "coverCrop") bindCoverCrop();
   var rs = $("#report-send");
@@ -2818,12 +2960,31 @@ async function renderProfile(handle) {
       (isOwner && p.dob ? '<div class="small muted">' + esc(t("birthDate")) + ": " + fmtDate(p.dob) + (p.gender ? " • " + esc(t(p.gender === "male" ? "male" : "female")) : "") + "</div>" : "") +
       linksHtml +
       '<div class="stat-row"><span><b>' + stats.posts + "</b> " + esc(t("posts")) + "</span><span><b>" + stats.followers + "</b> " + esc(t("followers")) + "</span><span><b>" + stats.following + "</b> " + esc(t("followingCount")) + "</span></div>" +
+      petCardHtml(d.pet, p, isOwner) +
       (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-analytics">' + esc(t("myAnalytics")) + "</button></div>" : "") +
       (isOwner ? '<div style="margin-top:14px"><button class="link-btn" id="pf-links">' + esc(t("links")) + " (" + links.length + "/12) • " + esc(t("editProfile")) + "</button></div>" : "") +
       portfolioHtml +
       "</div>" +
       '<div id="pf-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
     bindPostCards(wrap);
+    /* Pet card actions (sound plays on the tap itself, never on render). */
+    var pchooseBtn = $("#pet-choose-first"); if (pchooseBtn) pchooseBtn.onclick = function () { state.modal = { type: "petChoose" }; render(); };
+    var pfeedBtn = $("#pet-feed"); if (pfeedBtn) pfeedBtn.onclick = function () { petSound("eat"); api("/api/pets/feed", { method: "POST" }).then(function (dd) { state.myPet = dd.pet; toast(t("petFed")); render(); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
+    var pplayBtn = $("#pet-play"); if (pplayBtn) pplayBtn.onclick = function () { petSound("play"); api("/api/pets/play", { method: "POST" }).then(function (dd) { state.myPet = dd.pet; toast(t("petPlayed")); render(); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
+    var pmuteBtn = $("#pet-mute"); if (pmuteBtn) pmuteBtn.onclick = function () { setPetMuted(!petMuted()); render(); };
+    var pchangeBtn = $("#pet-change"); if (pchangeBtn) pchangeBtn.onclick = function () { state.modal = { type: "petChoose" }; render(); };
+    var pfeedOtherBtn = $("#pet-feed-other"); if (pfeedOtherBtn) pfeedOtherBtn.onclick = function () { petSound("eat"); api("/api/pets/" + encodeURIComponent(p.handle) + "/feed", { method: "POST" }).then(function () { toast(t("petFedOther")); render(); }).catch(function (e) { toast(e.status === 429 ? t("petCooldown") : e.message); }); };
+    /* Feed log (owner only): who fed my pet, newest first. A failure
+       hides quietly — the log is a bonus, not the profile. */
+    var pflog = $("#pet-feed-log");
+    if (pflog && isOwner && d.pet) {
+      api("/api/pets/" + encodeURIComponent(p.handle) + "/feed-log").then(function (ld) {
+        var box = $("#pet-feed-log"); if (!box) return;
+        var rows = ld.feeds || [];
+        box.innerHTML = '<div class="muted small" style="margin-bottom:4px">' + esc(t("petFeedLog")) + '</div>' +
+          (rows.length ? rows.map(function (f) { return '<div class="pet-feed-row"><b>' + esc(f.feeder.name || ("@" + (f.feeder.handle || "?"))) + '</b><span class="muted">' + esc(t("petFedBy")) + '</span><span class="muted small">' + fmtTime(f.created_at) + '</span></div>'; }).join("") : '<p class="muted small">' + esc(t("petFeedLogEmpty")) + '</p>');
+      }).catch(function () {});
+    }
     $$(".pf-add", wrap).forEach(function (b) { b.onclick = function () { go("settings"); }; });
     var ed = $("#pf-edit"); if (ed) ed.onclick = function () { state.modal = { type: "editProfile", user: p }; render(); };
     var fol = $("#pf-follow"); if (fol) fol.onclick = function () {
@@ -2938,6 +3099,7 @@ async function renderSettings() {
   layout('<div class="topbar"><h1>' + esc(t("settings")) + '</h1></div><div class="page">' +
     '<h2 style="font-size:18px">' + esc(t("theme")) + '</h2><div class="type-switch"><button class="' + (state.theme === "dark" ? "on" : "") + '" id="set-dark">' + esc(t("dark")) + '</button><button class="' + (state.theme === "light" ? "on" : "") + '" id="set-light">' + esc(t("light")) + "</button></div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("language")) + '</h2><div class="type-switch"><button class="' + (state.lang === "ar" ? "on" : "") + '" id="set-ar">' + esc(t("arabic")) + '</button><button class="' + (state.lang === "en" ? "on" : "") + '" id="set-en">' + esc(t("english")) + "</button></div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("petMyPet")) + '</h2><div id="pet-settings">' + petSettingsHtml() + '</div>' +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("security")) + '</h2><div id="tfa-box">' + tfaBoxHtml() + "</div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("portfolio")) + '</h2><div id="pf-editor"></div>' +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("changeCover")) + '</h2>' +
@@ -2964,6 +3126,7 @@ async function renderSettings() {
   $("#set-light").onclick = function () { savePrefs({ theme: "light" }); };
   $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
   $("#set-en").onclick = function () { savePrefs({ lang: "en" }); };
+  var psetBtn = $("#pet-settings-change"); if (psetBtn) psetBtn.onclick = function () { state.modal = { type: "petChoose" }; render(); };
   /* ---- photo privacy: who can open my avatar / cover ---- */
   var privSel = { avatar: (state.user && state.user.avatar_visibility) || "public", cover: (state.user && state.user.cover_visibility) || "public" };
   function bindPrivGroup(id, kind) {
@@ -3253,7 +3416,7 @@ async function renderPost(id) {
 function notifText(n) {
   var a = n.actor || {};
   var name = a.name || ("@" + (a.handle || "?"));
-  var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention"), quote: t("notifQuote"), admin_report: t("notifAdminReport"), admin_verification: t("notifAdminVerification"), admin_company_verification: t("notifAdminCompanyVerification") }[n.type] || n.type;
+  var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention"), quote: t("notifQuote"), pet_feed: t("notifPetFeed"), admin_report: t("notifAdminReport"), admin_verification: t("notifAdminVerification"), admin_company_verification: t("notifAdminCompanyVerification") }[n.type] || n.type;
   return "<b>" + esc(name) + "</b> " + esc(verb);
 }
 function announceRowHtml(a) {

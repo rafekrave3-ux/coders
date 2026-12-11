@@ -23,6 +23,8 @@ import {
 import { MASCOT_PNG_B64, MASCOT_PNG_MIME } from './lib/mascot-png.js';
 import { PWA_ICON_MIME, ICON_192_B64, ICON_512_B64, ICON_512_MASKABLE_B64, ICON_180_B64 } from './lib/pwa-icons.js';
 import { GIF_PACK, GIF_PACK_MIME } from './lib/gif-pack.js';
+import { PET_PACK, PET_PACK_MIME } from './lib/pet-pack.js';
+import { PET_TYPES, PET_FEED_OTHER_COOLDOWN_MS, PET_OWN_ACTION_COOLDOWN_MS, decayPet, publicPet, feedDelta, playDelta, levelForXp } from './lib/pets.js';
 import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
 import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, mailConfigured } from './lib/mail.js';
 
@@ -136,7 +138,7 @@ const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
 const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
-const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote', 'admin_report', 'admin_verification', 'admin_company_verification'];
+const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote', 'admin_report', 'admin_verification', 'admin_company_verification', 'pet_feed'];
 // Admin-targeted notification types (alerts for admins/moderators).
 const ADMIN_NOTIFICATION_TYPES = ['admin_report', 'admin_verification', 'admin_company_verification'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
@@ -432,7 +434,7 @@ async function enrichPosts(posts, viewer) {
   const [
     authors, images, options, voteCounts, myVotes,
     reactionCounts, myReactions, commentCounts, repostCounts, myReposts, myBookmarks,
-    viewerFollowing, authorFollowing, viewCounts,
+    viewerFollowing, authorFollowing, viewCounts, petRows,
   ] = await Promise.all([
     db.getUsersByIds(authorIds),
     db.listPostImagesBulk(ids),
@@ -448,6 +450,7 @@ async function enrichPosts(posts, viewer) {
     needsViewerFollowing ? db.getFollowingIds(viewerId).then((arr) => new Set(arr)) : Promise.resolve(null),
     followAuthors.length ? db.getFollowingIdsBulk(followAuthors) : Promise.resolve(null),
     db.getPostViewCounts(ids),
+    db.getPetsByUserIds(authorIds),
   ]);
   const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
   // Quotes: one level deep only. Fetch the quoted posts (bulk), then
@@ -468,6 +471,12 @@ async function enrichPosts(posts, viewer) {
   // bulk follow lookup, then each author renders with their flags.
   const visMap = await photoVisibilityMap(db, viewerId, authors.concat(qAuthors));
   const authorMap = new Map(authors.map((a) => [a.id, publicUser(a, viewerId, visMap)]));
+  // Pets: the author's pet type rides on the author object so the feed
+  // can draw the pet badge next to the avatar (avatarHtml in the client).
+  for (const pr of (petRows || [])) {
+    const a = authorMap.get(Number(pr.user_id));
+    if (a) a.pet = { type: pr.pet_type };
+  }
   if (quoteIds.length) {
     const qAuthorMap = new Map(qAuthors.map((a) => [a.id, publicUser(a, viewerId, visMap)]));
     for (const qp of qPosts) {
@@ -1787,7 +1796,7 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
   if (req.user && !isOwner) {
     try { await db.recordProfileView(user.id, req.user.id); } catch (e) { console.error('[profile-view] failed:', e.message); }
   }
-  const [followers, following, postsCount, posts, links, interests, isFollowing] = await Promise.all([
+  const [followers, following, postsCount, posts, links, interests, isFollowing, petRow] = await Promise.all([
     db.countFollowers(user.id),
     db.countFollowing(user.id),
     db.countUserPosts(user.id),
@@ -1795,11 +1804,13 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
     db.listLinks(user.id),
     isOwner ? db.listInterests(user.id) : Promise.resolve([]),
     req.user ? db.isFollowing(req.user.id, user.id) : Promise.resolve(false),
+    db.getPetByUserId(user.id),
   ]);
   const visMap = isOwner ? null : await photoVisibilityMap(db, req.user?.id || null, [user]);
   const profile = isOwner ? privateUser(user) : publicUser(user, req.user?.id || null, visMap);
   res.json({
     profile,
+    pet: publicPet(petRow),
     stats: { followers, following, posts: postsCount },
     posts: await enrichPosts(posts, req.user || null),
     links, interests, isFollowing,
@@ -2726,6 +2737,116 @@ app.get('/api/gif/:id', (req, res) => {
   res.setHeader('Content-Type', GIF_PACK_MIME);
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   res.send(buf);
+});
+
+// ---- pets (الحيوان الأليف) ----
+// Four round pets, embedded as base64 in lib/pet-pack.js — same
+// text-only-repo pattern as the GIF pack. Public assets, no auth.
+// GET /api/pets lists id + labels (no base64); GET /api/pet/:id serves
+// the bytes as image/webp, immutable cache.
+// Stats decay server-side from last_updated (lib/pets.js) — never from
+// the user's device clock. One pet per user.
+const PET_PACK_MAP = new Map(PET_PACK.map((g) => [g.id, Buffer.from(g.b64, 'base64')]));
+app.get('/api/pets', (req, res) => {
+  res.json({ pets: PET_PACK.map((g) => ({ id: g.id, ar: g.ar, en: g.en })) });
+});
+app.get('/api/pet/:id', (req, res) => {
+  const buf = PET_PACK_MAP.get(req.params.id);
+  if (!buf) return res.status(404).json({ error: 'pet not found' });
+  res.setHeader('Content-Type', PET_PACK_MIME);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(buf);
+});
+
+// Persist a pet row after applying a delta on top of DECAYED stats.
+// last_updated resets to now, so decay restarts from the action.
+async function persistPet(decayed, patch, extra = {}) {
+  const now = new Date().toISOString();
+  const xp = patch.xp ?? decayed.xp ?? 0;
+  const row = await db.savePet({
+    ...decayed, ...patch, ...extra, xp,
+    level: levelForXp(xp), last_updated: now,
+  });
+  return publicPet(row);
+}
+async function petCooldownLeft(feederId, ownerId) {
+  const last = await db.getLastPetFeed(feederId, ownerId);
+  if (!last) return 0;
+  const windowMs = Number(feederId) === Number(ownerId)
+    ? PET_OWN_ACTION_COOLDOWN_MS : PET_FEED_OTHER_COOLDOWN_MS;
+  const left = windowMs - (Date.now() - new Date(last.created_at).getTime());
+  return left > 0 ? Math.ceil(left / 1000) : 0;
+}
+app.get('/api/pets/me', requireAuth, requireOnboarded, async (req, res) => {
+  const row = await db.getPetByUserId(req.user.id);
+  res.json({ pet: publicPet(row) });
+});
+app.post('/api/pets/choose', requireAuth, requireOnboarded, async (req, res) => {
+  const type = String(req.body?.type || '');
+  if (!PET_TYPES.includes(type)) return bad(res, 400, 'unknown pet type');
+  const now = new Date().toISOString();
+  const existing = await db.getPetByUserId(req.user.id);
+  // Changing pet keeps XP/level (the bond stays) but resets the stats.
+  const row = await db.savePet(existing
+    ? { ...existing, pet_type: type, hunger: 80, happiness: 80, energy: 80, last_updated: now }
+    : { user_id: req.user.id, pet_type: type, hunger: 80, happiness: 80, energy: 80, xp: 0, level: 1, last_updated: now, last_played_at: null });
+  res.json({ pet: publicPet(row) });
+});
+app.post('/api/pets/feed', requireAuth, requireOnboarded, async (req, res) => {
+  const row = await db.getPetByUserId(req.user.id);
+  if (!row) return bad(res, 404, 'no pet yet');
+  const left = await petCooldownLeft(req.user.id, req.user.id);
+  if (left > 0) return bad(res, 429, 'feed cooldown', { retry_after_seconds: left });
+  const pet = await persistPet(decayPet(row), feedDelta(decayPet(row)));
+  await db.recordPetFeed({ feeder_id: req.user.id, owner_id: req.user.id });
+  res.json({ pet });
+});
+app.post('/api/pets/play', requireAuth, requireOnboarded, async (req, res) => {
+  const row = await db.getPetByUserId(req.user.id);
+  if (!row) return bad(res, 404, 'no pet yet');
+  const lastPlayed = row.last_played_at ? new Date(row.last_played_at).getTime() : 0;
+  const left = Math.ceil((PET_OWN_ACTION_COOLDOWN_MS - (Date.now() - lastPlayed)) / 1000);
+  if (lastPlayed && left > 0) return bad(res, 429, 'play cooldown', { retry_after_seconds: left });
+  const pet = await persistPet(decayPet(row), playDelta(decayPet(row)), { last_played_at: new Date().toISOString() });
+  res.json({ pet });
+});
+// Public pet state for a profile — guests may see it too (profiles are public).
+app.get('/api/pets/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  const user = await db.resolveHandle(req.params.handle);
+  if (!user || user.suspended) return bad(res, 404, 'user not found');
+  const row = await db.getPetByUserId(user.id);
+  res.json({ handle: user.handle, pet: publicPet(row) });
+});
+// Feed someone else's pet (or your own — same cooldown rules as /feed).
+// One feed per feeder per pet per hour; the owner gets a notification.
+app.post('/api/pets/:handle/feed', requireAuth, requireOnboarded, async (req, res) => {
+  const user = await db.resolveHandle(req.params.handle);
+  if (!user || user.suspended) return bad(res, 404, 'user not found');
+  const row = await db.getPetByUserId(user.id);
+  if (!row) return bad(res, 404, 'user has no pet');
+  const left = await petCooldownLeft(req.user.id, user.id);
+  if (left > 0) return bad(res, 429, 'feed cooldown', { retry_after_seconds: left });
+  const pet = await persistPet(decayPet(row), feedDelta(decayPet(row)));
+  await db.recordPetFeed({ feeder_id: req.user.id, owner_id: user.id });
+  if (Number(user.id) !== Number(req.user.id)) {
+    await notifyUser(user.id, req.user.id, 'pet_feed');
+  }
+  res.json({ pet });
+});
+app.get('/api/pets/:handle/feed-log', requireAuth, requireOnboarded, async (req, res) => {
+  const user = await db.resolveHandle(req.params.handle);
+  if (!user || user.suspended) return bad(res, 404, 'user not found');
+  const feeds = await db.listPetFeeds(user.id, { limit: 20 });
+  const feeders = await db.getUsersByIds([...new Set(feeds.map((f) => f.feeder_id))]);
+  const byId = new Map(feeders.map((u) => [Number(u.id), publicUser(u, req.user.id)]));
+  res.json({
+    feeds: feeds.map((f) => ({
+      feeder: byId.get(Number(f.feeder_id))
+        ? { handle: byId.get(Number(f.feeder_id)).handle, name: byId.get(Number(f.feeder_id)).name }
+        : { handle: null, name: null },
+      created_at: f.created_at,
+    })),
+  });
 });
 
 // ---- user / post images as URLs (not inline base64) ----

@@ -12,7 +12,7 @@
   "scripts": {
     "assets": "python3 tools/prepare-assets.py && node tools/inline-assets.js",
     "start": "node server.js",
-    "test": "node test/test-local.js && node test/test-feed-poll.js && node test/test-avatar.js && node test/test-cover.js && node test/test-photo-privacy.js && node test/test-reactions.js && node test/test-verified-badge.js && node test/test-security-auth.js && node test/test-security-sessions.js && node test/test-security-limits.js && node test/test-pwa.js && node test/test-password-reset.js && node test/test-profile-edit.js && node test/test-gif-pack.js && node test/test-gif-picker.js && node test/test-about-page.js"
+    "test": "node test/test-local.js && node test/test-feed-poll.js && node test/test-avatar.js && node test/test-cover.js && node test/test-photo-privacy.js && node test/test-reactions.js && node test/test-verified-badge.js && node test/test-security-auth.js && node test/test-security-sessions.js && node test/test-security-limits.js && node test/test-pwa.js && node test/test-password-reset.js && node test/test-profile-edit.js && node test/test-gif-pack.js && node test/test-gif-picker.js && node test/test-about-page.js && node test/test-pets.js"
   },
   "type": "module",
   "version": "1.0.0",
