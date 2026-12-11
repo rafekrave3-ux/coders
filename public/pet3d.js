@@ -1,7 +1,9 @@
 /* Coders (كودرز) — real 3D profile pet.
  *
  * Loaded lazily by public/app.js ONLY when a profile pet card is on
- * screen. Three.js itself is then dynamically imported from jsDelivr;
+ * screen. Three.js itself is then dynamically imported from this same
+ * site (self-hosted minified build — no CDN dependency, so a slow or
+ * blocked CDN can never leave the pet as a still picture);
  * if anything fails the caller keeps the round pet image as fallback.
  * One canvas maximum: mounting destroys any previous pet, rendering
  * pauses off-screen / in a hidden tab, and destroy() disposes the
@@ -10,7 +12,7 @@
  */
 (function () {
   "use strict";
-  var THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+  var THREE_URL = "/three.module.min.js?v=1";
   var threePromise = null;
   var active = null;
 

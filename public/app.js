@@ -224,7 +224,7 @@ function loadPet3dScript() {
   if (!pet3dScriptPromise) {
     pet3dScriptPromise = new Promise(function (resolve, reject) {
       var sc = document.createElement("script");
-      sc.src = "/pet3d.js?v=1";
+      sc.src = "/pet3d.js?v=2";
       sc.onload = function () { resolve(); };
       sc.onerror = function () { pet3dScriptPromise = null; reject(new Error("pet3d load failed")); };
       document.head.appendChild(sc);

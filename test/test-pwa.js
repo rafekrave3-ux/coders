@@ -197,7 +197,7 @@ async function main() {
     // --- service worker ---
     const sw = await api('GET', '/sw.js');
     check('sw.js serves', sw.status === 200 && (sw.headers.get('content-type') || '').includes('javascript'));
-    check('sw: versioned cache name', sw.text.includes("coders-pwa-v7"));
+    check('sw: versioned cache name', sw.text.includes("coders-pwa-v8"));
     check('sw: skipWaiting + clients.claim (prompt updates)', sw.text.includes('skipWaiting') && sw.text.includes('clients.claim'));
     check('sw: /api/* data is network-only (early return before caching)', sw.text.includes('if (isApi(url))'));
     check('sw: cache.put only happens for static assets', /if \(isStaticAsset\(url\)\) \{[\s\S]*cache\.put/.test(sw.text));

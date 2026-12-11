@@ -263,8 +263,8 @@ async function main() {
       && appJs.includes('stage.dataset.pet3d = "fallback"')
       && css.includes('@media (prefers-reduced-motion:reduce){.pet-anim-badge,.pet-heart{animation:none}'));
     const pet3dJs = await fs.readFile(path.join(ROOT, 'public', 'pet3d.js'), 'utf8');
-    check('3d: Three.js loads lazily from jsDelivr only inside pet3d mount path', pet3dJs.includes('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js')
-      && pet3dJs.includes('import(THREE_URL)') && appJs.includes('sc.src = "/pet3d.js?v=1"')
+    check('3d: Three.js loads lazily, self-hosted, only inside pet3d mount path', pet3dJs.includes('"/three.module.min.js?v=1"')
+      && pet3dJs.includes('import(THREE_URL)') && appJs.includes('sc.src = "/pet3d.js?v=2"')
       && !indexHtml.includes('pet3d') && !indexHtml.includes('three'));
     check('3d: script load failure falls back to the image, never an error', appJs.includes('pet3d load failed')
       && appJs.includes('CDN/WebGL failure: the fallback image stays'));
@@ -296,8 +296,8 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v27, i18n v19, app v34', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=34'));
-    check('sw: cache v7 + versioned shell', swJs.includes('coders-pwa-v7') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=34') && swJs.includes('/i18n.js?v=19'));
+    check('versions bumped: css v27, i18n v19, app v35', indexHtml.includes('/style.css?v=27') && indexHtml.includes('/i18n.js?v=19') && indexHtml.includes('/app.js?v=35'));
+    check('sw: cache v8 + versioned shell', swJs.includes('coders-pwa-v8') && swJs.includes('/style.css?v=27') && swJs.includes('/app.js?v=35') && swJs.includes('/i18n.js?v=19'));
     const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
     check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
       && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
