@@ -154,6 +154,114 @@ function registerServiceWorker() {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(function () {});
   } catch (e) { /* a failed registration must never break the app */ }
 }
+/* ---------- Web Push: admin notifications with the site closed ---------- */
+/* After sign-in (onboarded), ask once with السماح/رفض. Refusal is
+   remembered per user for 14 days; allowing subscribes this device and
+   stores the subscription server-side. iOS only supports this from the
+   installed home-screen app — elsewhere the prompt simply never shows.
+   Settings carries the same toggle for changing one's mind. */
+var PUSH_REFUSE_PREFIX = "coders-push-refused-until-";
+var PUSH_COOLDOWN_MS = 14 * 24 * 3600000;
+var pushPromptEl = null;
+var pushCheckedFor = null;
+function pushSupported() {
+  try {
+    return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  } catch (e) { return false; }
+}
+function pushRefusedRecently() {
+  try {
+    var until = parseInt(localStorage.getItem(PUSH_REFUSE_PREFIX + (state.user ? state.user.id : "")) || "0", 10);
+    return Date.now() < until;
+  } catch (e) { return false; }
+}
+function pushMarkRefused() {
+  try { localStorage.setItem(PUSH_REFUSE_PREFIX + (state.user ? state.user.id : ""), String(Date.now() + PUSH_COOLDOWN_MS)); } catch (e) {}
+}
+function urlBase64ToUint8Array(base64) {
+  var pad = "=".repeat((4 - (base64.length % 4)) % 4);
+  var b64 = (base64 + pad).replace(/-/g, "+").replace(/_/g, "/");
+  var raw = atob(b64);
+  var out = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+async function pushSubscribe() {
+  var cfg = await api("/api/push/config");
+  if (!cfg.configured || !cfg.publicKey) throw new Error(t("pushNotReady"));
+  var reg = await navigator.serviceWorker.ready;
+  var sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(cfg.publicKey)
+    });
+  }
+  await api("/api/push/subscribe", { method: "POST", body: sub.toJSON() });
+  return sub;
+}
+async function pushUnsubscribe() {
+  try {
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      await api("/api/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } }).catch(function () {});
+      await sub.unsubscribe().catch(function () {});
+    }
+  } catch (e) {}
+}
+function hidePushPrompt() { if (pushPromptEl) { pushPromptEl.remove(); pushPromptEl = null; } }
+function showPushPrompt() {
+  if (pushPromptEl) return;
+  var el = document.createElement("div");
+  el.id = "push-popup";
+  el.className = "install-popup push-popup";
+  el.setAttribute("role", "dialog");
+  el.innerHTML =
+    '<img class="install-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' +
+    '<div class="install-text"><div class="install-title">' + esc(t("pushPromptTitle")) + '</div>' +
+    '<div class="install-desc">' + esc(t("pushPromptDesc")) + "</div></div>" +
+    '<button class="btn-accent install-go" id="push-allow">' + esc(t("pushAllow")) + "</button>" +
+    '<button class="btn-ghost push-refuse" id="push-refuse">' + esc(t("pushRefuse")) + "</button>";
+  document.body.appendChild(el);
+  pushPromptEl = el;
+  $("#push-refuse", el).onclick = function () { pushMarkRefused(); hidePushPrompt(); };
+  $("#push-allow", el).onclick = async function () {
+    hidePushPrompt();
+    try {
+      var perm = await Notification.requestPermission();
+      if (perm !== "granted") { pushMarkRefused(); return; }
+      await pushSubscribe();
+      toast(t("pushEnabled"));
+    } catch (e) { toast(e.message || t("errorGeneric")); }
+  };
+}
+async function maybeShowPushPrompt() {
+  try {
+    if (!state.user || !state.user.onboarded || !pushSupported()) return;
+    if (pushCheckedFor === state.user.id) return;
+    pushCheckedFor = state.user.id;
+    if (Notification.permission === "denied" || pushRefusedRecently()) return;
+    var cfg = await api("/api/push/config");
+    if (!cfg.configured) return;
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      // Already subscribed on this device: re-save (covers account
+      // switches + rotated endpoints) and never prompt.
+      if (Notification.permission === "granted") {
+        api("/api/push/subscribe", { method: "POST", body: sub.toJSON() }).catch(function () {});
+      }
+      return;
+    }
+    if (Notification.permission === "granted") {
+      // Permission already granted (e.g. new device): subscribe quietly.
+      pushSubscribe().catch(function () {});
+      return;
+    }
+    setTimeout(showPushPrompt, 1500);
+  } catch (e) { /* push is a bonus; never break the app */ }
+}
 try {
   window.addEventListener("beforeinstallprompt", function (e) {
     try { e.preventDefault(); } catch (err) {}
@@ -432,6 +540,28 @@ function refreshPetSettings() {
   if (!box) return;
   box.innerHTML = petSettingsHtml();
   if (PETS_ENABLED) bindPetSettings();
+  var pushOn = $("#set-push-on"), pushOff = $("#set-push-off");
+  if (pushOn) pushOn.onclick = async function () {
+    if (!pushSupported()) { toast(t("pushUnsupported")); return; }
+    try {
+      var perm = await Notification.requestPermission();
+      if (perm !== "granted") { toast(t("pushDenied")); return; }
+      await pushSubscribe();
+      toast(t("pushEnabled"));
+    } catch (e) { toast(e.message || t("errorGeneric")); }
+  };
+  if (pushOff) pushOff.onclick = async function () { await pushUnsubscribe(); pushMarkRefused(); toast(t("pushDisabled")); };
+  var remOn = $("#set-reminder-on"), remOff = $("#set-reminder-off");
+  function setReminder(enabled) {
+    api("/api/email/reminders", { method: "POST", body: { enabled: enabled } }).then(function (d) {
+      if (state.user) state.user.reminder_email_opt_out = !d.reminderEmails;
+      if (remOn) remOn.classList.toggle("on", d.reminderEmails);
+      if (remOff) remOff.classList.toggle("on", !d.reminderEmails);
+      toast(t("saved"));
+    }).catch(function (e) { toast(e.message); });
+  }
+  if (remOn) remOn.onclick = function () { setReminder(true); };
+  if (remOff) remOff.onclick = function () { setReminder(false); };
 }
 function bindPetSettings() {
   var ch = $("#pet-settings-change"); if (ch) ch.onclick = function () { openPetChooser(); };
@@ -1179,7 +1309,7 @@ async function boot() {
     var s = results[0]; state.user = s.user;
     loadMyPet(); // pet loads in the background; a failure never blocks boot
     if (!state.user.onboarded) { state.wiz = freshWizard(); go("wizard"); }
-    else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); }
+    else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); maybeShowPushPrompt(); }
     return;
   } catch (e) { /* no usable session cookie — fall through to login */ }
   // Logged out: the login page, unless the URL already points at the
@@ -1205,7 +1335,7 @@ function handleAuthSuccess(d) {
   state.user = d.user; // the session cookie is already set by the server
   loadServerPrefs();
   if (!d.onboarded) { state.wiz = freshWizard(); state.wiz.name = d.user.name; go("wizard"); }
-  else go("home");
+  else { go("home"); maybeShowPushPrompt(); }
 }
 function authShell(title, sub, inner) {
   return '<div class="center-wrap"><div class="auth-card">' +
@@ -1592,7 +1722,7 @@ function finishWizard() {
   if (w.password) body.password = w.password;
   if (w.avatar) body.avatar = w.avatar;
   api("/api/onboarding/complete", { method: "POST", body: body }).then(function (d) {
-    state.user = d.user; state.wiz = null; go("home");
+    state.user = d.user; state.wiz = null; go("home"); maybeShowPushPrompt();
   }).catch(function (e) { var el = $("#w-err"); if (el) el.textContent = e.message || t("errorGeneric"); else toast(e.message); });
 }
 
@@ -3241,6 +3371,13 @@ async function renderSettings() {
   layout('<div class="topbar"><h1>' + esc(t("settings")) + '</h1></div><div class="page">' +
     '<h2 style="font-size:18px">' + esc(t("theme")) + '</h2><div class="type-switch"><button class="' + (state.theme === "dark" ? "on" : "") + '" id="set-dark">' + esc(t("dark")) + '</button><button class="' + (state.theme === "light" ? "on" : "") + '" id="set-light">' + esc(t("light")) + "</button></div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("language")) + '</h2><div class="type-switch"><button class="' + (state.lang === "ar" ? "on" : "") + '" id="set-ar">' + esc(t("arabic")) + '</button><button class="' + (state.lang === "en" ? "on" : "") + '" id="set-en">' + esc(t("english")) + "</button></div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("notifications")) + '</h2>' +
+    '<p class="muted small">' + esc(t("pushSettingsDesc")) + '</p>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn-ghost" id="set-push-on">' + esc(t("pushEnable")) + '</button>' +
+    '<button class="btn-ghost" id="set-push-off">' + esc(t("pushDisable")) + '</button></div>' +
+    '<p class="muted small" style="margin-top:14px">' + esc(t("reminderEmailDesc")) + '</p>' +
+    '<div class="type-switch"><button id="set-reminder-on" class="' + (!(state.user && state.user.reminder_email_opt_out) ? "on" : "") + '">' + esc(t("reminderEmailOn")) + '</button>' +
+    '<button id="set-reminder-off" class="' + ((state.user && state.user.reminder_email_opt_out) ? "on" : "") + '">' + esc(t("reminderEmailOff")) + '</button></div>' +
     (PETS_ENABLED ? '<h2 style="font-size:18px;margin-top:20px">' + esc(t("petMyPet")) + '</h2><div id="pet-settings">' + petSettingsHtml() + '</div>' : '') +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("security")) + '</h2><div id="tfa-box">' + tfaBoxHtml() + "</div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("portfolio")) + '</h2><div id="pf-editor"></div>' +
@@ -3269,6 +3406,28 @@ async function renderSettings() {
   $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
   $("#set-en").onclick = function () { savePrefs({ lang: "en" }); };
   if (PETS_ENABLED) bindPetSettings();
+  var pushOn = $("#set-push-on"), pushOff = $("#set-push-off");
+  if (pushOn) pushOn.onclick = async function () {
+    if (!pushSupported()) { toast(t("pushUnsupported")); return; }
+    try {
+      var perm = await Notification.requestPermission();
+      if (perm !== "granted") { toast(t("pushDenied")); return; }
+      await pushSubscribe();
+      toast(t("pushEnabled"));
+    } catch (e) { toast(e.message || t("errorGeneric")); }
+  };
+  if (pushOff) pushOff.onclick = async function () { await pushUnsubscribe(); pushMarkRefused(); toast(t("pushDisabled")); };
+  var remOn = $("#set-reminder-on"), remOff = $("#set-reminder-off");
+  function setReminder(enabled) {
+    api("/api/email/reminders", { method: "POST", body: { enabled: enabled } }).then(function (d) {
+      if (state.user) state.user.reminder_email_opt_out = !d.reminderEmails;
+      if (remOn) remOn.classList.toggle("on", d.reminderEmails);
+      if (remOff) remOff.classList.toggle("on", !d.reminderEmails);
+      toast(t("saved"));
+    }).catch(function (e) { toast(e.message); });
+  }
+  if (remOn) remOn.onclick = function () { setReminder(true); };
+  if (remOff) remOff.onclick = function () { setReminder(false); };
   /* ---- photo privacy: who can open my avatar / cover ---- */
   var privSel = { avatar: (state.user && state.user.avatar_visibility) || "public", cover: (state.user && state.user.cover_visibility) || "public" };
   function bindPrivGroup(id, kind) {
@@ -3563,8 +3722,9 @@ function notifText(n) {
 }
 function announceRowHtml(a) {
   var link = a.url ? ' <a href="' + escAttr(a.url) + '" target="_blank" rel="noopener">' + esc(a.url) + "</a>" : "";
+  var img = a.image_url ? '<img class="announce-img" src="' + escAttr(a.image_url) + '" alt="">' : "";
   return '<div class="sugg-row notif-row' + (a.unread ? " notif-unread" : "") + '"><span class="announce-ic">' + ICONS.megaphone + "</span>" +
-    '<div class="who"><div><b>' + esc(a.title) + "</b></div><div>" + esc(a.body) + link + '</div><div class="hd">' + esc(t("announcementByAdmin")) + " • " + esc(fmtTime(a.created_at)) + "</div></div></div>";
+    '<div class="who"><div><b>' + esc(a.title) + "</b></div><div>" + esc(a.body) + link + "</div>" + img + '<div class="hd">' + esc(t("announcementByAdmin")) + " • " + esc(fmtTime(a.created_at)) + "</div></div></div>";
 }
 async function renderNotifications() {
   layout('<div class="topbar"><h1>' + esc(t("notifications")) + '</h1></div><div class="page"><div id="announce-list"></div><button class="btn btn-outline" id="notif-read-all">' + esc(t("markAllRead")) + '</button><div id="notif-list" style="margin-top:12px"><div class="muted">' + esc(t("loading")) + "</div></div></div>");

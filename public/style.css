@@ -630,3 +630,5 @@ body.dark .pet-stage{background:linear-gradient(180deg,#12283d 0%,#17301f 58%,#1
 .pet-title-badge{display:inline-block;background:#ffd97a;color:#0f1419;border-radius:99px;padding:2px 10px;font-size:12px;font-weight:700;margin-inline-start:6px}
 .pet-feed-row{display:flex;gap:8px;align-items:baseline;padding:6px 0;border-top:1px solid var(--border);font-size:14px}
 @media (max-width:700px){.pet-choose-card img{width:92px;height:92px}.pet-stage{height:188px}.pet-3d-fallback{width:118px;height:118px}}
+
+.push-popup{z-index:66}.push-refuse{flex:none;padding:8px 12px;font-size:14px}.announce-img{display:block;max-width:100%;max-height:220px;border-radius:12px;margin-top:8px;object-fit:cover}

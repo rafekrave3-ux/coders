@@ -135,6 +135,9 @@ npm test               # 98 اختبار API: تسجيل ← معالج ← من
 | `SESSION_SECRET` | سر تطوير غير آمن | سر توقيع توكنات الدخول — **لازم يتثبّت في الإنتاج** |
 | `ADMIN_EMAIL` | `rafekrave3@gmail.com` | إيميل مالك المنصة — أي حساب بهذا الإيميل يصبح مديراً |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | بيانات OAuth client من Google Cloud Console (مطلوبة لدخول Google الحقيقي؛ بدونها يرجع الزر لشاشة الدخول برسالة «لسه بيتجهز») |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | — | إشعارات الجهاز (Web Push) لإعلانات الإدارة والموقع مقفول؛ توليد مرة واحدة بـ `npx web-push generate-vapid-keys` |
+| `RESEND_API_KEY` / `RESEND_FROM` | — / `كودرز <no-reply@codersapp.site>` | إيميلات كودرز (استعادة كلمة السر + تذكير الغائبين) عبر Resend |
+| `CRON_SECRET` | — | سر كرون إيميل التذكير اليومي (`/api/cron/reminder-emails`، 07:00 UTC)؛ Vercel يرسله Bearer |
 
 ## ملفات المشروع
 

@@ -26,7 +26,8 @@ import { GIF_PACK, GIF_PACK_MIME } from './lib/gif-pack.js';
 import { PET_PACK, PET_PACK_MIME } from './lib/pet-pack.js';
 import { PETS_ENABLED, PET_TYPES, PET_FEED_OTHER_COOLDOWN_MS, PET_OWN_ACTION_COOLDOWN_MS, decayPet, publicPet, feedDelta, playDelta, levelForXp } from './lib/pets.js';
 import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
-import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, mailConfigured } from './lib/mail.js';
+import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, sendReminderEmail, mailConfigured } from './lib/mail.js';
+import { vapidConfig, pushConfigured, validateSubscription, sendPushToAll } from './lib/push.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -257,6 +258,17 @@ async function requireAuth(req, res, next) {
     if (parsed.ver !== sessionVersionOf(user)) return bad(res, 401, 'sign in required');
     if (user.suspended) return bad(res, 403, 'this account is suspended');
     req.user = user;
+    // Presence for reminder emails: refresh last_seen_at at most hourly,
+    // fire-and-forget so it never slows or breaks the request. Before the
+    // migration runs the column is missing — the failure is swallowed.
+    try {
+      const seen = user.last_seen_at ? Date.parse(user.last_seen_at) : 0;
+      if (!seen || Date.now() - seen > 3600000) {
+        const nowIso = new Date().toISOString();
+        user.last_seen_at = nowIso;
+        db.updateUser(user.id, { last_seen_at: nowIso }).catch(() => {});
+      }
+    } catch { /* presence is best-effort */ }
     next();
   } catch (e) { console.error(e); bad(res, 500, 'auth failed'); }
 }
@@ -2077,6 +2089,87 @@ app.post('/api/announcements/read', requireAuth, requireOnboarded, async (req, r
   res.json({ unreadCount: await db.countUnreadAnnouncements(req.user.id) });
 });
 
+// ---- Web Push subscriptions (closed-site notifications) ----
+app.get('/api/push/config', requireAuth, requireOnboarded, (req, res) => {
+  res.json({ configured: pushConfigured(), publicKey: pushConfigured() ? vapidConfig().publicKey : null });
+});
+app.post('/api/push/subscribe', requireAuth, requireOnboarded, async (req, res) => {
+  const sub = validateSubscription(req.body);
+  if (!sub) return bad(res, 400, 'invalid push subscription');
+  await db.upsertPushSubscription({
+    user_id: req.user.id, ...sub,
+    user_agent: String(req.headers['user-agent'] || '').slice(0, 300) || null,
+  });
+  res.status(201).json({ ok: true });
+});
+app.post('/api/push/unsubscribe', requireAuth, requireOnboarded, async (req, res) => {
+  const endpoint = String((req.body || {}).endpoint || '');
+  if (endpoint) await db.deletePushSubscription(req.user.id, endpoint);
+  res.json({ ok: true });
+});
+
+// ---- reminder emails: opt-out + daily cron ----
+// Unsubscribe token: HMAC over the user id with the session secret —
+// no expiry needed (it only ever turns reminder emails OFF).
+function reminderUnsubscribeToken(userId) {
+  return crypto.createHmac('sha256', SECRET).update(`reminder-unsubscribe:${userId}`).digest('hex').slice(0, 32);
+}
+function reminderUnsubscribeUrl(userId) {
+  return `${SITE_URL}/api/email/unsubscribe?u=${userId}&t=${reminderUnsubscribeToken(userId)}`;
+}
+async function handleUnsubscribe(req, res) {
+  const userId = Number(req.query.u);
+  const token = String(req.query.t || '');
+  const want = Number.isInteger(userId) && userId > 0 ? reminderUnsubscribeToken(userId) : '';
+  const ok = want && token.length === want.length
+    && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(want));
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  if (!ok) return res.status(400).send('<div dir="rtl" lang="ar" style="font-family:Tahoma,Arial,sans-serif;text-align:center;padding:40px"><h1>كودرز</h1><p>رابط إلغاء الاشتراك مش صحيح.</p></div>');
+  await db.updateUser(userId, { reminder_email_opt_out: true });
+  return res.send('<div dir="rtl" lang="ar" style="font-family:Tahoma,Arial,sans-serif;text-align:center;padding:40px"><h1>كودرز</h1><p>تمام، مش هنبعتلك رسائل تذكير تاني. تقدر ترجع تفعّلها من إعدادات حسابك في أي وقت.</p><p><a href="' + SITE_URL + '">افتح كودرز</a></p></div>');
+}
+app.get('/api/email/unsubscribe', handleUnsubscribe);
+app.post('/api/email/unsubscribe', handleUnsubscribe); // one-click (List-Unsubscribe-Post)
+app.post('/api/email/reminders', requireAuth, requireOnboarded, async (req, res) => {
+  const enabled = (req.body || {}).enabled !== false;
+  const updated = await db.updateUser(req.user.id, { reminder_email_opt_out: !enabled });
+  res.json({ reminderEmails: !updated.reminder_email_opt_out });
+});
+// Daily Vercel Cron (vercel.json): absent 3+ days, at most one reminder
+// per user every 3 days, max 100/run (Resend free daily cap). The claim
+// (conditional update of last_reminder_email_at) runs BEFORE sending so
+// a retry/concurrent run can never double-send; a failed send releases
+// its claim so the user stays eligible next run.
+app.get('/api/cron/reminder-emails', async (req, res) => {
+  const secret = process.env.CRON_SECRET || '';
+  if (!secret) return bad(res, 503, 'cron not configured');
+  if (req.headers.authorization !== `Bearer ${secret}`) return bad(res, 401, 'unauthorized');
+  if (!mailConfigured()) return res.json({ ok: true, configured: false, candidates: 0, sent: 0, failed: 0 });
+  const now = Date.now();
+  const absentBefore = new Date(now - 3 * 86400000).toISOString();
+  const reminderBefore = absentBefore;
+  const candidates = await db.listReminderCandidates({ absentBefore, reminderBefore, limit: 100 });
+  let sent = 0, failed = 0, skipped = 0;
+  for (const u of candidates) {
+    const claimedAt = new Date().toISOString();
+    let claimed = false;
+    try { claimed = await db.claimReminderEmail(u.id, reminderBefore, claimedAt); } catch (e) { console.error('[reminder] claim failed:', e.message); }
+    if (!claimed) { skipped += 1; continue; }
+    try {
+      await sendReminderEmail({
+        to: u.email, name: u.name, siteUrl: SITE_URL,
+        unsubscribeUrl: reminderUnsubscribeUrl(u.id),
+      });
+      sent += 1;
+    } catch (e) {
+      failed += 1;
+      console.error('[reminder] send failed:', e.message);
+      try { await db.releaseReminderClaim(u.id, claimedAt); } catch { /* stays claimed; eligible again in 3 days */ }
+    }
+  }
+  res.json({ ok: true, configured: true, candidates: candidates.length, sent, failed, skipped });
+});
+
 // ---- direct messages ----
 app.get('/api/conversations', requireAuth, requireOnboarded, async (req, res) => {
   const convs = await db.listConversations(req.user.id);
@@ -2647,7 +2740,7 @@ app.post('/api/admin/companies/:id/reject-verification', requireAuth, requireOnb
 
 // ---- admin: announcements (broadcasts to all users) ----
 app.post('/api/admin/announcements', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
-  const { title, body, url } = req.body || {};
+  const { title, body, url, image } = req.body || {};
   if (!title || String(title).trim().length < 1 || String(title).length > 100) return bad(res, 400, 'title is required (1-100 characters)');
   if (!body || String(body).trim().length < 1 || String(body).length > 1000) return bad(res, 400, 'body is required (1-1000 characters)');
   let cleanUrl = null;
@@ -2655,9 +2748,27 @@ app.post('/api/admin/announcements', requireAuth, requireOnboarded, requireAdmin
     cleanUrl = String(url).trim();
     if (!/^https?:\/\//i.test(cleanUrl) || cleanUrl.length > 500) return bad(res, 400, 'url must start with http:// or https://');
   }
-  const a = await db.createAnnouncement({ title: String(title).trim(), body: String(body).trim(), url: cleanUrl, created_by: req.user.id });
+  let cleanImage = null;
+  if (image != null && String(image).trim() !== '') {
+    cleanImage = String(image).trim();
+    if (!/^https:\/\//i.test(cleanImage) || cleanImage.length > 500) return bad(res, 400, 'image must start with https://');
+  }
+  const a = await db.createAnnouncement({ title: String(title).trim(), body: String(body).trim(), url: cleanUrl, image_url: cleanImage, created_by: req.user.id });
   audit(req, 'announcement_create', 'announcement', a.id, { title: a.title });
-  res.status(201).json({ announcement: a });
+  // Web Push to every subscribed device — reaches users with the site
+  // closed. Awaited (serverless freeze) but fail-soft: the in-app
+  // announcement above already landed whatever push does.
+  let push = { configured: pushConfigured(), subscriptions: 0, sent: 0, removed: 0, failed: 0 };
+  try {
+    const subs = await db.listPushSubscriptions(5000);
+    push = await sendPushToAll(subs, {
+      title: a.title, body: a.body,
+      url: a.url || '/#/notifications',
+      ...(a.image_url ? { image: a.image_url } : {}),
+      tag: 'announcement-' + a.id,
+    }, (endpoint) => db.deletePushSubscriptionByEndpoint(endpoint));
+  } catch (e) { console.error('[push] announcement push failed:', e.message); }
+  res.status(201).json({ announcement: a, push });
 });
 app.delete('/api/admin/announcements/:id', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const ok = await db.deleteAnnouncement(req.params.id);
