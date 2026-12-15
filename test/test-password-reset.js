@@ -115,7 +115,7 @@ async function main() {
     check('exactly one reset email was sent', sentEmails.length === 1, `got ${sentEmails.length}`);
     const email = sentEmails[0] || {};
     check('reset email goes to the user', Array.isArray(email.to) && email.to[0] === 'layla@gmail.com', JSON.stringify(email.to));
-    check('reset email is from Coders', email.from === 'Coders <noreply@codersapp.site>', email.from);
+    check('reset email is from كودرز <no-reply@codersapp.site>', email.from === 'كودرز <no-reply@codersapp.site>', email.from);
     check('reset email uses the Resend key (Bearer auth)', email.auth === 'Bearer test-resend-key');
     // Arabic-only email: subject + body (URLs stripped) contain no Latin letters.
     check('reset email subject is Arabic-only', typeof email.subject === 'string' && !/[A-Za-z]/.test(email.subject), email.subject);

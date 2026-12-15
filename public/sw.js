@@ -13,11 +13,11 @@
 //    public/index.html ?v= query strings).
 //  - A new worker activates promptly (skipWaiting + clients.claim) so
 //    updates reach users on their next visit without a manual refresh.
-var CACHE = 'coders-pwa-v9';
+var CACHE = 'coders-pwa-v10';
 var SHELL = [
   '/',
  '/offline.html', '/manifest.json',
-  '/style.css?v=27', '/app.js?v=36', '/assets.js?v=2', '/i18n.js?v=19',
+  '/style.css?v=28', '/app.js?v=37', '/assets.js?v=2', '/i18n.js?v=20',
   '/api/icon-192.png', '/api/icon-512.png', '/api/icon-512-maskable.png',
   '/api/apple-touch-icon.png', '/api/mascot.png', '/api/favicon.ico'
 ];
@@ -85,4 +85,53 @@ self.addEventListener('fetch', function (event) {
       })
     );
   }
+});
+
+/* Web Push: admin announcements reach the device with the site closed.
+   The payload is JSON {title, body, url, icon, badge, image, tag}. */
+self.addEventListener('push', function (event) {
+  var data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) {
+    try { data = { body: event.data ? event.data.text() : '' }; } catch (e2) {}
+  }
+  var title = data.title || 'كودرز';
+  var options = {
+    body: data.body || '',
+    icon: data.icon || '/api/icon-192.png',
+    badge: data.badge || '/api/icon-192.png',
+    tag: data.tag || 'coders-announcement',
+    renotify: true,
+    dir: 'rtl',
+    lang: 'ar',
+    data: { url: data.url || '/#/notifications' }
+  };
+  if (data.image) options.image = data.image;
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+self.addEventListener('notificationclick', function (event) {
+  event.notification.close();
+  var target = (event.notification.data && event.notification.data.url) || '/#/notifications';
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        if (c.url.indexOf(self.location.origin) === 0 && 'focus' in c) {
+          if ('navigate' in c) { try { c.navigate(target); } catch (e) {} }
+          return c.focus();
+        }
+      }
+      return clients.openWindow(target);
+    })
+  );
+});
+/* The browser rotated the subscription: re-subscribe with the same key
+   and hand the new one to the page/server on next visit via storage. */
+self.addEventListener('pushsubscriptionchange', function (event) {
+  var key = event.oldSubscription && event.oldSubscription.options
+    ? event.oldSubscription.options.applicationServerKey : null;
+  if (!key) return;
+  event.waitUntil(
+    self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+      .catch(function () {})
+  );
 });
