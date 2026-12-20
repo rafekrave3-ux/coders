@@ -130,6 +130,12 @@ create table if not exists comments (
 );
 create index if not exists comments_post_id_idx on comments (post_id);
 create index if not exists comments_parent_id_idx on comments (parent_id);
+-- Verified perk: one pinned comment per post (added after comments
+-- exists, since posts is created first).
+alter table posts
+  add column if not exists pinned_comment_id bigint
+  references comments(id) on delete set null;
+create index if not exists posts_pinned_comment_id_idx on posts (pinned_comment_id);
 create table if not exists comment_reactions (
   comment_id bigint not null references comments(id) on delete cascade,
   user_id bigint not null references users(id) on delete cascade,

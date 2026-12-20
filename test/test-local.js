@@ -1028,7 +1028,7 @@ async function main() {
     check('community with an invalid handle is rejected (400)', commBad.status === 400);
     const comm1 = await api('POST', '/api/communities', adminToken, { name: 'JavaScript', handle: 'javascript', description: 'All about JS' });
     check('community created (creator is the first member)', comm1.status === 201 && comm1.json?.community?.handle === 'javascript' && comm1.json?.community?.member_count === 1, JSON.stringify(comm1.json));
-    const commDup = await api('POST', '/api/communities', laylaToken, { name: 'JS again', handle: 'javascript', description: '' });
+    const commDup = await api('POST', '/api/communities', adminToken, { name: 'JS again', handle: 'javascript', description: '' });
     check('duplicate community handle rejected (400)', commDup.status === 400);
     const joinMissing = await api('POST', '/api/communities/nope/join', laylaToken);
     check('cannot join a missing community (404)', joinMissing.status === 404);
@@ -1300,16 +1300,16 @@ async function main() {
     const aiListUnauth = await api('GET', '/api/ai/chats', null);
     check('AI chat list requires sign-in (401)', aiListUnauth.status === 401);
     const aiStatus = await api('GET', '/api/ai/status', laylaToken);
-    check('AI status reports the 20/day cap with 20 remaining', aiStatus.status === 200 && aiStatus.json?.limit === 20 && aiStatus.json?.remaining === 20 && aiStatus.json?.configured === true, JSON.stringify(aiStatus.json));
+    check('AI status reports the verified 60/day cap with 60 remaining (Layla is verified)', aiStatus.status === 200 && aiStatus.json?.limit === 60 && aiStatus.json?.remaining === 60 && aiStatus.json?.configured === true, JSON.stringify(aiStatus.json));
     const aiEmpty = await api('POST', '/api/ai/chat', laylaToken, { message: '   ' });
     check('AI chat rejects an empty message (400)', aiEmpty.status === 400);
     const ai1 = await api('POST', '/api/ai/chat', laylaToken, { message: 'اكتب دالة بايثون تجمع رقمين' });
-    check('AI chat replies as Koby (stub Gemini)', ai1.status === 200 && (ai1.json?.reply || '').includes('أنا كوبي') && !!ai1.json?.chatId && ai1.json?.remaining === 19, JSON.stringify(ai1.json));
+    check('AI chat replies as Koby (stub Gemini)', ai1.status === 200 && (ai1.json?.reply || '').includes('أنا كوبي') && !!ai1.json?.chatId && ai1.json?.remaining === 59, JSON.stringify(ai1.json));
     const aiChatId = ai1.json?.chatId;
     const aiGet = await api('GET', `/api/ai/chats/${aiChatId}`, laylaToken);
     check('AI chat history has user + assistant messages', aiGet.status === 200 && aiGet.json?.messages?.length === 2 && aiGet.json.messages[0].role === 'user' && aiGet.json.messages[1].role === 'assistant', JSON.stringify(aiGet.json?.messages?.map((m) => m.role)));
     const ai2 = await api('POST', '/api/ai/chat', laylaToken, { chatId: aiChatId, message: 'وإيه فايدة الدوال؟' });
-    check('AI chat continues the same conversation', ai2.status === 200 && ai2.json?.chatId === aiChatId && ai2.json?.remaining === 18, JSON.stringify(ai2.json));
+    check('AI chat continues the same conversation', ai2.status === 200 && ai2.json?.chatId === aiChatId && ai2.json?.remaining === 58, JSON.stringify(ai2.json));
     const aiList = await api('GET', '/api/ai/chats', laylaToken);
     check('AI chat list shows the conversation', aiList.status === 200 && aiList.json?.chats?.some((c) => c.id === aiChatId), JSON.stringify(aiList.json));
     const aiOther = await api('GET', `/api/ai/chats/${aiChatId}`, adminToken);
@@ -1365,7 +1365,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=40 app, ?v=31 css)', home.text.includes('/style.css?v=31') && home.text.includes('/app.js?v=41') && home.text.includes('/i18n.js?v=25') && home.text.includes('/assets.js?v=2'));
+    check('index.html references the new asset versions (?v=40 app, ?v=31 css)', home.text.includes('/style.css?v=32') && home.text.includes('/app.js?v=42') && home.text.includes('/i18n.js?v=26') && home.text.includes('/assets.js?v=2'));
     check('i18n carries cover view + crop strings (ar + en)', i18nJs.text.includes('viewCover: "عرض صورة الغلاف"') && i18nJs.text.includes('viewCover: "View cover photo"') && i18nJs.text.includes('coverCropTitle: "تعديل صورة الغلاف"') && i18nJs.text.includes('coverCropTitle: "Adjust cover photo"'));
     check('i18n carries avatar view + crop strings (ar + en)', i18nJs.text.includes('viewAvatar: "عرض الصورة الشخصية"') && i18nJs.text.includes('viewAvatar: "View profile photo"') && i18nJs.text.includes('avatarCropTitle: "تعديل الصورة الشخصية"') && i18nJs.text.includes('avatarCropTitle: "Adjust profile photo"') && i18nJs.text.includes('avatarCropHint: "اسحب الصورة لتحريكها') && i18nJs.text.includes('avatarCropHint: "Drag the photo to move it') && i18nJs.text.includes('avatarZoom: "التكبير"') && i18nJs.text.includes('avatarZoom: "Zoom"'));
     check('i18n carries photo-privacy strings (ar + en)', i18nJs.text.includes('photoPrivacy: "خصوصية الصور"') && i18nJs.text.includes('photoPrivacy: "Photo privacy"') && i18nJs.text.includes('visPublic: "العام — الجميع"') && i18nJs.text.includes('visPublic: "Public — everyone"') && i18nJs.text.includes('visFollowers: "المتابعون"') && i18nJs.text.includes('visFollowers: "Followers"') && i18nJs.text.includes('visFollowing: "أتابعهُم"') && i18nJs.text.includes('visFollowing: "People I follow"') && i18nJs.text.includes('visPrivate: "خاص — أنا فقط"') && i18nJs.text.includes('visPrivate: "Private — only me"') && i18nJs.text.includes('photoLocked: "الصورة دي خاصة"') && i18nJs.text.includes('photoLocked: "This photo is private"') && i18nJs.text.includes('coverPrivate: "خاص"') && i18nJs.text.includes('coverPrivate: "Private"') && i18nJs.text.includes('verifiedAccount: "هذا الحساب موثَّق') && i18nJs.text.includes('verifiedAccount: "This account is verified'));

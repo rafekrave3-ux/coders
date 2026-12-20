@@ -239,6 +239,22 @@ img{max-width:100%}
 .v-badge{width:18px;height:18px;vertical-align:-3px;color:#1d9bf0;flex:none;margin-inline-start:2px;display:inline-flex;cursor:pointer}
 .v-badge svg{width:100%;height:100%;display:block}
 .profile-head .v-badge{width:22px;height:22px;vertical-align:-4px}
+/* Verified perks: gold avatar frame, gold chip, shiny like, pinned
+   comment, distinctive verified profile. Same palette as the site —
+   blue check stays, gold is the perk accent. */
+.avatar-verified{box-shadow:0 0 0 2px var(--bg),0 0 0 4px #f5b301,0 0 10px rgba(245,179,1,.55)}
+.avatar-protected img.avatar-verified{box-shadow:0 0 0 2px #1d9bf0,0 0 0 4px #f5b301,0 0 10px rgba(245,179,1,.55)}
+.profile-head .avatar-lg.avatar-verified{box-shadow:0 0 0 3px #f5b301,0 0 16px rgba(245,179,1,.6)}
+.v-chip{display:inline-flex;align-items:center;margin-inline-start:6px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:800;color:#7a5200;background:linear-gradient(120deg,#ffe9a8,#f5b301,#ffe9a8);vertical-align:2px;white-space:nowrap}
+.v-like{display:inline-flex;align-items:center;gap:3px;color:#d9930d;font-size:13px;font-weight:800;align-self:center}
+.v-like svg{width:19px;height:19px;filter:drop-shadow(0 0 4px rgba(245,179,1,.8));animation:vlike-shine 1.6s ease-in-out infinite}
+@keyframes vlike-shine{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}
+@media (prefers-reduced-motion:reduce){.v-like svg{animation:none}}
+.comment-pinned{background:linear-gradient(180deg,rgba(245,179,1,.10),transparent);border:1px solid rgba(245,179,1,.45);border-radius:12px;padding:10px;margin-bottom:6px}
+.pinned-label{font-size:11px;font-weight:800;color:#b97e06;margin-bottom:2px}
+.comment-actions .pin-btn{color:#b97e06;font-weight:700}
+.cover-verified{box-shadow:inset 0 -4px 0 #f5b301}
+.profile-verified h2 .v-chip{font-size:12px;padding:2px 10px}
 /* Gold badge for verified companies (X organizations style). */
 .g-badge{width:18px;height:18px;vertical-align:-3px;color:#d4a017;flex:none;margin-inline-start:2px}
 .company-logo{width:40px;height:40px;border-radius:10px;object-fit:cover;background:var(--surface3);flex:none}

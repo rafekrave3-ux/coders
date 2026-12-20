@@ -355,7 +355,8 @@ export async function canReplyToPost(post, viewer, ctx) {
   }
 }
 
-// ---- verification progress / auto-verify ----
+// ---- verification progress (info only — verification itself is
+// free and granted by the admin after a request; nothing auto-verifies) ----
 export async function verificationProgress(userId) {
   const user = await db.getUserById(userId);
   const followers = await db.countFollowers(userId);
@@ -366,21 +367,6 @@ export async function verificationProgress(userId) {
   if (posts < VERIFY_MIN_POSTS) unmet.push(`posts:${posts}/${VERIFY_MIN_POSTS}`);
   if (ageDays < VERIFY_MIN_ACCOUNT_AGE_DAYS) unmet.push(`account_age:${ageDays}/${VERIFY_MIN_ACCOUNT_AGE_DAYS}d`);
   return { followers, posts, ageDays, met: unmet.length === 0, unmet };
-}
-async function maybeAutoVerify(userId) {
-  const user = await db.getUserById(userId);
-  if (!user || user.verified) return false;
-  const p = await verificationProgress(userId);
-  if (!p.met) return false;
-  await db.updateUser(userId, { verified: true });
-  const latest = await db.getLatestVerificationRequest(userId);
-  if (!latest || latest.status !== 'approved') {
-    await db.createVerificationRequest({ user_id: userId, category: 'auto', reason: 'auto-verified: thresholds met (100 followers, 10 posts, 30 days)' });
-    const reqs = await db.listVerificationRequests({ status: 'pending' });
-    const mine = reqs.filter((r) => r.user_id === userId);
-    for (const r of mine) await db.decideVerification(r.id, 'approve');
-  }
-  return true;
 }
 
 // ---- notifications (fire-and-forget: they must never fail the action) ----
@@ -448,7 +434,7 @@ async function enrichPosts(posts, viewer) {
   const [
     authors, images, options, voteCounts, myVotes,
     reactionCounts, myReactions, commentCounts, repostCounts, myReposts, myBookmarks,
-    viewerFollowing, authorFollowing, viewCounts, petRows,
+    viewerFollowing, authorFollowing, viewCounts, petRows, verifiedLikes,
   ] = await Promise.all([
     db.getUsersByIds(authorIds),
     db.listPostImagesBulk(ids),
@@ -467,6 +453,8 @@ async function enrichPosts(posts, viewer) {
     // Pets switch off: don't even fetch pet
     // rows, so the feed carries no author.pet and no badge can render.
     PETS_ENABLED ? db.getPetsByUserIds(authorIds) : Promise.resolve([]),
+    // Verified perk: shiny-like count per post (one bulk query).
+    db.countVerifiedLikesBulk(ids),
   ]);
   const replyCtx = (viewerFollowing || authorFollowing) ? { viewerFollowing, authorFollowing } : null;
   // Quotes: one level deep only. Fetch the quoted posts (bulk), then
@@ -520,6 +508,9 @@ async function enrichPosts(posts, viewer) {
       myVote: myVotes[p.id] ?? null,
       totalVotes,
       reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])),
+      verifiedLikes: verifiedLikes[p.id] || 0,
+      pinned_comment_id: p.pinned_comment_id ?? null,
+      canPinComment: !!(viewer && viewer.verified && Number(viewer.id) === Number(p.user_id)),
       myReaction: myReactions[p.id] ?? null,
       commentsCount: commentCounts[p.id] || 0,
       repostsCount: repostCounts[p.id] || 0,
@@ -1155,7 +1146,7 @@ app.get('/api/invite/stats', requireAuth, async (req, res) => {
     const invited = await db.listInvitedBy(req.user.id);
     res.json({
       invitedCount: invited.length,
-      invitedUsers: invited.map((u) => ({ handle: u.handle, name: u.name, created_at: u.created_at })),
+      invitedUsers: invited.map((u) => ({ handle: u.handle, name: u.name, verified: !!u.verified, created_at: u.created_at })),
     });
   } catch (e) { console.error(e); bad(res, 500, 'invite stats failed'); }
 });
@@ -1428,7 +1419,6 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
     });
     if (type === 'poll') await db.addPollOptions(post.id, pollOptions.map(String));
     if (images.length) await db.addPostImages(post.id, images);
-    await maybeAutoVerify(req.user.id);
     // Quoting notifies the quoted author (once); if the comment also
     // @mentions them, the quote notification stands alone — no double.
     const skipMentions = new Set([req.user.id]);
@@ -1515,14 +1505,24 @@ app.get('/api/posts/:id/comments', optionalAuth, requireOnboardedOrGuest, async 
   const visMap = await photoVisibilityMap(db, req.user?.id || null, authors);
   const map = new Map(authors.map((a) => [a.id, publicUser(a, req.user?.id || null, visMap)]));
   const ids = comments.map((c) => c.id);
-  const counts = await db.countCommentReactionsBulk(ids);
-  const mine = req.user ? await db.getCommentReactionsBulk(ids, req.user.id) : {};
-  res.json({ comments: comments.map((c) => ({
-    ...c,
-    author: map.get(c.user_id) || null,
-    reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, (counts[c.id] || {})[k] || 0])),
-    myReaction: mine[c.id] ?? null,
-  })) });
+  const [counts, mine, vLikes] = await Promise.all([
+    db.countCommentReactionsBulk(ids),
+    req.user ? db.getCommentReactionsBulk(ids, req.user.id) : Promise.resolve({}),
+    db.countVerifiedCommentLikesBulk(ids),
+  ]);
+  const pinnedId = post.pinned_comment_id ?? null;
+  res.json({
+    pinned_comment_id: pinnedId,
+    canPinComment: !!(req.user && req.user.verified && Number(req.user.id) === Number(post.user_id)),
+    comments: comments.map((c) => ({
+      ...c,
+      author: map.get(c.user_id) || null,
+      reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, (counts[c.id] || {})[k] || 0])),
+      verifiedLikes: vLikes[c.id] || 0,
+      pinned: pinnedId != null && Number(c.id) === Number(pinnedId),
+      myReaction: mine[c.id] ?? null,
+    })),
+  });
 });
 
 app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, res) => {
@@ -1559,8 +1559,31 @@ app.post('/api/posts/:id/comments', requireAuth, requireOnboarded, async (req, r
       notified.add(post.user_id);
     }
     await notifyMentions(content, req.user.id, { postId: post.id, commentId: comment.id }, notified);
-    res.status(201).json({ comment: { ...comment, author: publicUser(req.user, req.user.id), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, 0])), myReaction: null } });
+    res.status(201).json({ comment: { ...comment, author: publicUser(req.user, req.user.id), reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, 0])), verifiedLikes: 0, pinned: false, myReaction: null } });
   } catch (e) { console.error(e); bad(res, 500, 'could not add comment'); }
+});
+
+// Verified perk: pin ONE comment at the top of your own post's
+// comments (comment_id null unpins; pinning another replaces it).
+// Only the post owner, and only while verified — enforced here, the
+// client button is just a convenience.
+app.post('/api/posts/:id/pin-comment', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const post = await db.getPostById(req.params.id);
+    if (!post) return bad(res, 404, 'post not found');
+    if (Number(post.user_id) !== Number(req.user.id)) return bad(res, 403, 'you can only pin a comment on your own post');
+    if (!req.user.verified) return bad(res, 403, 'pinning a comment is a verified-account perk');
+    const raw = (req.body || {}).comment_id;
+    let commentId = null;
+    if (raw != null && raw !== '') {
+      const comment = await db.getCommentById(raw);
+      if (!comment) return bad(res, 404, 'comment not found');
+      if (Number(comment.post_id) !== Number(post.id)) return bad(res, 400, 'comment belongs to another post');
+      commentId = comment.id;
+    }
+    await db.updatePost(post.id, { pinned_comment_id: commentId });
+    res.json({ ok: true, pinned_comment_id: commentId });
+  } catch (e) { console.error(e); bad(res, 500, 'could not pin comment'); }
 });
 
 // Edit your own comment — the edited badge comes from updated_at.
@@ -1589,7 +1612,8 @@ app.post('/api/comments/:id/react', requireAuth, requireOnboarded, async (req, r
   await db.setCommentReaction(comment.id, req.user.id, kind ?? null);
   if (kind) await notifyUser(comment.user_id, req.user.id, kind === 'like' ? 'like' : 'reaction', { postId: comment.post_id, commentId: comment.id });
   const counts = (await db.countCommentReactionsBulk([comment.id]))[comment.id] || {};
-  res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
+  const vLikes = (await db.countVerifiedCommentLikesBulk([comment.id]))[comment.id] || 0;
+  res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), verifiedLikes: vLikes, myReaction: kind ?? null });
 });
 
 // ---- reactions / polls / reposts / bookmarks ----
@@ -1601,7 +1625,8 @@ app.post('/api/posts/:id/react', requireAuth, requireOnboarded, async (req, res)
   await db.setReaction(post.id, req.user.id, kind ?? null);
   if (kind) await notifyUser(post.user_id, req.user.id, kind === 'like' ? 'like' : 'reaction', { postId: post.id });
   const counts = (await db.countReactionsBulk([post.id]))[post.id] || {};
-  res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), myReaction: kind ?? null });
+  const vLikes = (await db.countVerifiedLikesBulk([post.id]))[post.id] || 0;
+  res.json({ reactions: Object.fromEntries(REACTION_KINDS.map((k) => [k, counts[k] || 0])), verifiedLikes: vLikes, myReaction: kind ?? null });
 });
 
 // ---- AI code explainer ("اشرح الكود") ----
@@ -1626,22 +1651,24 @@ app.post('/api/posts/:id/explain', requireAuth, requireOnboarded, async (req, re
 // ---- "اسأل كوبي" full AI chat ----
 // Same free Gemini key as the code explainer. Each user gets 20 messages
 // a day (counted server-side from ai_messages) so one heavy user can't
-// eat the free tier for everyone. History sent to the model is capped at
-// the last 20 messages inside lib/gemini.js.
+// eat the free tier for everyone. Verified perk: 60 a day. History sent
+// to the model is capped at the last 20 messages inside lib/gemini.js.
 const AI_DAILY_LIMIT = 20;
+const AI_DAILY_LIMIT_VERIFIED = 60;
 const AI_MAX_MESSAGE = 4000;
+function aiLimitFor(user) { return user && user.verified ? AI_DAILY_LIMIT_VERIFIED : AI_DAILY_LIMIT; }
 function aiDayStartIso() {
   const d = new Date();
   d.setUTCHours(0, 0, 0, 0);
   return d.toISOString();
 }
-async function aiRemainingFor(userId) {
-  const used = await db.countAiUserMessagesToday(userId, aiDayStartIso());
-  return Math.max(0, AI_DAILY_LIMIT - used);
+async function aiRemainingFor(user) {
+  const used = await db.countAiUserMessagesToday(user.id, aiDayStartIso());
+  return Math.max(0, aiLimitFor(user) - used);
 }
 app.get('/api/ai/status', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    res.json({ configured: geminiConfigured(), limit: AI_DAILY_LIMIT, remaining: await aiRemainingFor(req.user.id) });
+    res.json({ configured: geminiConfigured(), limit: aiLimitFor(req.user), remaining: await aiRemainingFor(req.user) });
   } catch (e) { console.error(e); bad(res, 502, 'could not load AI status'); }
 });
 app.get('/api/ai/chats', requireAuth, requireOnboarded, async (req, res) => {
@@ -1655,7 +1682,7 @@ app.post('/api/ai/chat', requireAuth, requireOnboarded, async (req, res) => {
     if (!message) return bad(res, 400, 'write a message first');
     if (message.length > AI_MAX_MESSAGE) return bad(res, 400, 'message is too long');
     if (!geminiConfigured()) return bad(res, 503, 'AI chat is not configured yet');
-    if ((await aiRemainingFor(req.user.id)) <= 0) return bad(res, 429, 'خلّصت رسايلك النهاردة — تعالى بكرة تكمل مع كوبي');
+    if ((await aiRemainingFor(req.user)) <= 0) return bad(res, 429, 'خلّصت رسايلك النهاردة — تعالى بكرة تكمل مع كوبي');
     let chat = null;
     const chatId = (req.body || {}).chatId;
     if (chatId) {
@@ -1675,7 +1702,7 @@ app.post('/api/ai/chat', requireAuth, requireOnboarded, async (req, res) => {
     }
     await db.addAiMessage(chat.id, 'assistant', reply);
     await db.touchAiChat(chat.id);
-    res.json({ reply, chatId: chat.id, remaining: await aiRemainingFor(req.user.id) });
+    res.json({ reply, chatId: chat.id, remaining: await aiRemainingFor(req.user) });
   } catch (e) { console.error(e); bad(res, e.status || 502, e.message || 'could not chat with Koby'); }
 });
 app.get('/api/ai/chats/:id', requireAuth, requireOnboarded, async (req, res) => {
@@ -2071,7 +2098,6 @@ app.post('/api/users/:id/follow', requireAuth, requireOnboarded, async (req, res
   else {
     await db.follow(req.user.id, target.id);
     await notifyUser(target.id, req.user.id, 'follow');
-    await maybeAutoVerify(target.id); // a new follower may complete their thresholds
   }
   res.json({ following: !isFollowing, followers: await db.countFollowers(target.id) });
 });
@@ -2324,6 +2350,11 @@ app.get('/api/communities', optionalAuth, requireOnboardedOrGuest, async (req, r
 });
 app.post('/api/communities', requireAuth, requireOnboarded, async (req, res) => {
   try {
+    // Verified perk: creating a community is for verified accounts
+    // (admins included). Existing communities/members are untouched.
+    if (!req.user.verified && !req.user.is_admin) {
+      return bad(res, 403, 'creating a community is a verified-account perk');
+    }
     const { name, handle, description = '' } = req.body || {};
     if (!name || String(name).trim().length < 2 || String(name).length > 60) return bad(res, 400, 'name is required (2-60 characters)');
     const cleanHandle = String(handle || '').toLowerCase();
@@ -2546,7 +2577,10 @@ app.get('/api/analytics/me', requireAuth, requireOnboarded, async (req, res) => 
   res.json(await db.myAnalytics(req.user.id));
 });
 
-// ---- verification (hidden from the UI, working in the background) ----
+// ---- verification (free, by admin approval — Rafiq 2026-12-20) ----
+// A user asks from Settings; the request stays PENDING until an admin
+// approves or rejects it in the admin panel. No payment, no automatic
+// approve/reject by follower counts.
 app.get('/api/verification/me', requireAuth, requireOnboarded, async (req, res) => {
   const progress = await verificationProgress(req.user.id);
   const request = await db.getLatestVerificationRequest(req.user.id);
@@ -2555,7 +2589,11 @@ app.get('/api/verification/me', requireAuth, requireOnboarded, async (req, res) 
 
 app.post('/api/verification/request', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    if (req.user.verified) return res.json({ approved: true, message: 'already verified' });
+    if (req.user.verified) return res.json({ approved: true, pending: false, message: 'already verified' });
+    const latest = await db.getLatestVerificationRequest(req.user.id);
+    if (latest && latest.status === 'pending') {
+      return res.json({ approved: false, pending: true, request: latest });
+    }
     const { category, reason } = req.body || {};
     if (!category || String(category).length < 2 || String(category).length > 40) {
       return bad(res, 400, 'category is required (2-40 characters)');
@@ -2563,17 +2601,9 @@ app.post('/api/verification/request', requireAuth, requireOnboarded, async (req,
     if (!reason || String(reason).length < 10 || String(reason).length > 500) {
       return bad(res, 400, 'reason is required (10-500 characters)');
     }
-    const progress = await verificationProgress(req.user.id);
-    if (progress.met) {
-      const r = await db.createVerificationRequest({ user_id: req.user.id, category: String(category), reason: String(reason) });
-      await notifyAdmins('admin_verification', req.user.id, ['admin'], { targetId: r.id });
-      await db.decideVerification(r.id, 'approve');
-      return res.json({ approved: true, progress });
-    }
     const r = await db.createVerificationRequest({ user_id: req.user.id, category: String(category), reason: String(reason) });
     await notifyAdmins('admin_verification', req.user.id, ['admin'], { targetId: r.id });
-    await db.decideVerification(r.id, 'reject');
-    res.json({ approved: false, progress, unmet: progress.unmet });
+    res.json({ approved: false, pending: true, request: r });
   } catch (e) { console.error(e); bad(res, 500, 'verification request failed'); }
 });
 
@@ -3222,7 +3252,25 @@ app.get('/api/admin/ads', requireAuth, requireOnboarded, requireAdmin, async (re
   const rows = await db.listAds();
   const owners = await db.getUsersByIds([...new Set(rows.map((a) => a.advertiser_id).filter(Boolean))]);
   const map = new Map(owners.map((u) => [u.id, publicUser(u, req.user.id)]));
-  res.json({ ads: rows.map((a) => ({ ...adminAd(a), advertiser: map.get(a.advertiser_id) || null })) });
+  // Verified perk: ads waiting for review come first, and a verified
+  // advertiser's pending ad jumps ahead of unverified ones (oldest
+  // first inside each group, so the queue stays fair). Everything
+  // else keeps newest-first.
+  const pending = (a) => a.status === 'pending_review' || a.status === 'pending_payment';
+  const vPending = (a) => pending(a) && !!(map.get(a.advertiser_id) || {}).verified;
+  const sorted = rows.slice().sort((a, b) => {
+    const ga = vPending(a) ? 0 : pending(a) ? 1 : 2;
+    const gb = vPending(b) ? 0 : pending(b) ? 1 : 2;
+    if (ga !== gb) return ga - gb;
+    return ga === 2 ? b.id - a.id : a.id - b.id;
+  });
+  res.json({
+    ads: sorted.map((a) => ({
+      ...adminAd(a),
+      advertiser: map.get(a.advertiser_id) || null,
+      review_priority: vPending(a),
+    })),
+  });
 });
 app.post('/api/admin/ads', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
   const { error, fields } = validateAdFields(req.body);

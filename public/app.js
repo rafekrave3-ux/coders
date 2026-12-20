@@ -296,12 +296,15 @@ var LOCK_SVG = '<svg class="lock-ic" viewBox="0 0 24 24" aria-hidden="true"><pat
 var PETS_ENABLED = false;
 function avatarHtml(user, cls) {
   var inner;
+  /* Verified perk: gold frame ring around a verified user's avatar,
+     everywhere the avatar renders (feed, comments, profile, DMs). */
+  var vf = user && user.verified ? " avatar-verified" : "";
   if (user && user.avatar) {
-    if (user.avatar_visible === false) inner = '<span class="avatar-wrap avatar-protected ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '"><img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="" draggable="false"><span class="avatar-lock-badge">' + LOCK_SVG + "</span></span>";
-    else inner = '<img class="avatar ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
+    if (user.avatar_visible === false) inner = '<span class="avatar-wrap avatar-protected ' + (cls || "") + '" title="' + escAttr(t("photoLocked")) + '" aria-label="' + escAttr(t("photoLocked")) + '"><img class="avatar' + vf + ' ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="" draggable="false"><span class="avatar-lock-badge">' + LOCK_SVG + "</span></span>";
+    else inner = '<img class="avatar' + vf + ' ' + (cls || "") + '" src="' + escAttr(user.avatar) + '" alt="">';
   } else {
     var ch = (user && user.name ? user.name.trim()[0] : "?") || "?";
-    inner = '<span class="avatar-fallback ' + (cls || "") + '">' + esc(ch) + "</span>";
+    inner = '<span class="avatar-fallback' + vf + ' ' + (cls || "") + '">' + esc(ch) + "</span>";
   }
   /* Pet badge: the user's pet sits on the avatar's corner (feed authors
      carry author.pet from the server; profile users carry profile.pet).
@@ -610,6 +613,43 @@ function bindPetCard(handle, isOwner, pet) {
 function verifiedBadge(u) {
   if (!u || !u.verified) return "";
   return '<span class="v-badge" role="button" tabindex="0" aria-label="' + escAttr(t("verified")) + '"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.66-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.33 2.19c-1.4-.46-2.91-.2-3.92.81s-1.26 2.52-.8 3.91c-1.31.67-2.2 1.91-2.2 3.34s.89 2.67 2.2 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.26 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.68-.88 3.34-2.19c1.39.45 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91-2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-4.8 1.41 1.42-6.14 6.28z"/></svg></span>';
+}
+/* Distinctive gold chip next to a verified name (comments, DMs,
+   profile) — on top of the blue check. */
+function verifiedChip(u) {
+  if (!u || !u.verified) return "";
+  return '<span class="v-chip">' + esc(t("verifiedChip")) + "</span>";
+}
+/* Shiny verified like: shown to everyone when at least one verified
+   user liked the post/comment. Gold heart + count, gentle shine. */
+var V_LIKE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
+function verifiedLikeHtml(n) {
+  if (!n) return "";
+  return '<span class="v-like" data-vlike="' + n + '" title="' + escAttr(t("verifiedLike")) + '">' + V_LIKE_SVG + "<b>" + n + "</b></span>";
+}
+/* Optimistic shiny-like update for a verified viewer's own tap:
+   delta +1 when their like turns on, -1 when it turns off. The
+   indicator lives next to the react button inside the same actions
+   row; created/removed in place so the tap stays instant. */
+function bumpVerifiedLike(btn, delta) {
+  if (!btn || !delta || !(state.user && state.user.verified)) return;
+  var row = btn.closest(".actions, .comment-actions");
+  if (!row) return;
+  var el = row.querySelector(".v-like");
+  var cur = el ? (parseInt(el.getAttribute("data-vlike"), 10) || 0) : 0;
+  var next = Math.max(0, cur + delta);
+  if (!next) { if (el) el.remove(); return; }
+  if (!el) {
+    var wrap = btn.closest(".react-wrap");
+    if (!wrap) return;
+    wrap.insertAdjacentHTML("afterend", verifiedLikeHtml(next));
+  } else {
+    el.setAttribute("data-vlike", String(next));
+    var b = el.querySelector("b"); if (b) b.textContent = String(next);
+  }
+}
+function verifiedLikeDelta(cur, nextKind) {
+  return (nextKind === "like" ? 1 : 0) - (cur === "like" ? 1 : 0);
 }
 /* Gold badge for verified COMPANIES (X organizations style) — a separate
    badge from the blue user check: it only renders when the company object
@@ -2328,12 +2368,12 @@ function postCardHtml(p) {
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
     badges + code + explain + poll + imgs + quote +
     '<div class="actions">' +
-    '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
+    '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '" data-can-pin="' + (p.canPinComment ? "1" : "0") + '" data-pinned-id="' + (p.pinned_comment_id || "") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
     '<span class="act views" title="' + escAttr(t("views")) + '">' + ICONS.eye + "<span>" + (p.views || 0) + "</span></span>" +
     '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
     '<div class="react-picker hidden" data-picker="' + p.id + '">' + REACTIONS.map(function (r) {
       return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-react="' + p.id + ":" + r.kind + '">';
-    }).join("") + "</div></div>" +
+    }).join("") + "</div></div>" + verifiedLikeHtml(p.verifiedLikes || 0) +
     '<div class="react-wrap"><button class="act green' + (p.reposted ? " on" : "") + '" data-repost-btn="' + p.id + '">' + ICONS.repost + "<span>" + (p.repostsCount || 0) + "</span></button>" +
     '<div class="repost-menu hidden" data-repost-menu="' + p.id + '">' +
     '<button data-repost="' + p.id + '">' + esc(t("repost")) + "</button>" +
@@ -2491,11 +2531,14 @@ function bindPostCards(root) {
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, "like", total);
       setReactButton(b, next.kind, next.total);
+      bumpVerifiedLike(b, verifiedLikeDelta(cur, next.kind));
       if (next.kind) playPopSound();
       var seq = (b._reactSeq = (b._reactSeq || 0) + 1);
       api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (b._reactSeq !== seq || !document.contains(b)) return;
-        setReactButton(b, cur, total); toast(e.message);
+        setReactButton(b, cur, total);
+        bumpVerifiedLike(b, verifiedLikeDelta(next.kind, cur));
+        toast(e.message);
       });
     };
     if (picker) picker.addEventListener("mouseleave", closePicker);
@@ -2521,11 +2564,14 @@ function bindPostCards(root) {
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, kind, total);
       setReactButton(btn, next.kind, next.total);
+      bumpVerifiedLike(btn, verifiedLikeDelta(cur, next.kind));
       if (next.kind) playPopSound();
       var seq = (btn._reactSeq = (btn._reactSeq || 0) + 1);
       api("/api/posts/" + pid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (btn._reactSeq !== seq || !document.contains(btn)) return;
-        setReactButton(btn, cur, total); toast(e.message);
+        setReactButton(btn, cur, total);
+        bumpVerifiedLike(btn, verifiedLikeDelta(next.kind, cur));
+        toast(e.message);
       });
     };
   });
@@ -2592,50 +2638,75 @@ function writeCommentsCache(postId, comments) {
   catch (e) { try { localStorage.removeItem(commentsCacheKey(postId)); } catch (e2) {} }
 }
 function isEdited(cm) { return cm.updated_at && new Date(cm.updated_at).getTime() > new Date(cm.created_at).getTime(); }
-function commentsListHtml(comments) {
+function commentsListHtml(comments, opts) {
   /* Threaded: oldest first, replies nested under their parent (max 3
      levels deep on screen — deeper replies still attach to the same
-     parent chain server-side). */
+     parent chain server-side). Verified perk: the pinned comment (if
+     any) renders FIRST, labeled, with its replies under it — even if
+     it was originally a reply, it is lifted out of its thread. */
+  opts = opts || {};
+  var pinnedId = opts.pinnedId != null && opts.pinnedId !== "" ? Number(opts.pinnedId) : null;
+  var canPin = !!opts.canPin;
   var sorted = comments.slice().sort(function (a, b) { return new Date(a.created_at) - new Date(b.created_at); });
   var byId = {}; sorted.forEach(function (c) { byId[c.id] = c; });
+  if (pinnedId != null && !byId[pinnedId]) pinnedId = null;
   var roots = [], kids = {};
   sorted.forEach(function (c) {
-    if (c.parent_id && byId[c.parent_id]) { (kids[c.parent_id] = kids[c.parent_id] || []).push(c); }
+    if (pinnedId != null && Number(c.id) === pinnedId) return;
+    if (c.parent_id && byId[c.parent_id] && Number(c.parent_id) !== pinnedId) { (kids[c.parent_id] = kids[c.parent_id] || []).push(c); }
+    else if (c.parent_id && Number(c.parent_id) === pinnedId) { (kids[pinnedId] = kids[pinnedId] || []).push(c); }
     else roots.push(c);
   });
-  function node(cm, depth) {
+  function node(cm, depth, isPinned) {
     var totalR = 0; if (cm.reactions) Object.keys(cm.reactions).forEach(function (k) { totalR += cm.reactions[k] || 0; });
     var mine = state.user && state.user.id === cm.user_id;
     var parent = cm.parent_id ? byId[cm.parent_id] : null;
-    var h = '<div class="comment" data-comment="' + cm.id + '">' + avatarHtml(cm.author) + '<div class="comment-body">' +
-      '<span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span>' + verifiedBadge(cm.author) + ' <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) +
+    var h = '<div class="comment' + (isPinned ? " comment-pinned" : "") + '" data-comment="' + cm.id + '">' + avatarHtml(cm.author) + '<div class="comment-body">' +
+      (isPinned ? '<div class="pinned-label">' + esc(t("pinnedComment")) + "</div>" : "") +
+      '<span class="bold">' + esc(cm.author ? cm.author.name : "") + '</span>' + verifiedBadge(cm.author) + verifiedChip(cm.author) + ' <span class="muted small">@' + esc(cm.author ? cm.author.handle : "") + " • " + fmtTime(cm.created_at) +
       (isEdited(cm) ? " • " + esc(t("edited")) : "") + "</span>" +
-      (parent ? '<div class="muted small">' + esc(t("replyTo")) + ' @' + esc(parent.author ? parent.author.handle : "") + "</div>" : "") +
+      (parent && !isPinned ? '<div class="muted small">' + esc(t("replyTo")) + ' @' + esc(parent.author ? parent.author.handle : "") + "</div>" : "") +
       '<div class="comment-text">' + linkify(cm.content) + "</div>" +
       '<div class="comment-actions">' +
       '<span class="react-wrap"><button class="act' + (cm.myReaction ? " on" : "") + '" data-creact-btn="' + cm.id + '" data-my-reaction="' + escAttr(cm.myReaction || "") + '">' + reactIconHtml(cm.myReaction) + "<span>" + (totalR || "") + '</span></button>' +
       '<span class="react-picker hidden" data-cpicker="' + cm.id + '">' + REACTIONS.map(function (r) {
         return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-creact="' + cm.id + ":" + r.kind + '">';
-      }).join("") + "</span></span>" +
+      }).join("") + "</span></span>" + verifiedLikeHtml(cm.verifiedLikes || 0) +
       (state.user ? '<button class="act" data-creply="' + cm.id + '" data-reply-handle="' + escAttr(cm.author ? cm.author.handle : "") + '">' + esc(t("reply")) + "</button>" : "") +
       (mine ? '<button class="act" data-cedit="' + cm.id + '">' + esc(t("edit")) + "</button>" : "") +
+      (canPin ? '<button class="act pin-btn" data-cpin="' + cm.id + '">' + esc(t(isPinned ? "unpinComment" : "pinComment")) + "</button>" : "") +
       "</div>" +
       '<div class="comment-edit-slot" data-cedit-slot="' + cm.id + '"></div>' +
       "</div></div>";
     var children = kids[cm.id] || [];
     if (children.length && depth < 3) {
-      h += '<div class="comment-replies">' + children.map(function (ch) { return node(ch, depth + 1); }).join("") + "</div>";
+      h += '<div class="comment-replies">' + children.map(function (ch) { return node(ch, depth + 1, false); }).join("") + "</div>";
     }
     return h;
   }
-  return roots.length ? roots.map(function (c) { return node(c, 0); }).join("") : '<div class="muted small">' + esc(t("noResults")) + "</div>";
+  var html = "";
+  if (pinnedId != null) html += node(byId[pinnedId], 0, true);
+  html += roots.map(function (c) { return node(c, 0, false); }).join("");
+  return html || '<div class="muted small">' + esc(t("noResults")) + "</div>";
+}
+/* Pin context lives on the comments box (from the post card's data
+   attributes first, then confirmed by the comments API response). */
+function commentsOpts(box) {
+  return {
+    pinnedId: box && box.dataset ? (box.dataset.pinnedId || null) : null,
+    canPin: !!(box && box.dataset && box.dataset.canPin === "1"),
+  };
 }
 function refreshCommentsList(box, postId) {
   var list = box.querySelector(".comments-list"); if (!list) return;
   api("/api/posts/" + postId + "/comments").then(function (c) {
     var comments = c.comments || [];
     writeCommentsCache(postId, comments);
-    list.innerHTML = commentsListHtml(comments);
+    if (box.dataset) {
+      box.dataset.pinnedId = c.pinned_comment_id || "";
+      box.dataset.canPin = c.canPinComment ? "1" : "0";
+    }
+    list.innerHTML = commentsListHtml(comments, commentsOpts(box));
     bindComments(box, postId);
   }).catch(function (e) { toast(e.message); });
 }
@@ -2673,11 +2744,14 @@ function bindComments(box, postId) {
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, "like", total);
       setReactButton(b, next.kind, next.total);
+      bumpVerifiedLike(b, verifiedLikeDelta(cur, next.kind));
       if (next.kind) playPopSound();
       var seq = (b._reactSeq = (b._reactSeq || 0) + 1);
       api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (b._reactSeq !== seq || !document.contains(b)) return;
-        setReactButton(b, cur, total); toast(e.message);
+        setReactButton(b, cur, total);
+        bumpVerifiedLike(b, verifiedLikeDelta(next.kind, cur));
+        toast(e.message);
       });
     };
     if (picker) picker.addEventListener("mouseleave", closePicker);
@@ -2697,11 +2771,14 @@ function bindComments(box, postId) {
       var total = span ? (parseInt(span.textContent, 10) || 0) : 0;
       var next = nextReaction(cur, kind, total);
       setReactButton(btn, next.kind, next.total);
+      bumpVerifiedLike(btn, verifiedLikeDelta(cur, next.kind));
       if (next.kind) playPopSound();
       var seq = (btn._reactSeq = (btn._reactSeq || 0) + 1);
       api("/api/comments/" + cid + "/react", { method: "POST", body: { kind: next.kind } }).catch(function (e) {
         if (btn._reactSeq !== seq || !document.contains(btn)) return;
-        setReactButton(btn, cur, total); toast(e.message);
+        setReactButton(btn, cur, total);
+        bumpVerifiedLike(btn, verifiedLikeDelta(next.kind, cur));
+        toast(e.message);
       });
     };
   });
@@ -2725,6 +2802,23 @@ function bindComments(box, postId) {
   $$("[data-cedit]", box).forEach(function (b) {
     b.onclick = function () { openCommentEditor(box, postId, Number(b.getAttribute("data-cedit"))); };
   });
+  /* Verified perk: pin/unpin a comment on my own post. The server
+     re-checks ownership + verified; here we just send and refresh. */
+  $$("[data-cpin]", box).forEach(function (b) {
+    b.onclick = function () {
+      var cid = Number(b.getAttribute("data-cpin"));
+      var isPinned = box.dataset && String(box.dataset.pinnedId || "") === String(cid);
+      b.disabled = true;
+      api("/api/posts/" + postId + "/pin-comment", { method: "POST", body: { comment_id: isPinned ? null : cid } })
+        .then(function (r) {
+          if (box.dataset) box.dataset.pinnedId = r.pinned_comment_id || "";
+          var cbtn = document.querySelector('[data-comments="' + postId + '"]');
+          if (cbtn) cbtn.setAttribute("data-pinned-id", r.pinned_comment_id || "");
+          refreshCommentsList(box, postId);
+        })
+        .catch(function (e) { b.disabled = false; toast(e.message); });
+    };
+  });
 }
 async function toggleComments(postId) {
   var box = document.querySelector('[data-comments-box="' + postId + '"]');
@@ -2737,6 +2831,10 @@ async function toggleComments(postId) {
      then fills in below, in the background. */
   var cbtn = document.querySelector('[data-comments="' + postId + '"]');
   var canReply = cbtn ? cbtn.getAttribute("data-can-reply") === "1" : false;
+  if (box.dataset) {
+    box.dataset.canPin = cbtn ? (cbtn.getAttribute("data-can-pin") || "0") : "0";
+    box.dataset.pinnedId = cbtn ? (cbtn.getAttribute("data-pinned-id") || "") : "";
+  }
   box.classList.remove("hidden");
   var formHtml = canReply
     ? '<div class="reply-chip hidden" data-reply-chip><span></span><button type="button" data-reply-cancel>✕</button></div>' +
@@ -2752,7 +2850,7 @@ async function toggleComments(postId) {
   var cachedComments = commentsData.length ? commentsData : null;
   if (cachedComments) {
     var cachedList = box.querySelector(".comments-list");
-    if (cachedList) { cachedList.innerHTML = commentsListHtml(cachedComments); bindComments(box, postId); }
+    if (cachedList) { cachedList.innerHTML = commentsListHtml(cachedComments, commentsOpts(box)); bindComments(box, postId); }
   }
   var form = box.querySelector("[data-cform]");
   if (form) form.addEventListener("submit", function (ev) {
@@ -2769,7 +2867,7 @@ async function toggleComments(postId) {
         if (r.comment) commentsData.push(r.comment);
         writeCommentsCache(postId, commentsData);
         var list = box.querySelector(".comments-list");
-        if (list) { list.innerHTML = commentsListHtml(commentsData); bindComments(box, postId); }
+        if (list) { list.innerHTML = commentsListHtml(commentsData, commentsOpts(box)); bindComments(box, postId); }
         /* Bump the comment count on the post card in place. */
         var cbtn2 = document.querySelector('[data-comments="' + postId + '"]');
         if (cbtn2) { var span = cbtn2.querySelector("span"); if (span) span.textContent = String((parseInt(span.textContent, 10) || 0) + 1); }
@@ -2783,7 +2881,11 @@ async function toggleComments(postId) {
     var comments = c.comments || [];
     commentsData = comments;
     writeCommentsCache(postId, comments);
-    list.innerHTML = commentsListHtml(comments);
+    if (box.dataset) {
+      box.dataset.pinnedId = c.pinned_comment_id || "";
+      box.dataset.canPin = c.canPinComment ? "1" : "0";
+    }
+    list.innerHTML = commentsListHtml(comments, commentsOpts(box));
     bindComments(box, postId);
   } catch (e) {
     var list2 = box.querySelector(".comments-list");
@@ -3278,15 +3380,15 @@ async function renderProfile(handle) {
       + pfSection(t("experience"), expHtml, t("noExperience"))
       + pfSection(t("projects"), projHtml, t("noProjects"));
     wrap.innerHTML =
-      '<div class="cover pf-cover-view' + (coverProtected ? " cover-protected" : "") + '" id="pf-cover-view" role="button" tabindex="0" aria-label="' + escAttr(coverProtected ? t("coverPrivate") : t("viewCover")) + '">' + coverHtml +
+      '<div class="cover pf-cover-view' + (coverProtected ? " cover-protected" : "") + (p.verified ? " cover-verified" : "") + '" id="pf-cover-view" role="button" tabindex="0" aria-label="' + escAttr(coverProtected ? t("coverPrivate") : t("viewCover")) + '">' + coverHtml +
       (coverProtected ? '<span class="cover-lock-badge">' + LOCK_SVG + '</span><span class="cover-private-badge" id="pf-cover-private">' + esc(t("coverPrivate")) + '</span>' : "") +
       (isOwner ? '<div class="cover-menu-wrap"><button class="cover-menu-btn" id="pf-cover-menu" title="' + escAttr(t("changeCover")) + '"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button><div class="cover-menu hidden" id="pf-cover-menu-list"><button id="pf-cover">' + esc(t("changeCover")) + "</button>" + (p.cover ? '<button id="pf-cover-rm" class="danger">' + esc(t("removeCover")) + "</button>" : "") + "</div></div><input type=\"file\" id=\"pf-cover-file\" accept=\"image/*\" class=\"hidden\">" : "") + "</div>" +
-      '<div class="profile-head"><div class="av-row"><div style="position:relative">' +
+      '<div class="profile-head' + (p.verified ? " profile-verified" : "") + '"><div class="av-row"><div style="position:relative">' +
       (p.avatar && p.avatar_visible !== false ? '<button type="button" class="pf-avatar-view" id="pf-avatar-view" aria-label="' + escAttr(t("viewAvatar")) + '">' + avatarHtml(p, "avatar-lg") + '</button>' : avatarHtml(p, "avatar-lg")) +
       (isOwner ? '<button class="btn btn-outline" id="pf-avatar" style="margin-top:8px">' + esc(t("changeAvatar")) + '</button><input type="file" id="pf-avatar-file" accept="image/*" class="hidden">' : "") + "</div>" +
       (isOwner ? '<button class="btn btn-outline" id="pf-edit">' + esc(t("editProfile")) + "</button>"
         : '<div style="display:flex;gap:8px"><button class="btn" id="pf-follow">' + esc(d.isFollowing ? t("following") : t("follow")) + '</button><button class="btn btn-outline" id="pf-msg">' + esc(t("message")) + "</button></div>") + "</div>" +
-      '<h2 style="margin:12px 0 0">' + esc(p.name) + ' ' + verifiedBadge(p) + '</h2><div class="muted">@' + esc(p.handle) + "</div>" +
+      '<h2 style="margin:12px 0 0">' + esc(p.name) + ' ' + verifiedBadge(p) + verifiedChip(p) + '</h2><div class="muted">@' + esc(p.handle) + "</div>" +
       (p.bio ? '<p style="white-space:pre-wrap">' + esc(p.bio) + "</p>" : "") +
       '<div class="muted small">' + (p.location ? esc(p.location) + " • " : "") + (p.website ? '<a href="' + escAttr(p.website) + '" target="_blank" rel="noopener">' + esc(p.website) + "</a> • " : "") + esc(t("joinedOn")) + " " + fmtDate(p.created_at) + "</div>" +
       (isOwner && p.dob ? '<div class="small muted">' + esc(t("birthDate")) + ": " + fmtDate(p.dob) + (p.gender ? " • " + esc(t(p.gender === "male" ? "male" : "female")) : "") + "</div>" : "") +
@@ -3414,6 +3516,7 @@ async function renderSettings() {
   layout('<div class="topbar"><h1>' + esc(t("settings")) + '</h1></div><div class="page">' +
     '<h2 style="font-size:18px">' + esc(t("theme")) + '</h2><div class="type-switch"><button class="' + (state.theme === "dark" ? "on" : "") + '" id="set-dark">' + esc(t("dark")) + '</button><button class="' + (state.theme === "light" ? "on" : "") + '" id="set-light">' + esc(t("light")) + "</button></div>" +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("language")) + '</h2><div class="type-switch"><button class="' + (state.lang === "ar" ? "on" : "") + '" id="set-ar">' + esc(t("arabic")) + '</button><button class="' + (state.lang === "en" ? "on" : "") + '" id="set-en">' + esc(t("english")) + "</button></div>" +
+    '<h2 style="font-size:18px;margin-top:20px">' + esc(t("verificationTitle")) + '</h2><div id="verify-box"><div class="muted small">' + esc(t("loading")) + '</div></div>' +
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("notifications")) + '</h2>' +
     '<p class="muted small">' + esc(t("pushSettingsDesc")) + '</p>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn-ghost" id="set-push-on">' + esc(t("pushEnable")) + '</button>' +
@@ -3444,6 +3547,33 @@ async function renderSettings() {
     '<h2 style="font-size:18px;margin-top:20px">' + esc(t("editProfile")) + "</h2>" +
     '<button class="btn-ghost" id="set-edit" style="width:100%">' + esc(t("editProfile")) + "</button>" +
     '<button class="btn-danger-big" id="set-logout">' + esc(t("logout")) + "</button></div>");
+  /* ---- verification: free, admin-approved (request from here) ---- */
+  (function loadVerifyBox() {
+    var box = $("#verify-box"); if (!box) return;
+    api("/api/verification/me").then(function (d) {
+      if (d.verified) {
+        box.innerHTML = '<p class="small">' + verifiedBadge({ verified: true }) + verifiedChip({ verified: true }) + " " + esc(t("verificationYouAre")) + "</p>" +
+          '<p class="muted small">' + esc(t("verificationDesc")) + "</p>";
+        return;
+      }
+      if (d.request && d.request.status === "pending") {
+        box.innerHTML = '<p class="small">' + esc(t("verificationPending")) + "</p>" +
+          '<p class="muted small">' + esc(t("verificationDesc")) + "</p>";
+        return;
+      }
+      box.innerHTML = '<p class="muted small">' + esc(t("verificationDesc")) + "</p>" +
+        '<label>' + esc(t("verificationCategory")) + '</label><input id="vf-category" maxlength="40">' +
+        '<label>' + esc(t("verificationReason")) + '</label><textarea id="vf-reason" maxlength="500"></textarea>' +
+        '<div id="vf-err" class="err-msg"></div>' +
+        '<button class="btn-accent" id="vf-send" style="margin-top:10px">' + esc(t("requestVerification")) + "</button>";
+      $("#vf-send").onclick = function () {
+        var body = { category: $("#vf-category").value.trim(), reason: $("#vf-reason").value.trim() };
+        api("/api/verification/request", { method: "POST", body: body })
+          .then(function () { toast(t("verificationRequested")); loadVerifyBox(); })
+          .catch(function (e) { $("#vf-err").textContent = e.message; });
+      };
+    }).catch(function () { box.innerHTML = '<p class="muted small">' + esc(t("errorGeneric")) + "</p>"; });
+  })();
   $("#set-dark").onclick = function () { savePrefs({ theme: "dark" }); };
   $("#set-light").onclick = function () { savePrefs({ theme: "light" }); };
   $("#set-ar").onclick = function () { savePrefs({ lang: "ar" }); };
@@ -3505,7 +3635,7 @@ async function renderSettings() {
       var shareText = t("inviteShareText") + " " + me.link;
       var encLink = encodeURIComponent(me.link), encText = encodeURIComponent(shareText);
       var rows = (st.invitedUsers || []).map(function (u) {
-        return '<div class="inv-row"><b>@' + esc(u.handle) + '</b> <span class="muted">' + esc(u.name || "") + '</span> <span class="muted small">' + esc(String(u.created_at || "").slice(0, 10)) + "</span></div>";
+        return '<div class="inv-row"><b>@' + esc(u.handle) + '</b> <span class="muted">' + esc(u.name || "") + "</span>" + verifiedBadge(u) + ' <span class="muted small">' + esc(String(u.created_at || "").slice(0, 10)) + "</span></div>";
       }).join("");
       box.innerHTML =
         '<p class="small muted">' + esc(t("inviteHint")) + "</p>" +
@@ -3651,7 +3781,7 @@ function articleRowHtml(a) {
   var excerpt = String(a.body || "").replace(/\s+/g, " ").slice(0, 140);
   return '<div class="post" data-article="' + a.id + '" style="cursor:pointer"><div class="post-body">' +
     '<div class="post-head"><span class="nm">' + esc(a.title) + "</span></div>" +
-    '<div class="muted small">' + esc(au.name || "?") + " • " + fmtDate(a.created_at) + "</div>" +
+    '<div class="muted small">' + esc(au.name || "?") + verifiedBadge(au) + " • " + fmtDate(a.created_at) + "</div>" +
     '<div class="post-text">' + esc(excerpt) + (String(a.body || "").length > 140 ? "…" : "") + "</div></div></div>";
 }
 async function renderSearch(q) {
@@ -3761,7 +3891,7 @@ function notifText(n) {
   var a = n.actor || {};
   var name = a.name || ("@" + (a.handle || "?"));
   var verb = { like: t("notifLike"), reaction: t("notifReaction"), comment: t("notifComment"), reply: t("notifReply"), follow: t("notifFollow"), mention: t("notifMention"), quote: t("notifQuote"), pet_feed: t("notifPetFeed"), admin_report: t("notifAdminReport"), admin_verification: t("notifAdminVerification"), admin_company_verification: t("notifAdminCompanyVerification") }[n.type] || n.type;
-  return "<b>" + esc(name) + "</b> " + esc(verb);
+  return "<b>" + esc(name) + "</b>" + verifiedBadge(a) + " " + esc(verb);
 }
 function announceRowHtml(a) {
   var link = a.url ? ' <a href="' + escAttr(a.url) + '" target="_blank" rel="noopener">' + esc(a.url) + "</a>" : "";
@@ -3824,7 +3954,7 @@ async function renderMessages() {
       var o = c.other || {};
       var last = c.last_message ? esc(c.last_message.content) : "";
       return '<div class="sugg-row" data-conv="' + c.id + '" style="cursor:pointer;border-bottom:1px solid var(--border)">' + avatarHtml(o) +
-        '<div class="who"><div class="nm">' + esc(o.name || "?") + ' ' + verifiedBadge(o) + (c.unread ? ' <span class="badge">' + c.unread + "</span>" : "") + '</div><div class="hd">' + (last || '<span class="muted">—</span>') + "</div></div>" +
+        '<div class="who"><div class="nm">' + esc(o.name || "?") + ' ' + verifiedBadge(o) + verifiedChip(o) + (c.unread ? ' <span class="badge">' + c.unread + "</span>" : "") + '</div><div class="hd">' + (last || '<span class="muted">—</span>') + "</div></div>" +
         (c.last_message ? '<div class="muted small">' + fmtTime(c.last_message.created_at) + "</div>" : "") + "</div>";
     }).join("") : '<div class="page muted">' + esc(t("noConversations")) + "</div>";
     $$("[data-conv]", el).forEach(function (row) { row.onclick = function () { go("chat", row.getAttribute("data-conv")); }; });
@@ -3854,7 +3984,7 @@ async function renderChat(convId) {
     var d = await api("/api/conversations");
     var conv = (d.conversations || []).find(function (c) { return String(c.id) === String(convId); });
     var head = $("#chat-head");
-    if (head && conv && conv.other) head.innerHTML = '<div class="sugg-row">' + avatarHtml(conv.other) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(conv.other.handle) + '" style="color:var(--text)">' + esc(conv.other.name) + '</a> ' + verifiedBadge(conv.other) + '</div><div class="hd">@' + esc(conv.other.handle) + "</div></div></div>";
+    if (head && conv && conv.other) head.innerHTML = '<div class="sugg-row">' + avatarHtml(conv.other) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(conv.other.handle) + '" style="color:var(--text)">' + esc(conv.other.name) + '</a> ' + verifiedBadge(conv.other) + verifiedChip(conv.other) + '</div><div class="hd">@' + esc(conv.other.handle) + "</div></div></div>";
     else if (head) head.innerHTML = "";
   } catch (e) {}
   await loadChatMessages(convId, false);
@@ -3901,15 +4031,21 @@ async function renderExplore() {
 
 /* ---------- communities ---------- */
 async function renderCommunities() {
+  /* Verified perk: only verified accounts create communities (the
+     server enforces it too); everyone can still join and post. */
+  var canCreate = !!(state.user && state.user.verified);
   layout('<div class="topbar"><h1>' + esc(t("communities")) + '</h1></div><div class="page">' +
-    '<h2 style="font-size:18px">' + esc(t("createCommunity")) + "</h2>" +
-    '<label>' + esc(t("communityName")) + '</label><input id="nc-name" maxlength="60">' +
-    '<label>' + esc(t("communityHandle")) + '</label><input id="nc-handle" dir="ltr" style="text-align:left" maxlength="24" placeholder="javascript">' +
-    '<label>' + esc(t("communityDesc")) + '</label><textarea id="nc-desc" maxlength="300"></textarea>' +
-    '<div id="nc-err" class="err-msg"></div>' +
-    '<button class="btn-accent" id="nc-create" style="margin-top:10px">' + esc(t("createCommunity")) + "</button>" +
+    (canCreate
+      ? '<h2 style="font-size:18px">' + esc(t("createCommunity")) + "</h2>" +
+        '<label>' + esc(t("communityName")) + '</label><input id="nc-name" maxlength="60">' +
+        '<label>' + esc(t("communityHandle")) + '</label><input id="nc-handle" dir="ltr" style="text-align:left" maxlength="24" placeholder="javascript">' +
+        '<label>' + esc(t("communityDesc")) + '</label><textarea id="nc-desc" maxlength="300"></textarea>' +
+        '<div id="nc-err" class="err-msg"></div>' +
+        '<button class="btn-accent" id="nc-create" style="margin-top:10px">' + esc(t("createCommunity")) + "</button>"
+      : '<p class="muted small">' + esc(t("communityVerifiedOnly")) + "</p>") +
     '<div id="comm-list" style="margin-top:20px"><div class="muted">' + esc(t("loading")) + "</div></div></div>");
-  $("#nc-create").onclick = function () {
+  var ncBtn = $("#nc-create");
+  if (ncBtn) ncBtn.onclick = function () {
     var body = { name: $("#nc-name").value.trim(), handle: $("#nc-handle").value.trim(), description: $("#nc-desc").value.trim() };
     api("/api/communities", { method: "POST", body: body }).then(function (d) { toast(t("communityCreated")); go("community", d.community.handle); }).catch(function (e) { $("#nc-err").textContent = e.message; });
   };
@@ -4078,7 +4214,7 @@ function jobCardHtml(j) {
     '<div class="post-head"><span class="nm">' + esc(j.title) + "</span>" +
     (j.is_open ? '<span class="badge badge-ai">' + esc(t("open")) + "</span>" : '<span class="badge badge-paid">' + esc(t("closed")) + "</span>") + "</div>" +
     '<div class="muted">' + compName + (j.location ? " • " + esc(j.location) : "") + " • " + esc(jobTypeLabel(j.job_type)) + (j.salary ? " • " + esc(j.salary) : "") + "</div>" +
-    '<div class="muted small">' + esc(t("postedBy")) + " " + esc(a.name || "?") + " • " + fmtTime(j.created_at) + "</div></div></div>";
+    '<div class="muted small">' + esc(t("postedBy")) + " " + esc(a.name || "?") + verifiedBadge(a) + " • " + fmtTime(j.created_at) + "</div></div></div>";
 }
 async function renderJobs() {
   layout('<div class="topbar"><h1>' + esc(t("jobs")) + '</h1></div><div class="page">' +
@@ -4135,7 +4271,7 @@ async function renderJob(id) {
       : esc(j.company);
     wrap.innerHTML = '<div class="page"><h2 style="margin:0 0 4px">' + esc(j.title) + "</h2>" +
       '<div class="muted">' + compName + (j.location ? " • " + esc(j.location) : "") + " • " + esc(jobTypeLabel(j.job_type)) + (j.salary ? " • " + esc(j.salary) : "") + "</div>" +
-      '<div class="muted small" style="margin-top:6px">' + esc(t("postedBy")) + ' <a href="#/profile/' + escAttr(a.handle || "") + '">' + esc(a.name || "?") + "</a> • " + fmtDate(j.created_at) + " • " + (j.is_open ? esc(t("open")) : esc(t("closed"))) + "</div>" +
+      '<div class="muted small" style="margin-top:6px">' + esc(t("postedBy")) + ' <a href="#/profile/' + escAttr(a.handle || "") + '">' + esc(a.name || "?") + "</a>" + verifiedBadge(a) + " • " + fmtDate(j.created_at) + " • " + (j.is_open ? esc(t("open")) : esc(t("closed"))) + "</div>" +
       '<div class="article-body">' + linkify(j.description) + "</div>" +
       '<div style="display:flex;gap:8px;margin-top:16px">' +
       (j.is_open && j.apply_url ? '<a class="btn-accent" href="' + escAttr(j.apply_url) + '" target="_blank" rel="noopener" style="text-decoration:none">' + esc(t("applyNow")) + "</a>" : "") +
@@ -4176,7 +4312,7 @@ async function renderArticle(id) {
     var a = d.article, au = a.author || {};
     var isOwner = state.user && state.user.id === a.user_id;
     wrap.innerHTML = '<div class="page"><h2 style="margin:0 0 4px">' + esc(a.title) + "</h2>" +
-      '<div class="muted small">' + esc(au.name || "?") + " • " + fmtDate(a.created_at) + (a.updated_at ? " • " + esc(t("edited")) : "") + "</div>" +
+      '<div class="muted small">' + esc(au.name || "?") + verifiedBadge(au) + " • " + fmtDate(a.created_at) + (a.updated_at ? " • " + esc(t("edited")) : "") + "</div>" +
       '<div class="article-body">' + linkify(a.body) + "</div>" +
       (isOwner ? '<div style="display:flex;gap:8px;margin-top:16px"><button class="btn btn-outline" id="art-edit">' + esc(t("editArticle")) + '</button><button class="btn btn-danger" id="art-del">' + esc(t("deleteArticle")) + "</button></div>" : "") + "</div>";
     var ed = $("#art-edit"); if (ed) ed.onclick = function () { go("writeArticle", a.id); };
