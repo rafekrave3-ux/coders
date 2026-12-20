@@ -1137,6 +1137,7 @@ function go(view, param) {
   else if (view === "search") h = "#/search?q=" + encodeURIComponent(param || "");
   else if (view === "tools") h = "#/tools";
   else if (view === "ai") h = "#/ai";
+  else if (view === "advertise") h = "#/advertise";
   else if (view === "login") h = "#/login";
   else if (view === "forgot") h = "#/forgot-password";
   else if (view === "reset") h = "#/reset-password?token=" + encodeURIComponent(param || "");
@@ -1156,6 +1157,7 @@ function parseHash() {
   if (h.indexOf("#/search") === 0) { var q = ""; var qm = h.match(/q=([^&]*)/); if (qm) q = decodeURIComponent(qm[1]); return { view: "search", param: q }; }
   if (h === "#/tools" || h.indexOf("#/tools") === 0) return { view: "tools" };
   if (h === "#/ai" || h.indexOf("#/ai") === 0) return { view: "ai" };
+  if (h === "#/advertise" || h.indexOf("#/advertise") === 0) return { view: "advertise" };
   if (h === "#/login" || h.indexOf("#/login") === 0) return { view: "login" };
   if (h === "#/forgot-password" || h.indexOf("#/forgot-password") === 0) return { view: "forgot" };
   if (h.indexOf("#/reset-password") === 0) { var tm = h.match(/token=([^&]*)/); return { view: "reset", param: tm ? decodeURIComponent(tm[1]) : "" }; }
@@ -1744,6 +1746,7 @@ function navItems() {
     { v: "scheduled", icon: "clock", label: t("scheduled") },
     { v: "people", icon: "users", label: t("people") },
     { v: "profile", icon: "user", label: t("profile"), param: state.user ? state.user.handle : null },
+    { v: "advertise", icon: "chart", label: t("advertise") },
     { v: "settings", icon: "gear", label: t("settings") }
   ];
   return items;
@@ -1836,6 +1839,7 @@ function drawerHtml() {
     { v: "people", icon: "users", label: t("people") },
     { v: "bookmarks", icon: "bookmark", label: t("bookmarks") },
     { v: "scheduled", icon: "clock", label: t("scheduled") },
+    { v: "advertise", icon: "chart", label: t("advertise") },
     { v: "invite", icon: "users", label: t("inviteFriends") },
     { v: "settings", icon: "gear", label: t("settings") }
   ];
@@ -1900,6 +1904,10 @@ function modalHtml() {
       '<div class="small muted">' + esc(t("usernameChangeRule")) + (handleLocked ? " • " + esc(t("usernameNextChange").replace("{date}", nextChangeStr)) : "") + '</div>' +
       '<label>' + esc(t("bio")) + '</label><textarea id="ep-bio" maxlength="160">' + esc(u.bio || "") + "</textarea>" +
       '<label>' + esc(t("location")) + '</label><input id="ep-loc" maxlength="60" value="' + escAttr(u.location || "") + '">' +
+      '<label>' + esc(t("adMyPlace")) + '</label><p class="muted small">' + esc(t("adMyPlaceHint")) + '</p><div id="ep-map" class="adv-map adv-map-sm"></div>' +
+      '<div style="display:flex;gap:8px;align-items:center;margin:6px 0"><button class="btn-ghost" id="ep-geo-use" type="button">' + esc(t("adUseMyLocation")) + '</button>' +
+      '<span id="ep-geo-state" class="muted small">' + ((me.geo_lat != null && me.geo_lng != null) ? "✓ " + esc(t("adMyPlaceSet")) : "") + '</span>' +
+      ((me.geo_lat != null && me.geo_lng != null) ? '<button class="link-btn" id="ep-geo-clear" type="button">' + esc(t("adMyPlaceClear")) + "</button>" : "") + "</div>" +
       '<label>' + esc(t("website")) + '</label><input id="ep-web" dir="ltr" style="text-align:left" value="' + escAttr(u.website || "") + '">' +
       '<label>' + esc(t("birthDate")) + '</label><input id="ep-dob" type="date" value="' + escAttr(u.dob || "") + '">' +
       '<label>' + esc(t("gender")) + '</label><select id="ep-gender"><option value="">—</option><option value="male"' + (u.gender === "male" ? " selected" : "") + ">" + esc(t("male")) + '</option><option value="female"' + (u.gender === "female" ? " selected" : "") + ">" + esc(t("female")) + "</option></select>" +
@@ -1991,11 +1999,41 @@ function bindModal() {
       : api("/api/users/" + m.userId + "/report", { method: "POST", body: { reason: reason } });
     p.then(function () { state.modal = null; render(); toast(t("reportSent")); }).catch(function (e) { $("#report-err").textContent = e.message; });
   };
+  var epGeo = null, epGeoDirty = false, epGeoClear = false;
+  if ($("#ep-map")) {
+    var meGeo = state.user || {};
+    mountPlaceMap($("#ep-map"), {
+      lat: meGeo.geo_lat != null ? meGeo.geo_lat : null,
+      lng: meGeo.geo_lng != null ? meGeo.geo_lng : null,
+      showRadius: false,
+      onChange: function (v) {
+        var first = !epGeo;
+        epGeo = { lat: v.lat, lng: v.lng };
+        if (!first) { epGeoDirty = true; epGeoClear = false; }
+      }
+    }).then(function (m) {
+      var use = $("#ep-geo-use");
+      if (use) use.onclick = function () {
+        if (!navigator.geolocation) return;
+        navigator.geolocation.getCurrentPosition(function (pos) {
+          m.setPoint(pos.coords.latitude, pos.coords.longitude);
+          epGeoDirty = true; epGeoClear = false;
+          var st = $("#ep-geo-state"); if (st) st.textContent = "✓ " + t("adMyPlaceSet");
+        }, function () {}, { timeout: 8000 });
+      };
+      var mapEl = $("#ep-map");
+      if (mapEl) mapEl.addEventListener("click", function () { epGeoDirty = true; epGeoClear = false; });
+    }).catch(function () {});
+    var clr = $("#ep-geo-clear");
+    if (clr) clr.onclick = function () { epGeoClear = true; epGeoDirty = false; var st = $("#ep-geo-state"); if (st) st.textContent = ""; };
+  }
   var sv = $("#ep-save");
   if (sv) sv.onclick = function () {
     var body = { name: $("#ep-name").value.trim(), bio: $("#ep-bio").value.trim(), location: $("#ep-loc").value.trim(), website: $("#ep-web").value.trim(), discoverableByEmail: $("#ep-disc").checked };
     var dob = $("#ep-dob").value; if (dob) body.birthDate = dob;
     var g = $("#ep-gender").value; if (g) body.gender = g;
+    if (epGeoClear) { body.geo_lat = null; body.geo_lng = null; }
+    else if (epGeoDirty && epGeo) { body.geo_lat = epGeo.lat; body.geo_lng = epGeo.lng; }
     var oldHandle = state.user && state.user.handle;
     var hv = $("#ep-handle");
     if (hv && !hv.disabled) { var clean = hv.value.trim().toLowerCase(); if (clean && clean !== oldHandle) body.handle = clean; }
@@ -2203,6 +2241,11 @@ async function renderRail() {
     };
   });
   var more = $("#rail-more"); if (more) more.onclick = function () { go("people"); };
+  loadAds().then(function (ads) {
+    var r = $("#rail"); if (!r || r.querySelector(".ad-rail")) return;
+    var tmp = document.createElement("div"); tmp.innerHTML = railAdHtml(ads);
+    if (tmp.firstChild) { r.insertBefore(tmp.firstChild, r.firstChild); bindAds(r); }
+  });
 }
 
 /* ---------- post card ---------- */
@@ -2795,7 +2838,7 @@ async function renderHome() {
      at once — the user never sees "جارٍ التحميل…" on a return visit. */
   var cached = readFeedCache(tab);
   if (cached && cached.length) {
-    feed.innerHTML = cached.map(postCardHtml).join("");
+    feed.innerHTML = feedWithAds(cached);
     bindPostCards(feed);
   }
   /* Background refresh: fetch fresh, save the cache, then swap silently.
@@ -2818,7 +2861,7 @@ async function renderHome() {
     if (document.querySelector('[data-comments-box]:not(.hidden)')) return;
     if (state.composeOpen) return;
     var y = window.scrollY;
-    feedNow.innerHTML = posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
+    feedNow.innerHTML = posts.length ? feedWithAds(posts) : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
     bindPostCards(feedNow);
     window.scrollTo(0, y);
   } catch (e) {
@@ -4535,6 +4578,377 @@ function renderToolPanel(id) {
   }
 }
 
+
+/* ---------- sponsored ads (sidebar + in-feed + «أعلن معانا») ---------- */
+/* Ads load in parallel and never block the feed or likes. Cached 5 min.
+   Impressions count once per ad+placement per session, only when the
+   card actually scrolls into view. */
+var _adsCache = null, _adsAt = 0;
+function loadAds() {
+  if (_adsCache && Date.now() - _adsAt < 5 * 60 * 1000) return Promise.resolve(_adsCache);
+  return api("/api/ads").then(function (d) {
+    _adsCache = { sidebar: d.sidebar || [], feed: d.feed || [] }; _adsAt = Date.now();
+    return _adsCache;
+  }).catch(function () { return { sidebar: [], feed: [] }; });
+}
+function adCardHtml(ad, placement) {
+  return '<article class="ad-card" data-ad="' + ad.id + '" data-ad-place="' + placement + '">' +
+    '<div class="ad-label">' + esc(t("sponsored")) + "</div>" +
+    '<a class="ad-link" href="' + escAttr(ad.click_url) + '" target="_blank" rel="sponsored noopener">' +
+    (ad.image_url ? '<img class="ad-img" src="' + escAttr(ad.image_url) + '" alt="" loading="lazy">' : "") +
+    '<div class="ad-title">' + esc(ad.title) + "</div>" +
+    (ad.body ? '<div class="ad-body">' + esc(ad.body) + "</div>" : "") +
+    '<span class="ad-cta">' + esc(ctaLabel(ad.cta_label)) + "</span></a></article>";
+}
+function houseAdHtml(placement) {
+  return '<article class="ad-card ad-house" data-ad-place="' + placement + '">' +
+    '<div class="ad-label">' + esc(t("sponsored")) + "</div>" +
+    '<button class="ad-link ad-house-btn" data-advertise="1">' +
+    '<div class="ad-title">' + esc(t("advertiseHere")) + "</div>" +
+    '<div class="ad-body">' + esc(t("advertiseHereSub")) + "</div></button></article>";
+}
+function bindAds(root) {
+  $$("[data-advertise]", root).forEach(function (b) { b.onclick = function () { go("advertise"); }; });
+  var cards = $$("[data-ad]", root);
+  if (!cards.length || typeof IntersectionObserver === "undefined") return;
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) return;
+      io.unobserve(en.target);
+      var key = "ad-imp-" + en.target.getAttribute("data-ad") + "-" + en.target.getAttribute("data-ad-place");
+      try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, "1"); } catch (e) {}
+      api("/api/ads/" + en.target.getAttribute("data-ad") + "/impression", { method: "POST" }).catch(function () {});
+    });
+  }, { threshold: 0.5 });
+  cards.forEach(function (c) { io.observe(c); });
+}
+/* Feed HTML with a sponsored card after every 5 posts, cycling the
+   active feed ads; with none active, one «أعلن هنا» card after the
+   5th post (never repeated, never crowding the feed). */
+function feedWithAds(posts) {
+  var html = posts.map(postCardHtml).join("");
+  loadAds().then(function (ads) {
+    var feedEl = $("#feed"); if (!feedEl || state.view !== "home") return;
+    var cards = $$("[data-post]", feedEl);
+    if (cards.length < 5) return;
+    var spots = [];
+    for (var i = 4; i < cards.length; i += 5) spots.push(cards[i]);
+    spots.forEach(function (anchor, idx) {
+      if (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains("ad-card")) return;
+      var tmp = document.createElement("div");
+      tmp.innerHTML = ads.feed.length ? adCardHtml(ads.feed[idx % ads.feed.length], "feed") : (idx === 0 ? houseAdHtml("feed") : "");
+      if (tmp.firstChild) anchor.parentNode.insertBefore(tmp.firstChild, anchor.nextSibling);
+    });
+    bindAds(feedEl);
+  });
+  return html;
+}
+function railAdHtml(ads) {
+  return '<div class="rail-card ad-rail">' + (ads.sidebar.length ? adCardHtml(ads.sidebar[Math.floor(Date.now() / 60000) % ads.sidebar.length], "sidebar") : houseAdHtml("sidebar")) + "</div>";
+}
+
+function ctaLabel(c) { return t(c === "whatsapp" ? "adCtaWhatsapp" : c === "follow" ? "adCtaFollow" : c === "learn" ? "adCtaLearn" : c === "signup" ? "adCtaSignup" : "adCtaVisit"); }
+function objectiveLabel(o) { return t(o === "whatsapp" ? "adObjWhatsapp" : o === "followers" ? "adObjFollowers" : "adObjTraffic"); }
+function adStatusLabel(ad) {
+  if (ad.status === "approved" && ad.ends_at && Date.parse(ad.ends_at) < Date.now()) return t("adStatusEnded");
+  if (ad.status === "approved") return t("adStatusLive");
+  if (ad.status === "pending_payment") return t("adStatusPayment");
+  if (ad.status === "rejected") return t("adStatusRejected");
+  return t("adStatusReview");
+}
+function placementLabel(p) { return p === "sidebar" ? t("adSidebar") : p === "both" ? t("adBoth") : t("adFeed"); }
+
+
+/* Place targeting map (Leaflet/OpenStreetMap, loaded lazily only when
+   the advertiser or profile opens it — the feed never pays for it). */
+var leafletPromise = null;
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise(function (resolve, reject) {
+    var css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css";
+    document.head.appendChild(css);
+    var js = document.createElement("script");
+    js.src = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js";
+    js.onload = function () { resolve(window.L); };
+    js.onerror = reject;
+    document.head.appendChild(js);
+  });
+  return leafletPromise;
+}
+/* Pin + circle picker. opts: {lat,lng,radiusKm,showRadius,onChange}.
+   Drag the pin or tap the map to move it; the slider grows/shrinks
+   the circle. Nothing is confirmed until the caller confirms. */
+function mountPlaceMap(el, opts) {
+  return loadLeaflet().then(function (L) {
+    var lat = opts.lat != null ? opts.lat : 30.0444; // Cairo default
+    var lng = opts.lng != null ? opts.lng : 31.2357;
+    var radiusKm = opts.radiusKm || 25;
+    var map = L.map(el).setView([lat, lng], radiusKm > 80 ? 6 : radiusKm > 30 ? 8 : 10);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18, attribution: "&copy; OpenStreetMap"
+    }).addTo(map);
+    var marker = L.marker([lat, lng], { draggable: true }).addTo(map);
+    var circle = opts.showRadius ? L.circle([lat, lng], { radius: radiusKm * 1000, color: "#1d9bf0", weight: 2, fillOpacity: 0.12 }).addTo(map) : null;
+    function emit() {
+      var ll = marker.getLatLng();
+      if (circle) circle.setLatLng(ll);
+      if (opts.onChange) opts.onChange({ lat: ll.lat, lng: ll.lng, radiusKm: radiusKm });
+    }
+    marker.on("dragend", emit);
+    map.on("click", function (e) { marker.setLatLng(e.latlng); emit(); });
+    setTimeout(function () { map.invalidateSize(); }, 60);
+    emit();
+    return {
+      setRadius: function (km) { radiusKm = km; if (circle) circle.setRadius(km * 1000); emit(); },
+      setPoint: function (la, ln) { marker.setLatLng([la, ln]); map.setView([la, ln], Math.max(map.getZoom(), 10)); emit(); },
+      value: function () { var ll = marker.getLatLng(); return { lat: ll.lat, lng: ll.lng, radiusKm: radiusKm }; },
+      destroy: function () { map.remove(); }
+    };
+  });
+}
+
+async function renderAdvertise() {
+  layout('<div class="topbar"><h1>' + esc(t("advertiseTitle")) + '</h1></div><div class="page" id="adv-page"><p class="muted">' + esc(t("loading")) + "</p></div>");
+  var page = $("#adv-page"); if (!page) return;
+  var cfg, mine;
+  try {
+    cfg = await api("/api/ads/config");
+    mine = (await api("/api/ads/mine")).ads || [];
+  } catch (e) { page.innerHTML = '<p class="err-msg">' + esc(e.message) + "</p>"; return; }
+  if (state.view !== "advertise") return;
+  var wiz = { step: 1, objective: "traffic", interests: [], lang: "", place: null, placeConfirmed: false, radiusKm: 25,
+    mode: "package", package_id: cfg.packages[0] ? cfg.packages[0].id : "", placement: "feed", days: 7, dailyBudget: 50, budgetEstimate: null,
+    title: "", body: "", link: "", cta: "visit", image: null, estimate: null };
+  function pkg() { return cfg.packages.filter(function (x) { return x.id === wiz.package_id; })[0] || cfg.packages[0]; }
+  function budget() {
+    if (wiz.mode === "package") { var p = pkg(); return { placement: p.placement, days: p.days, daily: Math.round(p.price / p.days * 100) / 100, total: p.price }; }
+    return { placement: wiz.placement, days: wiz.days, daily: wiz.dailyBudget, total: Math.round(wiz.dailyBudget * wiz.days) };
+  }
+  function previewHtml(place) {
+    var ad = { id: 0, title: wiz.title || t("adTitle"), body: wiz.body, image_url: wiz.image, click_url: "#", cta_label: wiz.cta };
+    return '<div class="adv-preview"><div class="muted small">' + esc(t(place === "sidebar" ? "adPreviewSidebar" : "adPreviewFeed")) + "</div>" + adCardHtml(ad, place) + "</div>";
+  }
+  function stepsHtml() {
+    var names = ["adStepObjective", "adStepAudience", "adStepBudget", "adStepCreative", "adStepReview"];
+    return '<div class="adv-steps">' + names.map(function (n, i) {
+      return '<span class="adv-step' + (wiz.step === i + 1 ? " on" : "") + '">' + esc(t(n)) + "</span>";
+    }).join("") + "</div>";
+  }
+  function draw() {
+    var b = budget(), html = '<p class="muted">' + esc(t("advertiseSub")) + "</p>" + stepsHtml();
+    if (wiz.step === 1) {
+      html += '<h2 class="adv-h">' + esc(t("adStepObjective")) + '</h2><div class="adv-objs">' +
+        [["traffic", "adObjTraffic", "adObjTrafficSub"], ["whatsapp", "adObjWhatsapp", "adObjWhatsappSub"], ["followers", "adObjFollowers", "adObjFollowersSub"]].map(function (o) {
+          return '<button class="adv-obj' + (wiz.objective === o[0] ? " on" : "") + '" data-obj="' + o[0] + '"><b>' + esc(t(o[1])) + "</b><span>" + esc(t(o[2])) + "</span></button>";
+        }).join("") + "</div>";
+    } else if (wiz.step === 2) {
+      html += '<h2 class="adv-h">' + esc(t("adStepAudience")) + '</h2><label>' + esc(t("adTargetInterests")) + '</label><div class="adv-ints">' +
+        (cfg.interests || []).map(function (x) {
+          return '<label class="adv-int"><input type="checkbox" class="adv-interest" value="' + escAttr(x) + '"' + (wiz.interests.indexOf(x) >= 0 ? " checked" : "") + "> " + esc(ti("interests", x)) + "</label>";
+        }).join("") + '</div><label>' + esc(t("adTargetLang")) + '</label><select id="adv-lang"><option value="">' + esc(t("adLangAll")) + '</option><option value="ar">العربية</option><option value="en">English</option></select>' +
+        '<label>' + esc(t("adPlaceTitle")) + '</label><p class="muted small">' + esc(t("adPlaceHint")) + '</p>' +
+        '<div style="display:flex;gap:8px"><input id="adv-place-q" placeholder="' + escAttr(t("adPlaceSearch")) + '" style="flex:1"><button class="btn-ghost" id="adv-place-search" type="button">' + esc(t("adPlaceSearchBtn")) + '</button></div><div id="adv-place-results"></div><div id="adv-map" class="adv-map"></div>' +
+        '<label>' + esc(t("adRadius")) + ': <b id="adv-radius-val">' + wiz.radiusKm + " " + esc(t("adKm")) + '</b></label><input id="adv-radius" type="range" min="1" max="300" step="1" value="' + wiz.radiusKm + '">' +
+        '<button class="btn-accent" id="adv-confirm-place" type="button">' + esc(t("adConfirmPlace")) + '</button> <span id="adv-place-state" class="muted small">' + (wiz.placeConfirmed ? "✓ " + esc(t("adPlaceConfirmed")) : "") + "</span>" +
+        '<div class="adv-reach" id="adv-reach">' + esc(t("adReach")) + ": " + esc(t("loading")) + "</div>";
+    } else if (wiz.step === 3) {
+      html += '<h2 class="adv-h">' + esc(t("adStepBudget")) + '</h2><div class="adv-pkgs">' +
+        cfg.packages.map(function (p) {
+          return '<label class="adv-pkg"><input type="radio" name="adv-mode" value="pkg:' + escAttr(p.id) + '"' + (wiz.mode === "package" && wiz.package_id === p.id ? " checked" : "") + "> <b>" + esc(placementLabel(p.placement)) + "</b> — " + p.days + " " + esc(t("adDays")) + " — " + p.price + " " + esc(t("egp")) + "</label>";
+        }).join("") +
+        '<label class="adv-pkg"><input type="radio" name="adv-mode" value="custom"' + (wiz.mode === "custom" ? " checked" : "") + "> <b>" + esc(t("adCustomDays")) + '</b></label></div>' +
+        '<label>' + esc(t("adPlacement")) + '</label><select id="adv-place"><option value="sidebar">' + esc(t("adSidebar")) + '</option><option value="feed">' + esc(t("adFeed")) + '</option><option value="both">' + esc(t("adBoth")) + '</option></select>' +
+        '<label>' + esc(t("adDays")) + '</label><input id="adv-days" type="number" min="4" max="365" value="' + wiz.days + '">' +
+        '<label>' + esc(t("adDailyBudget")) + '</label><input id="adv-daily" type="number" min="30" step="10" value="' + wiz.dailyBudget + '">' +
+        '<div class="adv-reach">' + b.daily + " " + esc(t("egp")) + " " + esc(t("adDaily")) + " × " + b.days + " " + esc(t("adDays")) + " = <b>" + b.total + " " + esc(t("egp")) + "</b> (" + esc(t("adTotal")) + ")" +
+        '<div id="adv-budget-est" style="margin-top:8px"></div><div class="muted small">' + esc(t("adEstNote")) + "</div></div>";
+    } else if (wiz.step === 4) {
+      html += '<h2 class="adv-h">' + esc(t("adStepCreative")) + '</h2>' +
+        '<label>' + esc(t("adTitle")) + '</label><input id="adv-title" maxlength="100" value="' + escAttr(wiz.title) + '">' +
+        '<label>' + esc(t("adBody")) + '</label><textarea id="adv-body" maxlength="300">' + esc(wiz.body) + "</textarea>" +
+        '<label>' + esc(t("adLink")) + '</label><input id="adv-link" dir="ltr" placeholder="' + (wiz.objective === "whatsapp" ? "https://wa.me/2010..." : "https://") + '" value="' + escAttr(wiz.link) + '">' +
+        '<label>' + esc(t("adImage")) + '</label><input id="adv-image" type="file" accept="image/*">' +
+        '<label>' + esc(t("adCta")) + '</label><select id="adv-cta">' +
+        ["visit", "whatsapp", "follow", "learn", "signup"].map(function (c) { return '<option value="' + c + '"' + (wiz.cta === c ? " selected" : "") + ">" + esc(ctaLabel(c)) + "</option>"; }).join("") + "</select>" +
+        '<div id="adv-previews">' + previewHtml("feed") + previewHtml("sidebar") + "</div>";
+    } else {
+      html += '<h2 class="adv-h">' + esc(t("adStepReview")) + '</h2><p class="muted">' + esc(t("adReviewSub")) + "</p>" +
+        '<div class="adv-reach">' + esc(t("adObjectiveLabel")) + ": <b>" + esc(objectiveLabel(wiz.objective)) + "</b> • " + esc(placementLabel(b.placement)) + " • " + b.days + " " + esc(t("adDays")) +
+        " • " + esc(t("adTotal")) + ": <b>" + b.total + " " + esc(t("egp")) + "</b>" +
+        (wiz.estimate && wiz.estimate.matched_users != null ? " • " + esc(t("adReach")) + ": <b>" + wiz.estimate.matched_users + "</b>" : "") + " • " + esc(t("adRadius")) + ": <b>" + wiz.radiusKm + " " + esc(t("adKm")) + "</b>" +
+        (wiz.budgetEstimate ? " • " + esc(t("adEstVisits")) + ": <b>" + wiz.budgetEstimate.visits_per_day.low + "–" + wiz.budgetEstimate.visits_per_day.high + "</b>" : "") + "</div>" +
+        previewHtml(b.placement === "sidebar" ? "sidebar" : "feed") +
+        '<div id="adv-err" class="err-msg"></div><button class="btn-accent" id="adv-create">' + esc(t("adCreate")) + "</button>";
+    }
+    html += '<div class="adv-nav">' +
+      (wiz.step > 1 ? '<button class="btn-ghost" id="adv-back">' + esc(t("adBack")) + "</button>" : "<span></span>") +
+      (wiz.step < 5 ? '<button class="btn-accent" id="adv-next">' + esc(t("adNext")) + "</button>" : "") + "</div>" +
+      '<h2 class="adv-h" style="margin-top:28px">' + esc(t("adMyAds")) + '</h2><div id="adv-mine">' +
+      (mine.length ? mine.map(function (ad) { return myAdHtml(ad, cfg); }).join("") : '<p class="muted">' + esc(t("adNoAdsYet")) + "</p>") + "</div>";
+    page.innerHTML = html;
+    bindMyAds(cfg);
+    $$("[data-obj]", page).forEach(function (btn) { btn.onclick = function () {
+      wiz.objective = btn.getAttribute("data-obj");
+      if (wiz.objective === "whatsapp") wiz.cta = "whatsapp"; else if (wiz.objective === "followers") wiz.cta = "follow"; else wiz.cta = "visit";
+      draw();
+    }; });
+    function refreshEstimate() {
+      wiz.interests = $$(".adv-interest", page).filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
+      wiz.lang = ($("#adv-lang") || {}).value || "";
+      var el = $("#adv-reach"); if (!el) return;
+      if (!wiz.placeConfirmed || !wiz.place) { el.innerHTML = esc(t("adReach")) + ": —<div class=\"muted small\">" + esc(t("adPlaceRequired")) + "</div>"; return; }
+      api("/api/ads/estimate", { method: "POST", body: { target_interests: wiz.interests, target_lang: wiz.lang || null,
+          target_lat: wiz.place.lat, target_lng: wiz.place.lng, target_radius_km: wiz.radiusKm } })
+        .then(function (d) { wiz.estimate = d; var e2 = $("#adv-reach"); if (e2) e2.innerHTML = esc(t("adReach")) + ": <b>" + (d.matched_users == null ? "—" : d.matched_users) + "</b> " + esc(t("adReachOf")) + " " + (d.located_users == null ? "—" : d.located_users) + " " + esc(t("adReachLocated")) + " " + (d.total_users == null ? "—" : d.total_users) + '<div class="muted small">' + esc(t("adReachNote")) + "</div>"; })
+        .catch(function () {});
+    }
+    if (wiz.step === 2) {
+      $("#adv-lang").value = wiz.lang;
+      $$(".adv-interest", page).forEach(function (c) { c.onchange = refreshEstimate; });
+      $("#adv-lang").onchange = refreshEstimate;
+      var placeMap = null;
+      mountPlaceMap($("#adv-map"), {
+        lat: wiz.place ? wiz.place.lat : null, lng: wiz.place ? wiz.place.lng : null,
+        radiusKm: wiz.radiusKm, showRadius: true,
+        onChange: function (v) {
+          var moved = !wiz.place || Math.abs(v.lat - wiz.place.lat) > 1e-9 || Math.abs(v.lng - wiz.place.lng) > 1e-9 || v.radiusKm !== wiz.radiusKm;
+          wiz.place = { lat: v.lat, lng: v.lng }; wiz.radiusKm = v.radiusKm;
+          if (moved && wiz.placeConfirmed) { wiz.placeConfirmed = false; var st = $("#adv-place-state"); if (st) st.textContent = ""; refreshEstimate(); }
+        }
+      }).then(function (m) { placeMap = m; }).catch(function () {});
+      $("#adv-radius").oninput = function () {
+        wiz.radiusKm = Number(this.value) || 25;
+        $("#adv-radius-val").textContent = wiz.radiusKm + " " + t("adKm");
+        if (placeMap) placeMap.setRadius(wiz.radiusKm);
+      };
+      function doPlaceSearch() {
+        var q = $("#adv-place-q").value.trim(); if (q.length < 2) return;
+        api("/api/geo/search?q=" + encodeURIComponent(q)).then(function (d) {
+          var box = $("#adv-place-results");
+          box.innerHTML = (d.results || []).map(function (r, i) {
+            return '<button class="link-btn adv-place-hit" data-i="' + i + '" type="button" style="display:block;text-align:inherit;padding:6px 0">📍 ' + esc(r.name) + "</button>";
+          }).join("");
+          $$(".adv-place-hit", box).forEach(function (b) { b.onclick = function () {
+            var r = d.results[Number(b.getAttribute("data-i"))];
+            if (placeMap && r) placeMap.setPoint(r.lat, r.lng);
+            box.innerHTML = "";
+          }; });
+        }).catch(function () {});
+      }
+      $("#adv-place-search").onclick = doPlaceSearch;
+      $("#adv-place-q").onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); doPlaceSearch(); } };
+      $("#adv-confirm-place").onclick = function () {
+        if (placeMap) { var v = placeMap.value(); wiz.place = { lat: v.lat, lng: v.lng }; wiz.radiusKm = v.radiusKm; }
+        wiz.placeConfirmed = true;
+        $("#adv-place-state").textContent = "✓ " + t("adPlaceConfirmed");
+        refreshEstimate();
+      };
+      refreshEstimate();
+    }
+    if (wiz.step === 3) {
+      $("#adv-place").value = wiz.placement;
+      $$('input[name="adv-mode"]', page).forEach(function (r) { r.onchange = function () {
+        if (r.value === "custom") wiz.mode = "custom"; else { wiz.mode = "package"; wiz.package_id = r.value.slice(4); }
+        draw();
+      }; });
+      $("#adv-place").onchange = function () { wiz.placement = this.value; wiz.mode = "custom"; draw(); };
+      $("#adv-days").onchange = function () { wiz.days = Math.min(365, Math.max(4, Number(this.value) || 7)); wiz.mode = "custom"; draw(); };
+      function refreshBudgetEstimate() {
+        var el = $("#adv-budget-est"); if (!el || !wiz.place) return;
+        var bb = budget();
+        api("/api/ads/estimate", { method: "POST", body: { target_interests: wiz.interests, target_lang: wiz.lang || null,
+            target_lat: wiz.place.lat, target_lng: wiz.place.lng, target_radius_km: wiz.radiusKm,
+            placement: bb.placement, daily_budget: bb.daily } })
+          .then(function (d) {
+            wiz.estimate = d; wiz.budgetEstimate = d.budget_estimate;
+            var e2 = $("#adv-budget-est"); if (!e2 || !d.budget_estimate) return;
+            e2.innerHTML = esc(t("adReach")) + ": <b>" + d.matched_users + "</b> • " +
+              esc(t("adEstViews")) + ": <b>" + d.budget_estimate.impressions_per_day.low + "–" + d.budget_estimate.impressions_per_day.high + "</b> • " +
+              esc(t("adEstVisits")) + ": <b>" + d.budget_estimate.visits_per_day.low + "–" + d.budget_estimate.visits_per_day.high + "</b>";
+          }).catch(function () {});
+      }
+      $("#adv-daily").onchange = function () { wiz.dailyBudget = Math.max(30, Number(this.value) || 50); wiz.mode = "custom"; draw(); };
+      refreshBudgetEstimate();
+    }
+    if (wiz.step === 4) {
+      ["adv-title", "adv-body", "adv-link"].forEach(function (id) {
+        $("#" + id).oninput = function () {
+          wiz.title = $("#adv-title").value; wiz.body = $("#adv-body").value; wiz.link = $("#adv-link").value;
+          $("#adv-previews").innerHTML = previewHtml("feed") + previewHtml("sidebar");
+        };
+      });
+      $("#adv-cta").onchange = function () { wiz.cta = this.value; $("#adv-previews").innerHTML = previewHtml("feed") + previewHtml("sidebar"); };
+      $("#adv-image").onchange = async function () {
+        var f = this.files && this.files[0]; if (!f) return;
+        try { wiz.image = await compressImage(f); $("#adv-previews").innerHTML = previewHtml("feed") + previewHtml("sidebar"); } catch (e) { toast(e.message); }
+      };
+    }
+    var back = $("#adv-back"); if (back) back.onclick = function () { wiz.step--; draw(); };
+    var next = $("#adv-next"); if (next) next.onclick = function () {
+      if (wiz.step === 2 && !wiz.placeConfirmed) { toast(t("adPlaceRequired")); return; }
+      wiz.step++; draw();
+    };
+    var create = $("#adv-create");
+    if (create) create.onclick = async function () {
+      var err = $("#adv-err"); err.textContent = ""; create.disabled = true;
+      var body = { objective: wiz.objective, cta_label: wiz.cta, title: wiz.title.trim(), body: wiz.body.trim(), link_url: wiz.link.trim(),
+        target_interests: wiz.interests, target_lang: wiz.lang || null, target_lat: wiz.place.lat, target_lng: wiz.place.lng, target_radius_km: wiz.radiusKm };
+      if (wiz.mode === "package") body.package_id = wiz.package_id; else { body.placement = wiz.placement; body.days = wiz.days; body.daily_budget = wiz.dailyBudget; }
+      if (wiz.image) body.image = wiz.image;
+      try { await api("/api/ads", { method: "POST", body: body }); toast(t("adCreated")); renderAdvertise(); }
+      catch (e) { create.disabled = false; err.textContent = e.message; }
+    };
+  }
+  draw();
+}
+function myAdHtml(ad, cfg) {
+  var canPay = !ad.paid && (ad.status === "pending_payment" || ad.status === "pending_review");
+  return '<div class="adv-mine-card" data-my-ad="' + ad.id + '">' +
+    (ad.image_url ? '<img class="ad-img" src="' + escAttr(ad.image_url) + '" alt="">' : "") +
+    '<div class="bold">' + esc(ad.title) + '</div><div class="muted small">' +
+    esc(objectiveLabel(ad.objective)) + " • " + esc(placementLabel(ad.placement)) + " • " + (ad.package_days || "") + " " + esc(t("adDays")) + " • " + (ad.price || "") + " " + esc(t("egp")) +
+    " • " + esc(adStatusLabel(ad)) + (ad.paid ? " • " + esc(t("adPaid")) : "") +
+    (ad.ends_at ? " • " + esc(t("adEndsAt")) + " " + esc(fmtDate(ad.ends_at)) : "") + "</div>" +
+    '<div class="muted small">' + (ad.impressions || 0) + " " + esc(t("adImpressions")) + " • " + (ad.clicks || 0) + " " + esc(t("adClicks")) + "</div>" +
+    (ad.review_note ? '<div class="err-msg">' + esc(t("adReviewNote")) + ": " + esc(ad.review_note) + "</div>" : "") +
+    (canPay && cfg.paymob ? '<button class="btn-accent adv-pay" data-id="' + ad.id + '">' + esc(t("adPayNow")) + "</button>" : "") +
+    (canPay && !cfg.paymob ? '<div class="muted small">' + esc(t("adPayUnavailable")) + "</div>" : "") +
+    (canPay && cfg.instapay ? '<div class="muted small">' + esc(t("adInstapayPay")) + ' <b dir="ltr">' + esc(cfg.instapay.handle) + "</b>" +
+      (cfg.instapay.name ? " (" + esc(cfg.instapay.name) + ")" : "") + '</div><label class="adv-proof">' + esc(t("adProofUpload")) +
+      '<input type="file" accept="image/*" class="adv-proof-file" data-id="' + ad.id + '"></label>' : "") +
+    (!(ad.status === "approved" && ad.active) ? '<button class="link-btn adv-del" data-id="' + ad.id + '">' + esc(t("adDelete")) + "</button>" : "") +
+    "</div>";
+}
+function bindMyAds(cfg) {
+  $$(".adv-pay").forEach(function (b) {
+    b.onclick = function () {
+      b.disabled = true;
+      api("/api/ads/" + b.getAttribute("data-id") + "/pay", { method: "POST" })
+        .then(function (d) { location.href = d.checkout_url; })
+        .catch(function (e) { b.disabled = false; toast(e.message); });
+    };
+  });
+  $$(".adv-proof-file").forEach(function (inp) {
+    inp.onchange = async function () {
+      var f = inp.files && inp.files[0]; if (!f) return;
+      try {
+        var uri = await compressImage(f);
+        await api("/api/ads/" + inp.getAttribute("data-id") + "/proof", { method: "POST", body: { proof: uri } });
+        renderAdvertise();
+      } catch (e) { toast(e.message); }
+    };
+  });
+  $$(".adv-del").forEach(function (b) {
+    b.onclick = function () {
+      api("/api/ads/" + b.getAttribute("data-id"), { method: "DELETE" })
+        .then(function () { renderAdvertise(); }).catch(function (e) { toast(e.message); });
+    };
+  });
+}
+
 /* ---------- render dispatcher ---------- */
 function render() {
   destroyPet3D();
@@ -4571,6 +4985,7 @@ function render() {
   else if (state.view === "myAnalytics") renderMyAnalytics();
   else if (state.view === "tools") renderTools();
   else if (state.view === "ai") renderAi();
+  else if (state.view === "advertise") renderAdvertise();
   else if (state.view === "post") renderPost(state.viewParam);
   else renderHome();
   if (state.composeOpen) renderComposeModal();

@@ -28,6 +28,7 @@ import { PETS_ENABLED, PET_TYPES, PET_FEED_OTHER_COOLDOWN_MS, PET_OWN_ACTION_COO
 import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
 import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, sendReminderEmail, mailConfigured } from './lib/mail.js';
 import { vapidConfig, pushConfigured, validateSubscription, sendPushToAll } from './lib/push.js';
+import { paymobConfig, createPaymobCheckout, verifyPaymobWebhook } from './lib/paymob.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -139,9 +140,9 @@ const COMMUNITY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_HANDLE_RE = /^[a-z0-9_]{3,24}$/;
 const COMPANY_SIZES = ['1-10', '11-50', '51-200', '201-1000', '1000+'];
 const JOB_TYPES = ['full-time', 'part-time', 'remote', 'freelance'];
-const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote', 'admin_report', 'admin_verification', 'admin_company_verification', 'pet_feed'];
+const NOTIFICATION_TYPES = ['like', 'reaction', 'comment', 'reply', 'follow', 'mention', 'quote', 'admin_report', 'admin_verification', 'admin_company_verification', 'pet_feed', 'admin_ad_request'];
 // Admin-targeted notification types (alerts for admins/moderators).
-const ADMIN_NOTIFICATION_TYPES = ['admin_report', 'admin_verification', 'admin_company_verification'];
+const ADMIN_NOTIFICATION_TYPES = ['admin_report', 'admin_verification', 'admin_company_verification', 'admin_ad_request'];
 const GMAIL_RE = /^[^\s@]+@gmail\.com$/i;
 // The platform's own official account signs in with its @coders.local
 // email (seed accounts have no Gmail). It still needs a password set
@@ -168,7 +169,7 @@ app.use((req, res, next) => {
   // Framing + CSP (audit medium): the app has inline scripts/styles, so
   // 'unsafe-inline' stays for now — documented, not ideal.
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
   next();
 });
 
@@ -1836,7 +1837,7 @@ app.get('/api/profile/:handle', optionalAuth, requireOnboardedOrGuest, async (re
 
 app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { name, bio, location, website, birthDate, gender, discoverableByEmail, avatar_visibility, cover_visibility, handle } = req.body || {};
+    const { name, bio, location, website, birthDate, gender, discoverableByEmail, avatar_visibility, cover_visibility, handle, geo_lat, geo_lng, geo_label } = req.body || {};
     const patch = {};
     // Username change (edit profile): at most once per 30 days, enforced
     // here from users.username_changed_at — the client only shows the
@@ -1901,6 +1902,19 @@ app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
       patch.gender = gender || null;
     }
     if (discoverableByEmail !== undefined) patch.discoverable_by_email = !!discoverableByEmail;
+    // Optional private location for place-targeted ads. Only stored
+    // when the user explicitly picks a point in their profile; never
+    // shown to anyone else (stripped from publicUser). Sending nulls
+    // clears it.
+    if (geo_lat !== undefined || geo_lng !== undefined) {
+      if (geo_lat == null && geo_lng == null) { patch.geo_lat = null; patch.geo_lng = null; patch.geo_label = null; }
+      else {
+        const la = Number(geo_lat), ln = Number(geo_lng);
+        if (!Number.isFinite(la) || !Number.isFinite(ln) || la < -90 || la > 90 || ln < -180 || ln > 180) return bad(res, 400, 'invalid location point');
+        patch.geo_lat = Math.round(la * 1e5) / 1e5; patch.geo_lng = Math.round(ln * 1e5) / 1e5;
+        patch.geo_label = geo_label ? String(geo_label).trim().slice(0, 80) : null;
+      }
+    }
     if (avatar_visibility !== undefined) {
       if (typeof avatar_visibility !== 'string' || normalizePhotoVisibility(avatar_visibility) !== avatar_visibility) return bad(res, 400, 'invalid avatar visibility');
       patch.avatar_visibility = avatar_visibility;
@@ -1922,6 +1936,8 @@ app.post('/api/profile', requireAuth, requireOnboarded, async (req, res) => {
       if ((patch.avatar_visibility !== undefined || patch.cover_visibility !== undefined) && /avatar_visibility|cover_visibility/.test(e.message || '')) {
         const { avatar_visibility: _av, cover_visibility: _cv, ...rest } = patch;
         user = await db.updateUser(req.user.id, rest);
+      } else if ((patch.geo_lat !== undefined) && /geo_lat|geo_lng|geo_label/.test(e.message || '')) {
+        return bad(res, 400, 'location is not available yet');
       } else throw e;
     }
     res.json({ user: privateUser(user) });
@@ -2736,6 +2752,501 @@ app.post('/api/admin/companies/:id/reject-verification', requireAuth, requireOnb
   const updated = await db.clearCompanyVerificationRequest(c.id);
   audit(req, 'company_verification_reject', 'company', c.id, { handle: c.handle });
   res.json({ company: publicCompany(updated) });
+});
+
+
+// ---- sponsored ads (sidebar + in-feed) ----
+// Two sources share one table: house ads the admin creates directly
+// (status 'approved' at once), and self-serve ads a signed-in user
+// creates in «أعلن معانا». Payment is confirmed automatically by the
+// Paymob webhook (HMAC-verified) and the ad then activates by itself
+// for the package duration — provided its content passed admin review.
+// Review happens before anything shows: pay first or review first, the
+// second of the two flips it live with no extra step. InstaPay proof
+// upload stays as a manual fallback (one admin tap confirms + reviews).
+// Prices are PROPOSED defaults (EGP) — Rafiq sets the real ones; they
+// live here in one place so changing them is a one-line edit.
+// Rafiq's floor (2026-12-20): minimum 30 EGP/day, minimum 4 days,
+// budget open-ended above that — paying more buys priority/frequency.
+export const AD_MIN_DAILY_BUDGET = 30;
+export const AD_MIN_DAYS = 4;
+export const AD_PACKAGES = [
+  { id: 'sidebar-7', placement: 'sidebar', days: 7, price: 210 },
+  { id: 'sidebar-30', placement: 'sidebar', days: 30, price: 900 },
+  { id: 'feed-7', placement: 'feed', days: 7, price: 280 },
+  { id: 'feed-30', placement: 'feed', days: 30, price: 1200 },
+  { id: 'both-7', placement: 'both', days: 7, price: 350 },
+  { id: 'both-30', placement: 'both', days: 30, price: 1500 },
+];
+const AD_PLACEMENTS = ['sidebar', 'feed', 'both'];
+export const AD_OBJECTIVES = ['traffic', 'whatsapp', 'followers'];
+export const AD_CTAS = ['visit', 'whatsapp', 'follow', 'learn', 'signup'];
+export const AD_DAILY_RATES = { sidebar: 30, feed: 40, both: 50 };
+export const AD_RADIUS_MIN_KM = 1;
+export const AD_RADIUS_MAX_KM = 300;
+export function haversineKm(lat1, lng1, lat2, lng2) {
+  const R = 6371, rad = (d) => d * Math.PI / 180;
+  const dLat = rad(lat2 - lat1), dLng = rad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+// Budget -> estimated daily impressions/visits. Honest model, stated
+// in the UI: it is tied to the REAL matched audience inside the
+// circle. A higher daily budget buys a bigger share of that
+// audience's daily ad slots (full share at 3x the placement's base
+// daily rate); impressions assume 1-3 ad views per matched user per
+// day by placement, visits assume a 1-3% click rate. It is an
+// estimate range, never a promise — with zero matched users it is 0.
+export function estimateAdReach({ matched, placement, dailyBudget }) {
+  const rate = AD_DAILY_RATES[placement] || AD_DAILY_RATES.feed;
+  const budget = Number(dailyBudget) || rate;
+  const share = Math.min(1, Math.max(0.05, budget / (rate * 3)));
+  const viewsPerUser = placement === 'sidebar' ? 1 : placement === 'both' ? 3 : 2;
+  const impressionsHigh = Math.round((Number(matched) || 0) * viewsPerUser * share);
+  const impressionsLow = Math.round(impressionsHigh * 0.5);
+  return {
+    daily_budget: budget, placement, share: Math.round(share * 100) / 100,
+    impressions_per_day: { low: impressionsLow, high: impressionsHigh },
+    visits_per_day: { low: Math.round(impressionsLow * 0.01), high: Math.round(impressionsHigh * 0.03) },
+    basis: 'matched_users_in_circle_x_budget_share',
+  };
+}
+function validGeoPoint(lat, lng) {
+  if (lat == null || lng == null || lat === '' || lng === '') return false;
+  return Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+    && Number(lat) >= -90 && Number(lat) <= 90 && Number(lng) >= -180 && Number(lng) <= 180;
+}
+function adImageUrl(ad) {
+  if (!ad.image) return null;
+  if (/^https:\/\//i.test(ad.image)) return ad.image;
+  // Uploaded image: served by id (cached), never inline base64 in lists.
+  let h = 0; const str = String(ad.image);
+  for (let i = 0; i < Math.min(str.length, 4096); i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+  return `/api/ad-image/${ad.id}?v=${(h >>> 0).toString(36)}`;
+}
+function publicAd(ad) {
+  return {
+    id: ad.id, title: ad.title, body: ad.body || '', placement: ad.placement,
+    image_url: adImageUrl(ad), click_url: `/api/ads/${ad.id}/click`, objective: ad.objective || 'traffic', cta_label: ad.cta_label || 'visit',
+  };
+}
+function adminAd(ad) {
+  const { image, payment_proof, ...rest } = ad;
+  return {
+    ...rest, image_url: adImageUrl(ad),
+    has_proof: !!payment_proof,
+    proof_url: payment_proof ? `/api/admin/ads/${ad.id}/proof` : null,
+  };
+}
+// Shared validation for admin-created and self-serve ads. Returns
+// { error } or { fields } with only the columns the caller may set.
+function validateAdFields(body, { partial = false } = {}) {
+  const b = body || {};
+  const fields = {};
+  const has = (k) => Object.prototype.hasOwnProperty.call(b, k);
+  if (!partial || has('title')) {
+    const title = String(b.title || '').trim();
+    if (title.length < 1 || title.length > 100) return { error: 'title is required (1-100 characters)' };
+    fields.title = title;
+  }
+  if (has('body')) {
+    const text = String(b.body || '').trim();
+    if (text.length > 300) return { error: 'body is too long (300 characters max)' };
+    fields.body = text;
+  } else if (!partial) fields.body = '';
+  if (!partial || has('link_url')) {
+    const link = String(b.link_url || '').trim();
+    if (!isSafeHttpUrl(link) || link.length > 500) return { error: 'link_url must start with http:// or https://' };
+    fields.link_url = link;
+  }
+  if (!partial || has('placement')) {
+    if (!AD_PLACEMENTS.includes(b.placement)) return { error: 'placement must be sidebar, feed or both' };
+    fields.placement = b.placement;
+  }
+  if (has('objective')) {
+    if (!AD_OBJECTIVES.includes(b.objective || 'traffic')) return { error: 'objective must be traffic, whatsapp or followers' };
+    fields.objective = b.objective || 'traffic';
+  } else if (!partial) fields.objective = 'traffic';
+  if (has('cta_label')) {
+    if (!AD_CTAS.includes(b.cta_label || 'visit')) return { error: 'cta_label is not supported' };
+    fields.cta_label = b.cta_label || 'visit';
+  } else if (!partial) fields.cta_label = 'visit';
+  if (has('image')) {
+    const image = b.image == null ? '' : String(b.image).trim();
+    if (!image) fields.image = null;
+    else if (/^https:\/\//i.test(image) && image.length <= 500) fields.image = image;
+    else if (validImageDataUri(image)) fields.image = image;
+    else return { error: 'image must be an uploaded image or an https:// URL' };
+  } else if (!partial) fields.image = null;
+  for (const k of ['starts_at', 'ends_at']) {
+    if (has(k)) {
+      if (b[k] == null || b[k] === '') fields[k] = null;
+      else {
+        const t = Date.parse(b[k]);
+        if (Number.isNaN(t)) return { error: `${k} must be a valid date` };
+        fields[k] = new Date(t).toISOString();
+      }
+    } else if (!partial) fields[k] = null;
+  }
+  if (fields.starts_at && fields.ends_at && Date.parse(fields.ends_at) <= Date.parse(fields.starts_at)) {
+    return { error: 'ends_at must be after starts_at' };
+  }
+  if (has('active')) fields.active = !!b.active;
+  // Targeting — only what the site actually knows: the interests picked
+  // at onboarding, the saved UI language, verified badge, account age.
+  if (has('target_interests')) {
+    if (!Array.isArray(b.target_interests)) return { error: 'target_interests must be a list' };
+    fields.target_interests = [...new Set(b.target_interests.filter((i) => ALL_INTERESTS.includes(i)))].slice(0, 8);
+  } else if (!partial) fields.target_interests = [];
+  if (has('target_lang')) {
+    if (b.target_lang != null && !['ar', 'en'].includes(b.target_lang)) return { error: 'target_lang must be ar, en or null' };
+    fields.target_lang = b.target_lang || null;
+  } else if (!partial) fields.target_lang = null;
+  // Place targeting (Rafiq 2026-12-20): no 'all' / 'verified' audience
+  // choice for advertisers. A self-serve ad MUST carry a confirmed map
+  // pin + circle radius; only house (admin) ads reach everyone. The
+  // legacy target_audience column is pinned to 'all' and ignored.
+  fields.target_audience = 'all';
+  if (has('target_lat') || has('target_lng') || has('target_radius_km')) {
+    if (b.target_lat == null && b.target_lng == null && b.target_radius_km == null) {
+      fields.target_lat = null; fields.target_lng = null; fields.target_radius_km = null;
+    } else {
+      if (!validGeoPoint(b.target_lat, b.target_lng)) return { error: 'confirm the ad location pin on the map' };
+      const radius = Number(b.target_radius_km);
+      if (!Number.isFinite(radius) || radius < AD_RADIUS_MIN_KM || radius > AD_RADIUS_MAX_KM) {
+        return { error: `circle radius must be ${AD_RADIUS_MIN_KM}-${AD_RADIUS_MAX_KM} km` };
+      }
+      fields.target_lat = Math.round(Number(b.target_lat) * 1e5) / 1e5;
+      fields.target_lng = Math.round(Number(b.target_lng) * 1e5) / 1e5;
+      fields.target_radius_km = Math.round(radius * 10) / 10;
+    }
+  } else if (!partial) { fields.target_lat = null; fields.target_lng = null; fields.target_radius_km = null; }
+  if (fields.objective === 'whatsapp' && fields.link_url && !/^https:\/\/(wa\.me|api\.whatsapp\.com)\//i.test(fields.link_url)) {
+    return { error: 'whatsapp objective needs a wa.me link' };
+  }
+  return { fields };
+}
+async function adMatchesViewer(ad, viewer) {
+  // House ads (created by the admin, advertiser_id null) are the ONLY
+  // ads that reach everyone, guests included.
+  if (!ad.advertiser_id) return true;
+  // Advertiser ads are place-targeted only: the viewer must be signed
+  // in, must have explicitly saved a location point, and that point
+  // must fall inside the advertiser's confirmed circle.
+  if (!viewer || !validGeoPoint(ad.target_lat, ad.target_lng) || !validGeoPoint(viewer.geo_lat, viewer.geo_lng)) return false;
+  const radius = Number(ad.target_radius_km);
+  if (!Number.isFinite(radius) || radius <= 0) return false;
+  if (haversineKm(Number(ad.target_lat), Number(ad.target_lng), Number(viewer.geo_lat), Number(viewer.geo_lng)) > radius) return false;
+  const interests = Array.isArray(ad.target_interests) ? ad.target_interests : [];
+  if (ad.target_lang) {
+    const prefs = await db.getPreferences(viewer.id).catch(() => null);
+    if ((prefs?.lang || 'ar') !== ad.target_lang) return false;
+  }
+  if (interests.length) {
+    const mine = await db.listInterests(viewer.id).catch(() => []);
+    if (!interests.some((i) => mine.includes(i))) return false;
+  }
+  return true;
+}
+// Public: active, in-window, approved ads split by placement. Fail-soft
+// to empty lists so the site never breaks if the migration has not run.
+app.get('/api/ads', optionalAuth, async (req, res) => {
+  try {
+    const rows = await db.listActiveAds(new Date().toISOString());
+    const approved = rows.filter((a) => (a.status || 'approved') === 'approved');
+    const matched = [];
+    for (const ad of approved) if (await adMatchesViewer(ad, req.user || null)) matched.push(ad);
+    // Priority: a higher daily budget earns more frequent slots for
+    // the same audience (weight ~ sqrt(daily/30), capped at 5 slots;
+    // house ads get one slot). Interleaved so slots rotate in feed.
+    const weight = (a) => a.advertiser_id
+      ? Math.min(5, Math.max(1, Math.round(Math.sqrt((Number(a.daily_budget) || AD_MIN_DAILY_BUDGET) / AD_MIN_DAILY_BUDGET))))
+      : 1;
+    const pick = (place) => {
+      const pool = matched.filter((a) => a.placement === place || a.placement === 'both')
+        .sort((x, y) => weight(y) - weight(x) || y.id - x.id)
+        .map((a) => ({ ad: a, left: weight(a) }));
+      const out = [];
+      while (out.length < 10 && pool.some((x) => x.left > 0)) {
+        for (const x of pool) { if (x.left > 0 && out.length < 10) { out.push(publicAd(x.ad)); x.left -= 1; } }
+      }
+      return out;
+    };
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.json({ sidebar: pick('sidebar'), feed: pick('feed') });
+  } catch (e) { console.error('[ads]', e.message); res.json({ sidebar: [], feed: [] }); }
+});
+app.post('/api/ads/:id/impression', async (req, res) => {
+  try {
+    const ad = await db.getAdById(req.params.id);
+    if (ad && ad.active && (ad.status || 'approved') === 'approved') await db.incrementAdStat(ad.id, 'impressions');
+  } catch (e) { console.error('[ads]', e.message); }
+  res.json({ ok: true });
+});
+app.get('/api/ads/:id/click', async (req, res) => {
+  const ad = await db.getAdById(req.params.id).catch(() => null);
+  if (!ad || !isSafeHttpUrl(ad.link_url)) return bad(res, 404, 'ad not found');
+  try { await db.incrementAdStat(ad.id, 'clicks'); } catch (e) { console.error('[ads]', e.message); }
+  res.redirect(302, ad.link_url);
+});
+app.get('/api/ad-image/:id', async (req, res) => {
+  const ad = await db.getAdById(req.params.id).catch(() => null);
+  if (!ad || !ad.image || !serveDataUriImage(ad.image, res)) return res.status(404).json({ error: 'ad image not found' });
+});
+
+// ---- place search for the ad map pin (built-in Egyptian places +
+// Nominatim/OpenStreetMap, proxied server-side with cache + throttle
+// to respect its usage policy: max ~1 request/second, real UA) ----
+export const EG_PLACES = [
+  ['القاهرة', 30.0444, 31.2357], ['الجيزة', 30.0131, 31.2089], ['الإسكندرية', 31.2001, 29.9187],
+  ['المنيا', 28.1099, 30.7503], ['أبو قرقاص', 27.9333, 30.8333], ['ملوي', 27.7333, 30.8500],
+  ['أسيوط', 27.1783, 31.1859], ['سوهاج', 26.5570, 31.6948], ['قنا', 26.1551, 32.7160],
+  ['الأقصر', 25.6872, 32.6396], ['أسوان', 24.0889, 32.8998], ['بني سويف', 29.0661, 31.0994],
+  ['الفيوم', 29.3084, 30.8428], ['المنصورة', 31.0409, 31.3785], ['طنطا', 30.7865, 31.0004],
+  ['الزقازيق', 30.5877, 31.5020], ['بنها', 30.4667, 31.1833], ['شبين الكوم', 30.5549, 31.0076],
+  ['دمنهور', 31.0341, 30.4682], ['كفر الشيخ', 31.1107, 30.9388], ['دمياط', 31.4175, 31.8144],
+  ['بورسعيد', 31.2653, 32.3019], ['الإسماعيلية', 30.5965, 32.2715], ['السويس', 29.9668, 32.5498],
+  ['العريش', 31.1313, 33.7984], ['الغردقة', 27.2579, 33.8116], ['شرم الشيخ', 27.9158, 34.3310],
+  ['مطروح', 31.3543, 27.2373], ['الوادي الجديد', 25.5455, 28.9644], ['6 أكتوبر', 29.9765, 30.9416],
+  ['العاصمة الإدارية', 30.0131, 31.7425], ['حلوان', 29.8414, 31.3008], ['شبرا الخيمة', 30.1286, 31.2422],
+  ['المحلة الكبرى', 30.9706, 31.1669], ['مصر', 26.8206, 30.8025],
+];
+const geoCache = new Map();
+let geoLastFetch = 0;
+app.get('/api/geo/search', requireAuth, requireOnboarded, async (req, res) => {
+  const q = String(req.query.q || '').trim().slice(0, 80);
+  if (q.length < 2) return res.json({ results: [] });
+  const norm = (x) => x.replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').toLowerCase();
+  const local = EG_PLACES.filter(([name]) => norm(name).includes(norm(q)) || norm(q).includes(norm(name)))
+    .map(([name, lat, lng]) => ({ name, lat, lng, source: 'local' }));
+  if (local.length) return res.json({ results: local.slice(0, 5) });
+  const key = norm(q);
+  if (geoCache.has(key)) return res.json({ results: geoCache.get(key) });
+  try {
+    const wait = Math.max(0, geoLastFetch + 1100 - Date.now());
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    geoLastFetch = Date.now();
+    const base = process.env.NOMINATIM_BASE_URL || 'https://nominatim.openstreetmap.org';
+    const url = `${base}/search?format=jsonv2&limit=5&accept-language=ar&countrycodes=eg&q=${encodeURIComponent(q)}`;
+    const r = await fetch(url, { headers: { 'User-Agent': 'Coders/1.0 (https://codersapp.site)', Accept: 'application/json' }, signal: AbortSignal.timeout(6000) });
+    if (!r.ok) throw new Error(`nominatim ${r.status}`);
+    const rows = await r.json();
+    const results = (Array.isArray(rows) ? rows : []).map((x) => ({
+      name: String(x.display_name || '').split(',').slice(0, 3).join('،'),
+      lat: Number(x.lat), lng: Number(x.lon), source: 'nominatim',
+    })).filter((x) => validGeoPoint(x.lat, x.lng));
+    geoCache.set(key, results);
+    res.json({ results });
+  } catch (e) { console.error('[geo]', e.message); res.json({ results: [] }); }
+});
+
+// Self-serve («أعلن معانا»): packages + where to pay. The InstaPay
+// destination comes from env (INSTAPAY_HANDLE / INSTAPAY_NAME) — never
+// hardcoded, and null until Rafiq sets his own.
+app.get('/api/ads/config', requireAuth, requireOnboarded, (req, res) => {
+  res.json({
+    packages: AD_PACKAGES, objectives: AD_OBJECTIVES, ctas: AD_CTAS, daily_rates: AD_DAILY_RATES, radius_km: { min: AD_RADIUS_MIN_KM, max: AD_RADIUS_MAX_KM }, min_daily_budget: AD_MIN_DAILY_BUDGET, min_days: AD_MIN_DAYS,
+    interests: ALL_INTERESTS,
+    paymob: paymobConfig().configured,
+    instapay: process.env.INSTAPAY_HANDLE
+      ? { handle: process.env.INSTAPAY_HANDLE, name: process.env.INSTAPAY_NAME || null }
+      : null,
+  });
+});
+app.post('/api/ads/estimate', requireAuth, requireOnboarded, async (req, res) => {
+  const interests = Array.isArray(req.body?.target_interests) ? req.body.target_interests.filter((i) => ALL_INTERESTS.includes(i)) : [];
+  const lang = ['ar', 'en'].includes(req.body?.target_lang) ? req.body.target_lang : null;
+  const lat = req.body?.target_lat, lng = req.body?.target_lng, radius = Number(req.body?.target_radius_km);
+  if (!validGeoPoint(lat, lng) || !Number.isFinite(radius) || radius < AD_RADIUS_MIN_KM || radius > AD_RADIUS_MAX_KM) {
+    return bad(res, 400, 'confirm the ad location pin and circle radius first');
+  }
+  try {
+    const rows = await db.adAudienceRows();
+    const located = rows.filter((u) => validGeoPoint(u.geo_lat, u.geo_lng));
+    const matched = located.filter((u) => haversineKm(Number(lat), Number(lng), Number(u.geo_lat), Number(u.geo_lng)) <= radius
+      && (!interests.length || interests.some((i) => u.interests.includes(i)))
+      && (!lang || u.lang === lang));
+    const placement = AD_PLACEMENTS.includes(req.body?.placement) ? req.body.placement : 'feed';
+    const dailyBudget = Number(req.body?.daily_budget) || null;
+    res.json({ matched_users: matched.length, located_users: located.length, total_users: rows.length,
+      basis: 'registered_users_with_saved_location',
+      budget_estimate: dailyBudget ? estimateAdReach({ matched: matched.length, placement, dailyBudget }) : null });
+  } catch (e) { console.error('[ads estimate]', e.message); res.json({ matched_users: null, located_users: null, total_users: null, basis: 'unavailable' }); }
+});
+app.get('/api/ads/mine', requireAuth, requireOnboarded, async (req, res) => {
+  const rows = await db.listAds();
+  res.json({ ads: rows.filter((a) => Number(a.advertiser_id) === Number(req.user.id)).map(adminAd) });
+});
+app.post('/api/ads', requireAuth, requireOnboarded, async (req, res) => {
+  let pkg = AD_PACKAGES.find((p) => p.id === String(req.body?.package_id || ''));
+  if (!pkg) {
+    const placement = AD_PLACEMENTS.includes(req.body?.placement) ? req.body.placement : null;
+    const days = Math.floor(Number(req.body?.days));
+    if (!placement || !(days >= AD_MIN_DAYS && days <= 365)) return bad(res, 400, `choose a package or a placement with at least ${AD_MIN_DAYS} days`);
+    const dailyBudget = req.body?.daily_budget == null ? AD_DAILY_RATES[placement] : Number(req.body.daily_budget);
+    if (!Number.isFinite(dailyBudget) || dailyBudget < AD_MIN_DAILY_BUDGET) return bad(res, 400, `daily budget starts at ${AD_MIN_DAILY_BUDGET} EGP`);
+    pkg = { id: `custom-${placement}-${days}-${dailyBudget}`, placement, days, price: Math.round(dailyBudget * days), daily_budget: dailyBudget };
+  }
+  const { error, fields } = validateAdFields({ ...req.body, placement: pkg.placement });
+  if (error) return bad(res, 400, error);
+  if (!validGeoPoint(fields.target_lat, fields.target_lng) || !fields.target_radius_km) {
+    return bad(res, 400, 'confirm the ad location pin and circle radius on the map first');
+  }
+  const ad = await db.createAd({
+    ...fields, active: false, status: 'pending_review',
+    advertiser_id: req.user.id, created_by: req.user.id,
+    package_id: pkg.id, package_days: pkg.days, price: pkg.price, daily_budget: pkg.daily_budget || Math.round((pkg.price / pkg.days) * 100) / 100,
+    starts_at: null, ends_at: null, paid: false,
+    paymob_txn_id: null, paymob_order_id: null,
+    payment_proof: null, payment_ref: null, review_note: null,
+  });
+  await notifyAdmins('admin_ad_request', req.user.id, ['admin'], { targetId: ad.id });
+  audit(req, 'ad_request_create', 'ad', ad.id, { package_id: pkg.id, price: pkg.price });
+  res.status(201).json({ ad: adminAd(ad) });
+});
+// Advertiser uploads InstaPay proof -> waits for the admin's one-tap
+// payment confirmation + content review.
+app.post('/api/ads/:id/proof', requireAuth, requireOnboarded, async (req, res) => {
+  const ad = await db.getAdById(req.params.id);
+  if (!ad || Number(ad.advertiser_id) !== Number(req.user.id)) return bad(res, 404, 'ad not found');
+  if (!['pending_payment', 'pending_review', 'rejected'].includes(ad.status) || ad.paid) return bad(res, 400, 'this ad is not waiting for payment proof');
+  const proof = String(req.body?.proof || '');
+  if (!validImageDataUri(proof)) return bad(res, 400, 'upload a screenshot of the InstaPay payment');
+  const ref = String(req.body?.payment_ref || '').trim().slice(0, 100);
+  const updated = await db.updateAd(ad.id, { payment_proof: proof, payment_ref: ref || null, status: 'pending_review', review_note: null });
+  await notifyAdmins('admin_ad_request', req.user.id, ['admin'], { targetId: ad.id });
+  res.json({ ad: adminAd(updated) });
+});
+app.delete('/api/ads/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const ad = await db.getAdById(req.params.id);
+  if (!ad || Number(ad.advertiser_id) !== Number(req.user.id)) return bad(res, 404, 'ad not found');
+  if (ad.status === 'approved' && ad.active) return bad(res, 400, 'a running ad cannot be deleted — ask the admin to stop it');
+  await db.deleteAd(ad.id);
+  res.json({ ok: true });
+});
+
+// Paymob checkout for a self-serve ad. Returns the hosted checkout URL;
+// payment itself is confirmed only by the webhook below.
+app.post('/api/ads/:id/pay', requireAuth, requireOnboarded, async (req, res) => {
+  const ad = await db.getAdById(req.params.id);
+  if (!ad || Number(ad.advertiser_id) !== Number(req.user.id)) return bad(res, 404, 'ad not found');
+  if (ad.paid) return bad(res, 400, 'this ad is already paid');
+  if (!['pending_payment', 'pending_review'].includes(ad.status)) return bad(res, 400, 'this ad cannot be paid now');
+  if (!paymobConfig().configured) return bad(res, 503, 'online payment is not set up yet');
+  const origin = `${req.protocol}://${req.get('host')}`;
+  try {
+    const out = await createPaymobCheckout({ ad, user: req.user, origin });
+    res.json({ checkout_url: out.checkout_url });
+  } catch (e) { console.error('[paymob]', e.message); return bad(res, 502, 'payment gateway error — try again'); }
+});
+// Paymob processed-transaction webhook: HMAC-verified, amount-checked,
+// idempotent. On success the ad is marked paid and — if its content was
+// already approved — activates automatically for the package duration.
+// If content review is still pending, it stays in review with paid=true
+// and the admin's approval tap activates it instantly. Nothing ever
+// shows before content review.
+app.post('/api/paymob/webhook', async (req, res) => {
+  const obj = req.body?.obj;
+  if (!verifyPaymobWebhook(obj, req.query.hmac)) return bad(res, 401, 'bad signature');
+  try {
+    const ref = String(obj.order?.merchant_order_id || '');
+    const m = ref.match(/^coders-ad-(\d+)$/);
+    if (m && obj.success === true && obj.pending !== true) {
+      const ad = await db.getAdById(Number(m[1]));
+      const expectedCents = Math.round(Number(ad?.price || 0) * 100);
+      if (ad && !ad.paid && Number(obj.amount_cents) === expectedCents && obj.currency === 'EGP') {
+        const patch = { paid: true, paymob_txn_id: String(obj.id), paymob_order_id: String(obj.order?.id || '') };
+        if (ad.status === 'pending_payment') {
+          const now = new Date(); const days = Number(ad.package_days) || 7;
+          Object.assign(patch, { status: 'approved', active: true, starts_at: now.toISOString(), ends_at: new Date(now.getTime() + days * 86400000).toISOString() });
+        }
+        await db.updateAd(ad.id, patch);
+        console.log('[paymob] ad', ad.id, 'paid, status ->', patch.status || ad.status);
+      }
+    }
+  } catch (e) { console.error('[paymob webhook]', e.message); }
+  res.json({ ok: true });
+});
+
+// ---- admin: sponsored ads (house ads + self-serve review) ----
+app.get('/api/admin/ads', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const rows = await db.listAds();
+  const owners = await db.getUsersByIds([...new Set(rows.map((a) => a.advertiser_id).filter(Boolean))]);
+  const map = new Map(owners.map((u) => [u.id, publicUser(u, req.user.id)]));
+  res.json({ ads: rows.map((a) => ({ ...adminAd(a), advertiser: map.get(a.advertiser_id) || null })) });
+});
+app.post('/api/admin/ads', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const { error, fields } = validateAdFields(req.body);
+  if (error) return bad(res, 400, error);
+  const ad = await db.createAd({
+    ...fields, target_lat: null, target_lng: null, target_radius_km: null,
+    active: fields.active !== false, status: 'approved',
+    advertiser_id: null, created_by: req.user.id,
+    package_id: null, package_days: null, price: null, daily_budget: null, paid: true,
+    paymob_txn_id: null, paymob_order_id: null,
+    payment_proof: null, payment_ref: null, review_note: null,
+  });
+  audit(req, 'ad_create', 'ad', ad.id, { title: ad.title, placement: ad.placement });
+  res.status(201).json({ ad: adminAd(ad) });
+});
+app.patch('/api/admin/ads/:id', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const existing = await db.getAdById(req.params.id);
+  if (!existing) return bad(res, 404, 'ad not found');
+  const { error, fields } = validateAdFields(req.body, { partial: true });
+  if (error) return bad(res, 400, error);
+  const starts = fields.starts_at !== undefined ? fields.starts_at : existing.starts_at;
+  const ends = fields.ends_at !== undefined ? fields.ends_at : existing.ends_at;
+  if (starts && ends && Date.parse(ends) <= Date.parse(starts)) return bad(res, 400, 'ends_at must be after starts_at');
+  // House ads always reach everyone; an advertiser ad keeps its circle.
+  if (!existing.advertiser_id) { fields.target_lat = null; fields.target_lng = null; fields.target_radius_km = null; }
+  const ad = await db.updateAd(existing.id, fields);
+  audit(req, 'ad_update', 'ad', ad.id, { title: ad.title, active: ad.active });
+  res.json({ ad: adminAd(ad) });
+});
+// One tap: confirms the InstaPay payment arrived AND approves the
+// content — the ad then activates automatically for its package days.
+app.post('/api/admin/ads/:id/approve', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const existing = await db.getAdById(req.params.id);
+  if (!existing) return bad(res, 404, 'ad not found');
+  if (!['pending_review', 'pending_payment'].includes(existing.status)) return bad(res, 400, 'this ad is not waiting for review');
+  const days = Number(existing.package_days) || 7;
+  // Content approved. It only goes live when payment is confirmed:
+  // already paid via Paymob webhook, or an InstaPay proof the admin is
+  // confirming with this same tap. Otherwise it waits for payment and
+  // the Paymob webhook will activate it automatically, no second tap.
+  const paymentConfirmed = !!existing.paid || !!existing.payment_proof;
+  if (!paymentConfirmed) {
+    const ad = await db.updateAd(existing.id, { status: 'pending_payment', active: false, review_note: null });
+    audit(req, 'ad_content_approve', 'ad', ad.id, { price: ad.price, days });
+    return res.json({ ad: adminAd(ad), awaiting_payment: true });
+  }
+  const now = new Date();
+  const ad = await db.updateAd(existing.id, {
+    status: 'approved', active: true, paid: true, review_note: null,
+    starts_at: now.toISOString(),
+    ends_at: new Date(now.getTime() + days * 86400000).toISOString(),
+  });
+  audit(req, 'ad_approve', 'ad', ad.id, { price: ad.price, days });
+  res.json({ ad: adminAd(ad) });
+});
+app.post('/api/admin/ads/:id/reject', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const existing = await db.getAdById(req.params.id);
+  if (!existing) return bad(res, 404, 'ad not found');
+  if (!['pending_review', 'pending_payment'].includes(existing.status)) return bad(res, 400, 'this ad is not waiting for review');
+  const note = String(req.body?.note || '').trim().slice(0, 300) || null;
+  const ad = await db.updateAd(existing.id, { status: 'rejected', active: false, review_note: note });
+  audit(req, 'ad_reject', 'ad', ad.id, { note });
+  res.json({ ad: adminAd(ad) });
+});
+app.delete('/api/admin/ads/:id', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const ok = await db.deleteAd(req.params.id);
+  if (!ok) return bad(res, 404, 'ad not found');
+  audit(req, 'ad_delete', 'ad', req.params.id, {});
+  res.json({ ok: true });
+});
+app.get('/api/admin/ads/:id/proof', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
+  const ad = await db.getAdById(req.params.id).catch(() => null);
+  if (!ad || !ad.payment_proof || !serveDataUriImage(ad.payment_proof, res)) return res.status(404).json({ error: 'proof not found' });
 });
 
 // ---- admin: announcements (broadcasts to all users) ----
