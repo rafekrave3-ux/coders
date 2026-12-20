@@ -297,8 +297,8 @@ async function main() {
       && i18nJs.includes('أنا جعان') && i18nJs.includes("I'm hungry"));
     check('style: pet CSS uses theme vars (light/dark) + mobile rules', css.includes('.pet-card') && css.includes('var(--surface2)')
       && css.includes('@media (max-width:700px)') && /\.pet-choose-card img\{[^}]*width:92px/.test(css));
-    check('versions bumped: css v31, i18n v23, app v40', indexHtml.includes('/style.css?v=31') && indexHtml.includes('/i18n.js?v=23') && indexHtml.includes('/app.js?v=40'));
-    check('sw: cache v13 + versioned shell', swJs.includes('coders-pwa-v13') && swJs.includes('/style.css?v=31') && swJs.includes('/app.js?v=40') && swJs.includes('/i18n.js?v=23'));
+    check('versions bumped: css v31, i18n v23, app v40', indexHtml.includes('/style.css?v=31') && indexHtml.includes('/i18n.js?v=24') && indexHtml.includes('/app.js?v=40'));
+    check('sw: cache v13 + versioned shell', swJs.includes('coders-pwa-v14') && swJs.includes('/style.css?v=31') && swJs.includes('/app.js?v=40') && swJs.includes('/i18n.js?v=24'));
     const bindPetCardBody = appJs.slice(appJs.indexOf('function bindPetCard'), appJs.indexOf('function bindPetCard') + 3200);
     check('client: pet buttons never re-render the page (no refresh/scroll jump)', !bindPetCardBody.includes('render()')
       && bindPetCardBody.includes('refreshPetCard') && bindPetCardBody.includes('openPetChooser()'));
