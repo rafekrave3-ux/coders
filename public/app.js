@@ -4914,8 +4914,8 @@ function myAdHtml(ad, cfg) {
     (ad.ends_at ? " • " + esc(t("adEndsAt")) + " " + esc(fmtDate(ad.ends_at)) : "") + "</div>" +
     '<div class="muted small">' + (ad.impressions || 0) + " " + esc(t("adImpressions")) + " • " + (ad.clicks || 0) + " " + esc(t("adClicks")) + "</div>" +
     (ad.review_note ? '<div class="err-msg">' + esc(t("adReviewNote")) + ": " + esc(ad.review_note) + "</div>" : "") +
-    (canPay && cfg.paymob ? '<button class="btn-accent adv-pay" data-id="' + ad.id + '">' + esc(t("adPayNow")) + "</button>" : "") +
-    (canPay && !cfg.paymob ? '<div class="muted small">' + esc(t("adPayUnavailable")) + "</div>" : "") +
+    (canPay && cfg.online_payment ? '<button class="btn-accent adv-pay" data-id="' + ad.id + '">' + esc(t("adPayNow")) + "</button>" : "") +
+    (canPay && !cfg.online_payment ? '<div class="muted small">' + esc(t("adPayUnavailable")) + "</div>" : "") +
     (canPay && cfg.instapay ? '<div class="muted small">' + esc(t("adInstapayPay")) + ' <b dir="ltr">' + esc(cfg.instapay.handle) + "</b>" +
       (cfg.instapay.name ? " (" + esc(cfg.instapay.name) + ")" : "") + '</div><label class="adv-proof">' + esc(t("adProofUpload")) +
       '<input type="file" accept="image/*" class="adv-proof-file" data-id="' + ad.id + '"></label>' : "") +

@@ -9,6 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { paymobHmac, verifyPaymobWebhook } from '../lib/paymob.js';
+import { fawaterkHashKey, verifyFawaterkWebhook } from '../lib/fawaterk.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -61,9 +62,17 @@ async function main() {
   const obj = webhookObj(1, 10000);
   check('hmac: verifies own signature', verifyPaymobWebhook(obj, paymobHmac(obj, HMAC_SECRET), HMAC_SECRET));
   check('hmac: tampered amount rejected', !verifyPaymobWebhook({ ...obj, amount_cents: 1 }, paymobHmac(obj, HMAC_SECRET), HMAC_SECRET));
+  const fwBody = { invoice_id: 1000430, invoice_key: 'invkey1', payment_method: 'Fawry', invoice_status: 'paid' };
+  fwBody.hashKey = fawaterkHashKey(fwBody, 'fw_test_key');
+  check('fawaterk hash: verifies own signature', verifyFawaterkWebhook(fwBody, 'fw_test_key'));
+  check('fawaterk hash: tampered invoice rejected', !verifyFawaterkWebhook({ ...fwBody, invoice_id: 9 }, 'fw_test_key'));
 
-  // Paymob stub: intention creation
+  // Paymob stub: intention creation. Fawaterk stub: invoice link +
+  // getInvoiceData re-check (amount controllable per invoice).
   let intentionBody = null;
+  let invoiceBody = null;
+  const fwInvoices = new Map(); // id -> {paid,total,currency}
+  let fwSeq = 1000;
   const stub = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
     if (req.url.startsWith('/search?')) {
@@ -77,6 +86,24 @@ async function main() {
         check('paymob: secret key sent as Token auth', req.headers.authorization === 'Token sk_test_x');
         res.end(JSON.stringify({ id: 'int_1', intention_order_id: 555, client_secret: 'csk_test_1' }));
       });
+      return;
+    }
+    if (req.url === '/api/v2/createInvoiceLink' && req.method === 'POST') {
+      let b = ''; req.on('data', (d) => { b += d; });
+      req.on('end', () => {
+        invoiceBody = JSON.parse(b || '{}');
+        check('fawaterk: API key sent as Bearer auth', req.headers.authorization === 'Bearer fw_test_key');
+        const id = ++fwSeq;
+        fwInvoices.set(String(id), { paid: 0, total: invoiceBody.cartTotal, currency: 'EGP' });
+        res.end(JSON.stringify({ status: 'success', data: { url: `https://app.fawaterk.com/link/test${id}`, invoiceKey: 'key' + id, invoiceId: id } }));
+      });
+      return;
+    }
+    const invMatch = req.url.match(/^\/api\/v2\/getInvoiceData\/(\d+)$/);
+    if (invMatch && req.method === 'GET') {
+      const inv = fwInvoices.get(invMatch[1]);
+      if (!inv) { res.statusCode = 404; res.end('{}'); return; }
+      res.end(JSON.stringify({ status: 'success', data: { invoice_id: Number(invMatch[1]), ...inv } }));
       return;
     }
     res.statusCode = 404; res.end('{}');
@@ -93,6 +120,7 @@ async function main() {
       PAYMOB_SECRET_KEY: 'sk_test_x', PAYMOB_PUBLIC_KEY: 'pk_test_x',
       PAYMOB_HMAC_SECRET: HMAC_SECRET, PAYMOB_INTEGRATION_IDS: '123,456',
       PAYMOB_BASE_URL: `http://127.0.0.1:${stubPort}`, NOMINATIM_BASE_URL: `http://127.0.0.1:${stubPort}`,
+      FAWATERK_API_KEY: 'fw_test_key', FAWATERK_BASE_URL: `http://127.0.0.1:${stubPort}`,
       INSTAPAY_HANDLE: 'test@instapay', INSTAPAY_NAME: 'Test',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -161,7 +189,7 @@ async function main() {
 
     // self-serve: create -> review first -> pay -> webhook auto-activates
     const cfg = await api('GET', '/api/ads/config', adv.token);
-    check('config: packages + paymob on + instapay fallback', cfg.json.packages.length === 6 && cfg.json.paymob === true && cfg.json.instapay.handle === 'test@instapay');
+    check('config: packages + fawaterk primary + instapay fallback', cfg.json.packages.length === 6 && cfg.json.fawaterk === true && cfg.json.online_payment === true && cfg.json.instapay.handle === 'test@instapay');
     const created = await api('POST', '/api/ads', adv.token,
       { package_id: 'feed-7', title: 'My ad', link_url: 'https://example.org', target_interests: ['web', 'bogus'], ...CAIRO });
     check('self-serve: created in review, unpaid, interest filtered',
@@ -172,8 +200,10 @@ async function main() {
     check('self-serve: not shown before review+payment', !pub.json.feed.some((a) => a.id === adId));
 
     const pay = await api('POST', `/api/ads/${adId}/pay`, adv.token);
-    check('pay: checkout url returned', pay.status === 200 && pay.json.checkout_url.includes('clientSecret=csk_test_1') && pay.json.checkout_url.includes('publicKey=pk_test_x'), JSON.stringify(pay.json));
-    check('pay: intention amount/reference correct', intentionBody.amount === 28000 && intentionBody.special_reference === `coders-ad-${adId}` && intentionBody.currency === 'EGP');
+    check('pay: fawaterk invoice link returned', pay.status === 200 && pay.json.checkout_url.includes('fawaterk.com/link/test'), JSON.stringify(pay.json));
+    check('pay: invoice amount/payload/webhook correct', invoiceBody.cartTotal === 280 && invoiceBody.currency === 'EGP'
+      && invoiceBody.payLoad.ad_id === adId && invoiceBody.redirectionUrls.webhookUrl.endsWith('/api/fawaterk/webhook_json')
+      && invoiceBody.cartItems[0].price === 280);
     const payOther = await api('POST', `/api/ads/${adId}/pay`, viewer.token);
     check('pay: non-owner 404', payOther.status === 404);
 
@@ -260,6 +290,36 @@ async function main() {
     const est500 = await api('POST', '/api/ads/estimate', adv.token, { ...CAIRO, placement: 'feed', daily_budget: 500 });
     check('budget estimate: 50/day gives a visits range', est50.json.budget_estimate && est50.json.budget_estimate.visits_per_day.high >= est50.json.budget_estimate.visits_per_day.low, JSON.stringify(est50.json));
     check('budget estimate: more budget = more views', est500.json.budget_estimate.impressions_per_day.high > est50.json.budget_estimate.impressions_per_day.high, JSON.stringify([est50.json.budget_estimate, est500.json.budget_estimate]));
+
+    // fawaterk webhook: bad signature 401, wrong amount re-check ignored,
+    // correct paid invoice marks paid (still in review), replay idempotent
+    const fwAdId = custom.json.ad.id;
+    const fwPay = await api('POST', `/api/ads/${fwAdId}/pay`, adv.token);
+    check('fawaterk pay: invoice link for custom ad', fwPay.status === 200 && fwPay.json.checkout_url.includes('/link/test'), JSON.stringify(fwPay.json));
+    const fwInvoiceId = String(fwSeq);
+    const fwHook = (over = {}, secret = 'fw_test_key') => {
+      const body = { invoice_id: Number(fwInvoiceId), invoice_key: 'key' + fwInvoiceId, payment_method: 'Fawry', invoice_status: 'paid', pay_load: { ad_id: fwAdId }, ...over };
+      body.hashKey = fawaterkHashKey(body, secret);
+      return api('POST', '/api/fawaterk/webhook_json', null, body);
+    };
+    let fwh = await fwHook({}, 'wrong-key');
+    check('fawaterk webhook: bad signature 401', fwh.status === 401);
+    fwInvoices.set(fwInvoiceId, { paid: 1, total: 1, currency: 'EGP' });
+    fwh = await fwHook();
+    mine = await api('GET', '/api/ads/mine', adv.token);
+    myAd = mine.json.ads.find((a) => a.id === fwAdId);
+    check('fawaterk webhook: wrong amount re-check ignored', fwh.status === 200 && myAd.paid === false);
+    fwInvoices.set(fwInvoiceId, { paid: 1, total: 200, currency: 'EGP' });
+    fwh = await fwHook();
+    mine = await api('GET', '/api/ads/mine', adv.token);
+    myAd = mine.json.ads.find((a) => a.id === fwAdId);
+    check('fawaterk webhook: paid=true, still in review', myAd.paid === true && myAd.status === 'pending_review' && !myAd.active);
+    const fwApprove = await api('POST', `/api/admin/ads/${fwAdId}/approve`, admin.token);
+    check('fawaterk: approval after payment goes live', fwApprove.json.ad.status === 'approved' && fwApprove.json.ad.active === true);
+    await fwHook();
+    mine = await api('GET', '/api/ads/mine', adv.token);
+    myAd = mine.json.ads.find((a) => a.id === fwAdId);
+    check('fawaterk webhook replay: no window reset', myAd.starts_at === fwApprove.json.ad.starts_at);
 
     // priority: higher daily budget gets more frequent slots
     const png2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';

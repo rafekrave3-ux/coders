@@ -508,6 +508,8 @@ create table if not exists ads (
   price numeric,
   paid boolean not null default false,
   paymob_txn_id text,
+  fawaterk_invoice_id text,
+  fawaterk_invoice_key text,
   paymob_order_id text,
   payment_proof text,
   payment_ref text,

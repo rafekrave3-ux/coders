@@ -29,6 +29,7 @@ import { explainCode, geminiConfigured, chatWithKoby } from './lib/gemini.js';
 import { sendPasswordResetEmail, sendPasswordChangeCodeEmail, sendReminderEmail, mailConfigured } from './lib/mail.js';
 import { vapidConfig, pushConfigured, validateSubscription, sendPushToAll } from './lib/push.js';
 import { paymobConfig, createPaymobCheckout, verifyPaymobWebhook } from './lib/paymob.js';
+import { fawaterkConfig, createFawaterkCheckout, getFawaterkInvoice, verifyFawaterkWebhook } from './lib/fawaterk.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SECRET = getSecret();
@@ -3048,6 +3049,8 @@ app.get('/api/ads/config', requireAuth, requireOnboarded, (req, res) => {
     packages: AD_PACKAGES, objectives: AD_OBJECTIVES, ctas: AD_CTAS, daily_rates: AD_DAILY_RATES, radius_km: { min: AD_RADIUS_MIN_KM, max: AD_RADIUS_MAX_KM }, min_daily_budget: AD_MIN_DAILY_BUDGET, min_days: AD_MIN_DAYS,
     interests: ALL_INTERESTS,
     paymob: paymobConfig().configured,
+    fawaterk: fawaterkConfig().configured,
+    online_payment: fawaterkConfig().configured || paymobConfig().configured,
     instapay: process.env.INSTAPAY_HANDLE
       ? { handle: process.env.INSTAPAY_HANDLE, name: process.env.INSTAPAY_NAME || null }
       : null,
@@ -3125,19 +3128,27 @@ app.delete('/api/ads/:id', requireAuth, requireOnboarded, async (req, res) => {
   res.json({ ok: true });
 });
 
-// Paymob checkout for a self-serve ad. Returns the hosted checkout URL;
+// Online checkout for a self-serve ad (Fawaterk primary, Paymob
+// fallback). Returns the hosted checkout URL;
 // payment itself is confirmed only by the webhook below.
 app.post('/api/ads/:id/pay', requireAuth, requireOnboarded, async (req, res) => {
   const ad = await db.getAdById(req.params.id);
   if (!ad || Number(ad.advertiser_id) !== Number(req.user.id)) return bad(res, 404, 'ad not found');
   if (ad.paid) return bad(res, 400, 'this ad is already paid');
   if (!['pending_payment', 'pending_review'].includes(ad.status)) return bad(res, 400, 'this ad cannot be paid now');
-  if (!paymobConfig().configured) return bad(res, 503, 'online payment is not set up yet');
+  if (!fawaterkConfig().configured && !paymobConfig().configured) return bad(res, 503, 'online payment is not set up yet');
   const origin = `${req.protocol}://${req.get('host')}`;
   try {
+    if (fawaterkConfig().configured) {
+      const out = await createFawaterkCheckout({ ad, user: req.user, origin });
+      // Bind this invoice to the ad: the webhook is matched by the
+      // stored invoice id, never by its unsigned pay_load.
+      await db.updateAd(ad.id, { fawaterk_invoice_id: out.invoice_id, fawaterk_invoice_key: out.invoice_key });
+      return res.json({ checkout_url: out.checkout_url });
+    }
     const out = await createPaymobCheckout({ ad, user: req.user, origin });
     res.json({ checkout_url: out.checkout_url });
-  } catch (e) { console.error('[paymob]', e.message); return bad(res, 502, 'payment gateway error — try again'); }
+  } catch (e) { console.error('[ads pay]', e.message); return bad(res, 502, 'payment gateway error — try again'); }
 });
 // Paymob processed-transaction webhook: HMAC-verified, amount-checked,
 // idempotent. On success the ad is marked paid and — if its content was
@@ -3167,6 +3178,44 @@ app.post('/api/paymob/webhook', async (req, res) => {
   } catch (e) { console.error('[paymob webhook]', e.message); }
   res.json({ ok: true });
 });
+
+// Fawaterk paid webhook: hashKey-verified, then the invoice is re-read
+// from Fawaterk (paid flag + amount + currency) before anything is
+// marked paid — the webhook body itself carries no amount and its
+// pay_load is unsigned, so the ad is matched by the invoice id stored
+// when the checkout was created. Idempotent; same activation rules as
+// Paymob (auto-activate only after payment AND content approval).
+// '_json' in the path makes Fawaterk send JSON (their documented rule);
+// the plain path is kept as an alias for the dashboard setting.
+async function fawaterkWebhook(req, res) {
+  const body = req.body || {};
+  if (!verifyFawaterkWebhook(body)) return bad(res, 401, 'bad signature');
+  try {
+    if (String(body.invoice_status || '').toLowerCase() === 'paid') {
+      const rows = await db.listAds();
+      const ad = rows.find((a) => a.fawaterk_invoice_id != null && String(a.fawaterk_invoice_id) === String(body.invoice_id));
+      if (ad && !ad.paid) {
+        const inv = await getFawaterkInvoice(body.invoice_id);
+        const amountOk = inv && Number(inv.paid) === 1 && inv.currency === 'EGP'
+          && Math.round(Number(inv.total) * 100) === Math.round(Number(ad.price || 0) * 100);
+        if (amountOk) {
+          const patch = { paid: true };
+          if (ad.status === 'pending_payment') {
+            const now = new Date(); const days = Number(ad.package_days) || 7;
+            Object.assign(patch, { status: 'approved', active: true, starts_at: now.toISOString(), ends_at: new Date(now.getTime() + days * 86400000).toISOString() });
+          }
+          await db.updateAd(ad.id, patch);
+          console.log('[fawaterk] ad', ad.id, 'paid via', body.payment_method, 'status ->', patch.status || ad.status);
+        } else {
+          console.error('[fawaterk webhook] invoice re-check failed for ad', ad.id);
+        }
+      }
+    }
+  } catch (e) { console.error('[fawaterk webhook]', e.message); }
+  res.json({ ok: true });
+}
+app.post('/api/fawaterk/webhook_json', fawaterkWebhook);
+app.post('/api/fawaterk/webhook', fawaterkWebhook);
 
 // ---- admin: sponsored ads (house ads + self-serve review) ----
 app.get('/api/admin/ads', requireAuth, requireOnboarded, requireAdmin, async (req, res) => {
