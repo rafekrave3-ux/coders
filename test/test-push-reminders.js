@@ -185,8 +185,8 @@ async function main() {
     const sw = await fs.readFile(path.join(ROOT, 'public/sw.js'), 'utf8');
     check('sw: push + notificationclick + cache v17',
       sw.includes("addEventListener('push'") && sw.includes('showNotification')
-      && sw.includes("addEventListener('notificationclick'") && sw.includes('coders-pwa-v17')
-      && sw.includes('/app.js?v=42') && sw.includes('/i18n.js?v=26') && sw.includes('/style.css?v=32'));
+      && sw.includes("addEventListener('notificationclick'") && sw.includes('coders-pwa-v18')
+      && sw.includes('/app.js?v=43') && sw.includes('/i18n.js?v=26') && sw.includes('/style.css?v=33'));
     const client = await fs.readFile(path.join(ROOT, 'public/app.js'), 'utf8');
     check('client: السماح/رفض prompt + remembered refusal + settings toggles',
       client.includes('maybeShowPushPrompt') && client.includes('pushAllow') && client.includes('pushRefuse')

@@ -620,33 +620,27 @@ function verifiedChip(u) {
   if (!u || !u.verified) return "";
   return '<span class="v-chip">' + esc(t("verifiedChip")) + "</span>";
 }
-/* Shiny verified like: shown to everyone when at least one verified
-   user liked the post/comment. Gold heart + count, gentle shine. */
-var V_LIKE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
-function verifiedLikeHtml(n) {
-  if (!n) return "";
-  return '<span class="v-like" data-vlike="' + n + '" title="' + escAttr(t("verifiedLike")) + '">' + V_LIKE_SVG + "<b>" + n + "</b></span>";
+/* Shiny verified like: NOT a separate element. It is the same like
+   button — when at least one verified user liked the post/comment,
+   the button itself turns gold with a moving shine (class .v-shine)
+   and keeps the single total count. data-vlike on the button tracks
+   how many verified likes there are, only to know when to switch
+   the shine on/off optimistically. */
+function verifiedShineAttrs(n) {
+  return ' data-vlike="' + (n || 0) + '"' + (n ? ' title="' + escAttr(t("verifiedLike")) + '"' : "");
 }
-/* Optimistic shiny-like update for a verified viewer's own tap:
-   delta +1 when their like turns on, -1 when it turns off. The
-   indicator lives next to the react button inside the same actions
-   row; created/removed in place so the tap stays instant. */
+function verifiedShineClass(n) { return n ? " v-shine" : ""; }
+/* Optimistic shine update for a verified viewer's own tap: delta +1
+   when their like turns on, -1 when it turns off. Toggles the shine
+   on the same button in place, so the tap stays instant. */
 function bumpVerifiedLike(btn, delta) {
   if (!btn || !delta || !(state.user && state.user.verified)) return;
-  var row = btn.closest(".actions, .comment-actions");
-  if (!row) return;
-  var el = row.querySelector(".v-like");
-  var cur = el ? (parseInt(el.getAttribute("data-vlike"), 10) || 0) : 0;
+  var cur = parseInt(btn.getAttribute("data-vlike"), 10) || 0;
   var next = Math.max(0, cur + delta);
-  if (!next) { if (el) el.remove(); return; }
-  if (!el) {
-    var wrap = btn.closest(".react-wrap");
-    if (!wrap) return;
-    wrap.insertAdjacentHTML("afterend", verifiedLikeHtml(next));
-  } else {
-    el.setAttribute("data-vlike", String(next));
-    var b = el.querySelector("b"); if (b) b.textContent = String(next);
-  }
+  btn.setAttribute("data-vlike", String(next));
+  btn.classList.toggle("v-shine", next > 0);
+  if (next > 0) btn.setAttribute("title", t("verifiedLike"));
+  else btn.removeAttribute("title");
 }
 function verifiedLikeDelta(cur, nextKind) {
   return (nextKind === "like" ? 1 : 0) - (cur === "like" ? 1 : 0);
@@ -2370,10 +2364,10 @@ function postCardHtml(p) {
     '<div class="actions">' +
     '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '" data-can-pin="' + (p.canPinComment ? "1" : "0") + '" data-pinned-id="' + (p.pinned_comment_id || "") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
     '<span class="act views" title="' + escAttr(t("views")) + '">' + ICONS.eye + "<span>" + (p.views || 0) + "</span></span>" +
-    '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '">' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
+    '<div class="react-wrap"><button class="act' + (p.myReaction ? " on" : "") + verifiedShineClass(p.verifiedLikes || 0) + '" data-react-btn="' + p.id + '" data-my-reaction="' + escAttr(p.myReaction || "") + '"' + verifiedShineAttrs(p.verifiedLikes || 0) + '>' + reactBtn + "<span>" + (totalR || "") + '</span></button>' +
     '<div class="react-picker hidden" data-picker="' + p.id + '">' + REACTIONS.map(function (r) {
       return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-react="' + p.id + ":" + r.kind + '">';
-    }).join("") + "</div></div>" + verifiedLikeHtml(p.verifiedLikes || 0) +
+    }).join("") + "</div></div>" +
     '<div class="react-wrap"><button class="act green' + (p.reposted ? " on" : "") + '" data-repost-btn="' + p.id + '">' + ICONS.repost + "<span>" + (p.repostsCount || 0) + "</span></button>" +
     '<div class="repost-menu hidden" data-repost-menu="' + p.id + '">' +
     '<button data-repost="' + p.id + '">' + esc(t("repost")) + "</button>" +
@@ -2668,10 +2662,10 @@ function commentsListHtml(comments, opts) {
       (parent && !isPinned ? '<div class="muted small">' + esc(t("replyTo")) + ' @' + esc(parent.author ? parent.author.handle : "") + "</div>" : "") +
       '<div class="comment-text">' + linkify(cm.content) + "</div>" +
       '<div class="comment-actions">' +
-      '<span class="react-wrap"><button class="act' + (cm.myReaction ? " on" : "") + '" data-creact-btn="' + cm.id + '" data-my-reaction="' + escAttr(cm.myReaction || "") + '">' + reactIconHtml(cm.myReaction) + "<span>" + (totalR || "") + '</span></button>' +
+      '<span class="react-wrap"><button class="act' + (cm.myReaction ? " on" : "") + verifiedShineClass(cm.verifiedLikes || 0) + '" data-creact-btn="' + cm.id + '" data-my-reaction="' + escAttr(cm.myReaction || "") + '"' + verifiedShineAttrs(cm.verifiedLikes || 0) + '>' + reactIconHtml(cm.myReaction) + "<span>" + (totalR || "") + '</span></button>' +
       '<span class="react-picker hidden" data-cpicker="' + cm.id + '">' + REACTIONS.map(function (r) {
         return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-creact="' + cm.id + ":" + r.kind + '">';
-      }).join("") + "</span></span>" + verifiedLikeHtml(cm.verifiedLikes || 0) +
+      }).join("") + "</span></span>" +
       (state.user ? '<button class="act" data-creply="' + cm.id + '" data-reply-handle="' + escAttr(cm.author ? cm.author.handle : "") + '">' + esc(t("reply")) + "</button>" : "") +
       (mine ? '<button class="act" data-cedit="' + cm.id + '">' + esc(t("edit")) + "</button>" : "") +
       (canPin ? '<button class="act pin-btn" data-cpin="' + cm.id + '">' + esc(t(isPinned ? "unpinComment" : "pinComment")) + "</button>" : "") +

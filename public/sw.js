@@ -13,11 +13,11 @@
 //    public/index.html ?v= query strings).
 //  - A new worker activates promptly (skipWaiting + clients.claim) so
 //    updates reach users on their next visit without a manual refresh.
-var CACHE = 'coders-pwa-v17';
+var CACHE = 'coders-pwa-v18';
 var SHELL = [
   '/',
  '/offline.html', '/manifest.json',
-  '/style.css?v=32', '/app.js?v=42', '/assets.js?v=2', '/i18n.js?v=26',
+  '/style.css?v=33', '/app.js?v=43', '/assets.js?v=2', '/i18n.js?v=26',
   '/api/icon-192.png', '/api/icon-512.png', '/api/icon-512-maskable.png',
   '/api/apple-touch-icon.png', '/api/mascot.png', '/api/favicon.ico'
 ];

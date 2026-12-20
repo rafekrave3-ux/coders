@@ -208,11 +208,18 @@ async function main() {
     const meBefore = await api('GET', '/api/verification/me', U.token);
     check('verification: still unverified while pending', meBefore.json.verified === false);
 
+    // verified like on a comment too (shine checked in the client below)
+    const cLike = await api('POST', '/api/comments/' + c1.json.comment.id + '/react', V.token, { kind: 'like' });
+    check('shiny like: verified comment like counted', cLike.json.verifiedLikes === 1, JSON.stringify(cLike.json));
+
     // ---- client (as U, before approval) ----
     const win = await loadClient(U.token);
     const doc = win.document;
     const postUEl = doc.querySelector('[data-post="' + postU.json.post.id + '"]');
-    check('client: shiny like renders on the post', !!(postUEl && postUEl.querySelector('.v-like')));
+    const postUReact = postUEl && postUEl.querySelector('[data-react-btn]');
+    check('client: same like button shines gold, no separate verified-like element',
+      !!(postUReact && postUReact.classList.contains('v-shine') && !postUEl.querySelector('.v-like')
+        && postUReact.querySelector('span').textContent === '1'));
     const postVEl = doc.querySelector('[data-post="' + postV.json.post.id + '"]');
     check('client: verified avatar frame + badge in feed',
       !!(postVEl && postVEl.querySelector('.avatar-verified') && postVEl.querySelector('.v-badge')));
@@ -227,6 +234,9 @@ async function main() {
         && firstComment.textContent.includes('second comment')),
       firstComment ? firstComment.textContent.slice(0, 80) : 'none');
     check('client: verified chip in comments', !!postVEl.querySelector('.comments-list .v-chip'));
+    const c1Btn = postVEl.querySelector('[data-comment="' + c1.json.comment.id + '"] [data-creact-btn]');
+    check('client: comment like button shines, no separate element',
+      !!(c1Btn && c1Btn.classList.contains('v-shine') && !postVEl.querySelector('.v-like')));
     // profile of V
     await goHash(win, '#/profile/victor', '.profile-head');
     await sleep(600);
@@ -259,10 +269,12 @@ async function main() {
     const elV = docV.querySelector('[data-post="' + postU.json.post.id + '"]');
     const reactBtn = elV.querySelector('[data-react-btn]');
     reactBtn.click(); // unlike
-    check('client: verified unlike removes shiny like instantly', !elV.querySelector('.v-like'));
+    check('client: verified unlike removes the shine instantly',
+      !reactBtn.classList.contains('v-shine') && !elV.querySelector('.v-like'));
     await sleep(700);
     reactBtn.click(); // like again
-    check('client: verified like shows shiny like instantly', !!elV.querySelector('.v-like'));
+    check('client: verified like brings the shine back instantly',
+      reactBtn.classList.contains('v-shine') && !elV.querySelector('.v-like'));
     await sleep(700);
     const finalPost = await api('GET', '/api/posts/' + postU.json.post.id, U.token);
     check('client: server agrees after optimistic taps', finalPost.json.post.verifiedLikes === 1);
