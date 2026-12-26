@@ -1158,7 +1158,52 @@ function readInviteFromHash() {
   var m = (location.hash || "").match(/invite=([A-Za-z0-9]{8})/);
   state.inviteCode = m ? m[1] : null;
 }
+/* Guests (no account) read the public site — feed, lessons/posts,
+   profiles, explore, communities, companies, jobs, articles, search
+   and the client-side tools. Anything personal or interactive
+   (compose, like, comment, follow, messages, notifications,
+   bookmarks, advertise, ask-Koby, settings…) asks for sign-in /
+   sign-up instead. The server already enforces this on every write
+   (requireAuth); this is the matching client gate. */
+var GUEST_VIEWS = { home: 1, post: 1, profile: 1, explore: 1, communities: 1, community: 1, companies: 1, company: 1, jobs: 1, job: 1, articles: 1, article: 1, search: 1, tools: 1 };
+var AUTH_SCREENS = { login: 1, signup: 1, forgot: 1, reset: 1, "2fa": 1 };
+function guestCanView(view, param) {
+  if (AUTH_SCREENS[view]) return true;
+  if (!GUEST_VIEWS[view]) return false;
+  if (view === "profile" && !param) return false; // own profile needs an account
+  return true;
+}
+function requireLogin() {
+  if (state.user) return true;
+  go("login");
+  return false;
+}
+/* One capture-phase guard for every interactive control a guest can
+   tap in a read-only view, so no handler has to remember the check:
+   the tap is swallowed and the sign-in screen opens instead. Reading
+   controls (open comments, copy code, trends, search, profiles,
+   timestamps, ad links) are deliberately not listed. */
+var GUEST_INTERACT_SELECTOR = [
+  "[data-react-btn]", "[data-react]", "[data-creact-btn]", "[data-creact]",
+  "[data-repost-btn]", "[data-repost]", "[data-quote]", "[data-bookmark]",
+  "[data-report]", "[data-vote]", "[data-follow]", "[data-creply]",
+  "[data-comm-join]", "[data-comp-follow]",
+  "#side-compose", "#fab-compose", "#tab-following",
+  "#pf-follow", "#pf-msg", "#comm-join-btn", "#comm-post-btn", "#nc-create",
+  "#comp-new", "#comp-follow", "#jobs-new", "#job-msg", "#art-new",
+  "#rail-more", "[data-guest-login]"
+].join(",");
+document.addEventListener("click", function (ev) {
+  if (state.user) return;
+  var tg = ev.target;
+  if (!tg || !tg.closest) return;
+  if (!tg.closest(GUEST_INTERACT_SELECTOR)) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  requireLogin();
+}, true);
 function go(view, param) {
+  if (!state.user && !guestCanView(view, param)) { view = "login"; param = null; }
   state.view = view; state.viewParam = param || null; state.drawer = false; state.modal = null; window.scrollTo(0, 0);
   var h = "";
   if (view === "profile" && param) h = "#/profile/" + param;
@@ -1201,8 +1246,10 @@ function parseHash() {
 window.addEventListener("hashchange", function () {
   if (state._skipHash) { state._skipHash = false; return; }
   readInviteFromHash();
-  var r = parseHash(); if (r && state.user) { state.view = r.view; state.viewParam = r.param; render(); }
-  else if (r && !state.user && (r.view === "login" || r.view === "signup" || r.view === "forgot" || r.view === "reset")) { state.view = r.view; state.viewParam = r.param; render(); }
+  var r = parseHash();
+  if (r && (state.user || guestCanView(r.view, r.param))) { state.view = r.view; state.viewParam = r.param; render(); }
+  else if (r) { go("login"); }
+  else if (!state.user) { state.view = "home"; state.viewParam = null; render(); }
 });
 /* Escape closes the compose modal (asks first if the draft has content) —
    but if the emoji picker is open, Escape closes the picker first.
@@ -1304,8 +1351,8 @@ document.addEventListener("keydown", function (ev) {
 /* ---------- auth ---------- */
 async function signOut() {
   try { await api("/api/auth/signout", { method: "POST" }); } catch (e) {}
-  state.token = null; state.user = null; state.ai = null;
-  go("login");
+  state.token = null; state.user = null; state.ai = null; state.feedTab = "foryou";
+  go("home");
 }
 async function boot() {
   applyPrefs();
@@ -1348,9 +1395,10 @@ async function boot() {
     else { var r = parseHash(); if (r) { state.view = r.view; state.viewParam = r.param; } go(state.view || "home", state.viewParam); maybeShowPushPrompt(); }
     return;
   } catch (e) { /* no usable session cookie — fall through to login */ }
-  // Logged out: the login page, unless the URL already points at the
-  // signup, forgot-password or reset-password page.
-  var r0 = parseHash(); go(r0 && (r0.view === "signup" || r0.view === "forgot" || r0.view === "reset") ? r0.view : "login", r0 ? r0.param : null);
+  // Logged out: a guest. Public views (feed/lessons/post/profile…)
+  // and the auth screens open as-is; anything else asks for sign-in
+  // via go()'s gate. No hash = the public feed.
+  var r0 = parseHash(); go(r0 ? r0.view : "home", r0 ? r0.param : null);
 }
 function freshWizard() {
   return { step: 1, dobDay: "", dobMonth: "", dobYear: "", gender: "", name: state.user ? state.user.name : "", handle: "", handleState: null, password: "", discoverable: true, interests: [], suggestions: [], avatar: null };
@@ -1820,7 +1868,7 @@ function layout(mainHtml, opts) {
     '<div class="app">' +
     '<aside class="sidebar">' +
     '<div class="logo-row"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>' +
-    '<button class="side-user" id="side-user-btn">' + avatarHtml(state.user) + '<span class="who"><div class="bold">' + esc(state.user ? state.user.name : "") + ' ' + verifiedBadge(state.user) + '</div><div class="muted small">@' + esc(state.user ? state.user.handle : "") + '</div></span></button>' +
+    '<button class="side-user" id="side-user-btn">' + avatarHtml(state.user) + '<span class="who"><div class="bold">' + esc(state.user ? state.user.name : t("signinBtn")) + ' ' + verifiedBadge(state.user) + '</div><div class="muted small">' + (state.user ? "@" + esc(state.user.handle) : esc(t("signupBtn"))) + '</div></span></button>' +
     '<nav class="side-nav">' + nav + '</nav>' +
     '<button class="compose-btn" id="side-compose">' + ICONS.pen + ' <span class="lbl">' + esc(t("compose")) + "</span></button>" +
     "</aside>" +
@@ -1848,8 +1896,8 @@ function layout(mainHtml, opts) {
   });
   var sc = $("#side-compose"); if (sc) sc.onclick = function () { openCompose(); };
   var fc = $("#fab-compose"); if (fc) fc.onclick = function () { openCompose(); };
-  var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { state.drawer = true; render(); };
-  var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { state.drawer = true; render(); };
+  var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
+  var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
   if (state.drawer) bindDrawer();
   if (state.modal) bindModal();
   if (opts.rail !== false) renderRail();
@@ -2255,7 +2303,7 @@ async function renderRail() {
   rail.innerHTML = '<div class="rail-card"><h2>' + esc(t("trends")) + '</h2><div class="muted">' + esc(t("loading")) + "</div></div>";
   var trends = [], sugg = [];
   try { var tr = await api("/api/trends"); trends = tr.trends || []; } catch (e) {}
-  try { var sg = await api("/api/suggestions?limit=5"); sugg = sg.suggestions || []; } catch (e) {}
+  if (state.user) { try { var sg = await api("/api/suggestions?limit=5"); sugg = sg.suggestions || []; } catch (e) {} }
   rail.innerHTML =
     '<div class="rail-card"><h2>' + esc(t("trends")) + "</h2>" +
     (trends.length ? trends.map(function (x) { return '<div class="trend"><div class="bold">' + esc(x.tag) + '</div><div class="muted small">' + x.count + " " + esc(t("posts")) + "</div></div>"; }).join("") : '<div class="muted">—</div>') + "</div>" +
@@ -2483,6 +2531,7 @@ function bindPostCards(root) {
       if (!box) return;
       // Already explained: just toggle the box open/closed.
       if (box.innerHTML) { box.classList.toggle("hidden"); b.textContent = box.classList.contains("hidden") ? t("explainCode") : t("hideExplanation"); return; }
+      if (!requireLogin()) return;
       b.textContent = t("explaining"); b.disabled = true;
       api("/api/posts/" + pid + "/explain", { method: "POST" })
         .then(function (d) {
@@ -2666,7 +2715,7 @@ function commentsListHtml(comments, opts) {
       '<span class="react-picker hidden" data-cpicker="' + cm.id + '">' + REACTIONS.map(function (r) {
         return '<img class="' + r.anim + '" src="' + escAttr(A[r.img] || "") + '" alt="' + escAttr(t(r.label)) + '" title="' + escAttr(t(r.label)) + '" data-creact="' + cm.id + ":" + r.kind + '">';
       }).join("") + "</span></span>" +
-      (state.user ? '<button class="act" data-creply="' + cm.id + '" data-reply-handle="' + escAttr(cm.author ? cm.author.handle : "") + '">' + esc(t("reply")) + "</button>" : "") +
+      '<button class="act" data-creply="' + cm.id + '" data-reply-handle="' + escAttr(cm.author ? cm.author.handle : "") + '">' + esc(t("reply")) + "</button>" +
       (mine ? '<button class="act" data-cedit="' + cm.id + '">' + esc(t("edit")) + "</button>" : "") +
       (canPin ? '<button class="act pin-btn" data-cpin="' + cm.id + '">' + esc(t(isPinned ? "unpinComment" : "pinComment")) + "</button>" : "") +
       "</div>" +
@@ -2833,7 +2882,9 @@ async function toggleComments(postId) {
   var formHtml = canReply
     ? '<div class="reply-chip hidden" data-reply-chip><span></span><button type="button" data-reply-cancel>✕</button></div>' +
       '<form class="comment-form" data-cform="' + postId + '"><input type="text" maxlength="500" placeholder="' + escAttr(t("commentPh")) + '"><button class="btn-accent" type="submit">' + esc(t("send")) + "</button></form>"
-    : '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>";
+    : (!state.user
+      ? '<button type="button" class="reply-note" data-guest-login style="width:100%;cursor:pointer">' + esc(t("guestInteract")) + "</button>"
+      : '<div class="reply-note">' + esc(t("replyBlocked")) + "</div>");
   box.innerHTML = '<div class="comments-list"><div class="muted small">' + esc(t("loading")) + "</div></div>" + formHtml;
   var chipCancel = box.querySelector("[data-reply-cancel]");
   if (chipCancel) chipCancel.onclick = function () { box._replyTo = null; var chip = box.querySelector("[data-reply-chip]"); if (chip) chip.classList.add("hidden"); };
@@ -3064,11 +3115,12 @@ function freshCompose() {
    on the web) — it never navigates away from the feed. state.composeOpen
    drives it: render() draws the underlying view, then the modal on top.
    The URL never changes to a compose page. */
-function openCompose(communityId) { state.compose = freshCompose(); if (communityId) state.compose.communityId = communityId; state.composeOpen = true; state.composeFocus = true; render(); }
+function openCompose(communityId) { if (!requireLogin()) return; state.compose = freshCompose(); if (communityId) state.compose.communityId = communityId; state.composeOpen = true; state.composeFocus = true; render(); }
 /* Quote mode: share a post with your own comment above it (X-style).
    The quoted post is fetched fresh, then the compose modal opens with
    a preview box; publishing sends quote_id. */
 function openQuote(postId) {
+  if (!requireLogin()) return;
   api("/api/posts/" + postId).then(function (d) {
     var q = d.post || null;
     if (!q) { toast(t("errorGeneric")); return; }
@@ -5086,8 +5138,16 @@ function render() {
   if (state.view !== "home") stopFeedPoll();
   if (state.view !== "chat") stopDmPoll();
   var oldModal = document.getElementById("compose-modal-root"); if (oldModal) oldModal.remove();
-  if (!state.user) { state.composeOpen = false; if (state.view === "2fa" && state.twoFaChallenge) renderTwoFactor(state.twoFaChallenge); else if (state.view === "signup") renderSignup(); else if (state.view === "forgot") renderForgot(); else if (state.view === "reset") renderReset(state.viewParam); else renderLogin(); return; }
-  if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
+  if (!state.user) {
+    state.composeOpen = false;
+    if (state.view === "2fa" && state.twoFaChallenge) { renderTwoFactor(state.twoFaChallenge); return; }
+    if (state.view === "signup") { renderSignup(); return; }
+    if (state.view === "forgot") { renderForgot(); return; }
+    if (state.view === "reset") { renderReset(state.viewParam); return; }
+    if (state.view === "login") { renderLogin(); return; }
+    if (!guestCanView(state.view, state.viewParam)) { state.view = "login"; state.viewParam = null; renderLogin(); return; }
+    /* Guest read-only view: fall through to the normal dispatcher. */
+  } else if (!state.user.onboarded) { state.composeOpen = false; if (!state.wiz) state.wiz = freshWizard(); renderWizard(); return; }
   if (state.view === "wizard") { renderWizard(); return; }
   /* Legacy "compose" view (e.g. a stale in-memory state): the full-page
      composer no longer exists — open the modal over the home view. */

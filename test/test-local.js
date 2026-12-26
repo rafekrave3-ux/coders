@@ -180,6 +180,24 @@ async function main() {
     check('health ok + local db', health.status === 200 && health.json?.db === 'local', JSON.stringify(health.json));
     const feed0 = await api('GET', '/api/feed');
     check('seed feed is not empty', feed0.json?.posts?.length >= 6, `got ${feed0.json?.posts?.length}`);
+    // --- guests: read-only public site, interactions need an account ---
+    const guestPostId = feed0.json?.posts?.[0]?.id;
+    const guestPost = await api('GET', `/api/posts/${guestPostId}`);
+    check('guest can read a single post/lesson', guestPost.status === 200 && guestPost.json?.post?.id === guestPostId);
+    const guestComments = await api('GET', `/api/posts/${guestPostId}/comments`);
+    check('guest can read comments', guestComments.status === 200 && Array.isArray(guestComments.json?.comments));
+    const guestLike = await api('POST', `/api/posts/${guestPostId}/react`, null, { kind: 'like' });
+    check('guest like requires sign-in (401)', guestLike.status === 401);
+    const guestComment = await api('POST', `/api/posts/${guestPostId}/comments`, null, { content: 'hi' });
+    check('guest comment requires sign-in (401)', guestComment.status === 401);
+    const guestCompose = await api('POST', '/api/posts', null, { type: 'text', content: 'hi' });
+    check('guest compose requires sign-in (401)', guestCompose.status === 401);
+    const guestFollow = await api('POST', '/api/users/1/follow');
+    check('guest follow requires sign-in (401)', guestFollow.status === 401);
+    const guestMsgs = await api('GET', '/api/conversations');
+    check('guest messages require sign-in (401)', guestMsgs.status === 401);
+    const guestAd = await api('POST', '/api/ads', null, {});
+    check('guest advertiser flow requires sign-in (401)', guestAd.status === 401);
 
     // --- admin signup + onboarding ---
     const s1 = await api('POST', '/api/auth/signin', null, { name: 'Admin', email: 'admin@gmail.com', mode: 'signup' });
@@ -589,6 +607,7 @@ async function main() {
     check('client: companies browse + page + gold badge + company form', appJs.text.includes('renderCompanies') && appJs.text.includes('renderCompany(') && appJs.text.includes('renderCompanyForm') && appJs.text.includes('function goldBadge') && appJs.text.includes('/api/companies/') && appJs.text.includes('data-comp-follow') && appJs.text.includes('#/company/'));
     check('client: job form has a company picker (post as a company)', appJs.text.includes('nj-company-id') && appJs.text.includes('/api/companies?mine=1') && appJs.text.includes('postJobAsCompany') && appJs.text.includes('company_id'));
     check('client: dev tools hub (مساعد) with 10 client-side tools', appJs.text.includes('renderTools') && appJs.text.includes('renderToolPanel') && appJs.text.includes('DEV_TOOLS') && appJs.text.includes('nav-koby') && appJs.text.includes('#/tools') && appJs.text.includes('toolJson') && appJs.text.includes('genUuid') && appJs.text.includes('shaHex'));
+    check('client: guests read the feed, interactions ask for sign-in', appJs.text.includes('GUEST_VIEWS') && appJs.text.includes('guestCanView') && appJs.text.includes('GUEST_INTERACT_SELECTOR') && appJs.text.includes('data-guest-login') && appJs.text.includes('guestInteract') && appJs.text.includes('go(r0 ? r0.view : "home"'));
     check('client: separate login + signup screens', appJs.text.includes('function renderLogin') && appJs.text.includes('function renderSignup') && appJs.text.includes('mode: "login"') && appJs.text.includes('mode: "signup"') && appJs.text.includes('#/login') && appJs.text.includes('#/signup') && appJs.text.includes('loginTitle') && appJs.text.includes('signupTitle') && !appJs.text.includes('function renderSignin'));
     check('client: AI code explainer button + box', appJs.text.includes('function explainBoxHtml') && appJs.text.includes('data-explain') && appJs.text.includes('"/explain"') && appJs.text.includes('explainCode') && appJs.text.includes('state.explanations'));
     const geminiJs = await fs.readFile(path.join(ROOT, 'lib', 'gemini.js'), 'utf8');
@@ -1365,7 +1384,7 @@ async function main() {
     check('index.html carries og:site_name', home.status === 200 && home.text.includes('og:site_name') && home.text.includes('content="كودرز"'), home.text.slice(0, 200));
     check('index.html carries JSON-LD WebSite schema', home.text.includes('application/ld+json') && home.text.includes('"@type":"WebSite"') && home.text.includes('https://codersapp.site/'));
     check('index.html links the favicon', home.text.includes('rel="icon"') && home.text.includes('/api/favicon.ico'));
-    check('index.html references the new asset versions (?v=40 app, ?v=31 css)', home.text.includes('/style.css?v=33') && home.text.includes('/app.js?v=43') && home.text.includes('/i18n.js?v=26') && home.text.includes('/assets.js?v=2'));
+    check('index.html references the new asset versions (?v=40 app, ?v=31 css)', home.text.includes('/style.css?v=33') && home.text.includes('/app.js?v=44') && home.text.includes('/i18n.js?v=27') && home.text.includes('/assets.js?v=2'));
     check('i18n carries cover view + crop strings (ar + en)', i18nJs.text.includes('viewCover: "عرض صورة الغلاف"') && i18nJs.text.includes('viewCover: "View cover photo"') && i18nJs.text.includes('coverCropTitle: "تعديل صورة الغلاف"') && i18nJs.text.includes('coverCropTitle: "Adjust cover photo"'));
     check('i18n carries avatar view + crop strings (ar + en)', i18nJs.text.includes('viewAvatar: "عرض الصورة الشخصية"') && i18nJs.text.includes('viewAvatar: "View profile photo"') && i18nJs.text.includes('avatarCropTitle: "تعديل الصورة الشخصية"') && i18nJs.text.includes('avatarCropTitle: "Adjust profile photo"') && i18nJs.text.includes('avatarCropHint: "اسحب الصورة لتحريكها') && i18nJs.text.includes('avatarCropHint: "Drag the photo to move it') && i18nJs.text.includes('avatarZoom: "التكبير"') && i18nJs.text.includes('avatarZoom: "Zoom"'));
     check('i18n carries photo-privacy strings (ar + en)', i18nJs.text.includes('photoPrivacy: "خصوصية الصور"') && i18nJs.text.includes('photoPrivacy: "Photo privacy"') && i18nJs.text.includes('visPublic: "العام — الجميع"') && i18nJs.text.includes('visPublic: "Public — everyone"') && i18nJs.text.includes('visFollowers: "المتابعون"') && i18nJs.text.includes('visFollowers: "Followers"') && i18nJs.text.includes('visFollowing: "أتابعهُم"') && i18nJs.text.includes('visFollowing: "People I follow"') && i18nJs.text.includes('visPrivate: "خاص — أنا فقط"') && i18nJs.text.includes('visPrivate: "Private — only me"') && i18nJs.text.includes('photoLocked: "الصورة دي خاصة"') && i18nJs.text.includes('photoLocked: "This photo is private"') && i18nJs.text.includes('coverPrivate: "خاص"') && i18nJs.text.includes('coverPrivate: "Private"') && i18nJs.text.includes('verifiedAccount: "هذا الحساب موثَّق') && i18nJs.text.includes('verifiedAccount: "This account is verified'));
