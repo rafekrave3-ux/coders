@@ -1144,3 +1144,63 @@ body.dark .poll-opt .fill{background:#4a3577}
   .mind-actions button{font-size:14.5px}
   .actions .act{font-size:14px}
 }
+
+/* ---------- profile + post-card sizing fix (2026-12-29) ----------
+   Post media margins were mirrored: in RTL the avatar sits on the
+   right, so full-bleed media must extend -90px to the RIGHT and
+   -18px to the left; the old values pushed video 68px past the
+   card's left edge (cropped on Rafiq's phone). Card max-width
+   calc(100%-20px) + 12px margins also overflowed by 4px. */
+.post,.mind-card,.ad-card,.stories-card,.page{max-width:none;width:auto}
+.post{overflow:hidden}
+.post-ava{flex:none}
+.post-body{flex:1 1 auto;min-width:0}
+.post-images,.post-videos{margin:12px -90px 0 -18px;max-width:calc(100% + 108px)}
+[dir="ltr"] .post-images,[dir="ltr"] .post-videos{margin:12px -18px 0 -90px}
+.post-videos video,.post-images img{width:100%;max-width:100%;display:block}
+/* profile: fluid at every width */
+.cover{width:100%;max-width:100%;overflow:hidden}
+.cover img{max-width:100%}
+.pf-cover-bar{max-width:100%}
+.pf-cover-tools{flex:none}
+.profile-head{max-width:100%;min-width:0}
+.pf-ava-wrap{max-width:40vw}
+.pf-ava-wrap .avatar-lg,.pf-ava-wrap .avatar-fallback{max-width:40vw;max-height:40vw;object-fit:cover}
+.pf-name{overflow-wrap:anywhere}
+.pf-handle,.pf-bio,.pf-meta,.pf-stats{overflow-wrap:anywhere;min-width:0}
+.pf-actions{max-width:100%}
+.pf-actions>*{min-width:0}
+.pf-main-btn{flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pf-share-btn{flex:none}
+.pf-dots-btn{flex:none}
+.pf-tabs{max-width:100%;overflow-x:auto;scrollbar-width:none}
+.pf-tabs::-webkit-scrollbar{display:none}
+.pf-tabs button{flex:1 0 auto;min-width:0}
+.pf-photos-card{max-width:none;width:auto}
+.pf-photos-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pf-photos-grid img{min-width:0}
+.pf-videos-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pf-videos-grid video{min-width:0;max-width:100%}
+.pf-about,.pf-friends{max-width:none;width:auto;overflow-wrap:anywhere}
+@media (max-width:700px){
+  .post-images,.post-videos{margin:12px -84px 0 -16px;max-width:calc(100% + 100px)}
+  [dir="ltr"] .post-images,[dir="ltr"] .post-videos{margin:12px -16px 0 -84px}
+  .profile-head{padding:0 14px 4px}
+  .pf-actions{gap:8px}
+  .pf-main-btn{padding:14px 8px;font-size:15.5px}
+  .pf-share-btn{padding:14px 12px;font-size:14.5px}
+  .pf-dots-btn{width:48px}
+  .pf-tabs{padding:0 2px}
+  .pf-tabs button{font-size:clamp(12.5px,3.8vw,15px);padding:13px 6px}
+  .pf-name{font-size:clamp(23px,7vw,29px)}
+  .pf-bio{font-size:15.5px}
+  .cover{height:clamp(130px,42vw,175px)}
+  .pf-ava-wrap{width:min(116px,32vw);margin-top:calc(min(116px,32vw) / -2)}
+  .pf-ava-wrap .avatar-lg,.pf-ava-wrap .avatar-fallback{width:min(116px,32vw);height:min(116px,32vw)}
+}
+@media (max-width:380px){
+  .pf-share-btn{padding:13px 9px;font-size:13.5px}
+  .pf-main-btn{font-size:14.5px}
+  .pf-dots-btn{width:42px}
+  .pf-videos-grid{grid-template-columns:minmax(0,1fr)}
+}

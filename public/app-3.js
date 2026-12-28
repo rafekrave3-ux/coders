@@ -40,7 +40,7 @@ function storiesStripHtml() {
   return '<div class="mind-card"><div class="mind-top">' + avatarHtml(state.user) +
     '<button class="mind-input" id="mind-open">' + esc(t("whatsHappening")) + "</button></div>" +
     '<div class="mind-actions">' +
-    '<button id="mind-live">' + ICONS.video + '' + esc(t("socialLive")) + "</button>" +
+    '<button id="mind-video">' + ICONS.video + '' + esc(t("videosTab")) + "</button>" +
     '<button id="mind-photo">' + ICONS.image + esc(t("storyPhoto")) + "</button>" +
     '<button id="mind-feeling">' + ICONS.smile + '' + esc(t("socialFeeling")) + "</button>" +
     "</div></div>" +
@@ -51,7 +51,7 @@ async function loadStories() {
   var add = $("#story-add");
   if (add) add.onclick = function () { openStoryComposer(); };
   var mind = $("#mind-open"); if (mind) mind.onclick = function () { openCompose(); };
-  var live = $("#mind-live"); if (live) live.onclick = function () { toast(t("liveSoon")); };
+  var mvid = $("#mind-video"); if (mvid) mvid.onclick = function () { openCompose(); };
   var mph = $("#mind-photo"); if (mph) mph.onclick = function () { openCompose(); };
   var mfe = $("#mind-feeling"); if (mfe) mfe.onclick = function () { openCompose(); };
   try {
