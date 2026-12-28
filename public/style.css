@@ -922,3 +922,80 @@ body.dark .poll-opt .fill{background:#4a3577}
   .story-card{width:104px;height:178px}
   .group-cover{height:170px}
 }
+
+/* ---------- responsive sizing: any width / any height ----------
+   The purple redesign set .main{width:640px} AFTER the mobile rules,
+   so phones rendered a 640px column and cards/video/bottom-nav were
+   cropped. Everything below is fluid: no fixed page widths, no
+   horizontal scroll, dvh heights so mobile browser chrome and short
+   desktop windows never cut content. */
+html,body{max-width:100%;overflow-x:clip}
+body{min-height:100dvh}
+img,video,canvas,svg{max-width:100%}
+video{height:auto}
+.app{width:100%;max-width:100%;min-height:100dvh;margin-inline:auto}
+.main{width:min(640px,100%);min-width:0;flex:1 1 auto;min-height:100dvh}
+.sidebar{flex:none;height:100dvh}
+.rail{flex:none;width:min(350px,100%);height:100dvh}
+.post,.mind-card,.ad-card,.stories-card,.page{max-width:calc(100% - 20px)}
+.post-body,.mind-input,.post-head,.group-head{min-width:0}
+.post-head .nm,.post-head .hd{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.post-text,.comment-text,.group-desc{overflow-wrap:anywhere}
+/* media spans the card padding only — never past the card edge */
+.post-images,.post-videos{margin:12px -18px 6px;max-width:calc(100% + 36px);overflow:hidden}
+[dir="ltr"] .post-images,[dir="ltr"] .post-videos{margin:12px -18px 6px}
+.post-images img,.post-videos video{width:100%;max-width:100%;display:block}
+.mind-actions button{min-width:0;white-space:normal}
+.stories-row{max-width:100%}
+.drawer{width:min(300px,88vw)}
+.modal{width:min(480px,100%);max-height:min(85dvh,100%)}
+.compose-modal{width:min(600px,100%);max-height:100dvh}
+.story-viewer{width:min(430px,100vw);height:min(760px,100dvh)}
+.tools-grid{grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr))}
+.gif-grid{grid-template-columns:repeat(auto-fill,minmax(min(100px,100%),1fr))}
+.reply-menu .menu{min-width:min(260px,90vw)}
+.bottomnav{left:0;right:0;width:100%}
+.bottomnav .bn-row{width:100%}
+.bottomnav button{flex:1 1 0;min-width:0}
+@media (max-width:1100px){
+  .main{width:min(640px,calc(100% - 90px))}
+}
+@media (max-width:700px){
+  .app{display:block;width:100%;padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+  .main{width:100%;max-width:100%}
+  .mobile-topbar{width:100%;gap:8px;padding-inline:12px}
+  .mt-logo{font-size:clamp(22px,7vw,30px);min-width:0}
+  .mt-actions{gap:6px;flex:none}
+  .mt-actions button{width:clamp(38px,11vw,46px);height:clamp(38px,11vw,46px)}
+  .mt-actions .mt-avatar .avatar,.mt-actions .mt-avatar .avatar-fallback{width:clamp(38px,11vw,46px);height:clamp(38px,11vw,46px)}
+  .social-tabs{width:100%;top:62px;padding-inline:8px}
+  .social-tab{flex:1 1 0;min-width:0;padding:9px 2px;font-size:clamp(13px,4vw,17px)}
+  .post,.mind-card,.ad-card{margin:10px}
+  .mind-card{padding:12px 12px 6px}
+  .mind-top{gap:8px}
+  .mind-top .avatar,.mind-top .avatar-fallback{width:44px;height:44px;flex:none}
+  .mind-input{padding:13px 14px;font-size:15px}
+  .mind-actions button{font-size:14px;padding:11px 2px;gap:4px}
+  .post{padding:16px 14px}
+  .post-images,.post-videos{margin:12px -14px 6px;max-width:calc(100% + 28px)}
+  [dir="ltr"] .post-images,[dir="ltr"] .post-videos{margin:12px -14px 6px}
+  .actions{flex-wrap:wrap;gap:2px}
+  .act{flex:1 1 0;min-width:0;padding:8px 2px}
+  .group-tabs button{min-width:0;font-size:15px;padding:10px 2px}
+  .group-head h2{font-size:clamp(22px,7vw,30px);overflow-wrap:anywhere}
+  .group-actions{flex-wrap:wrap}
+  .modal-back{padding:10px}
+  .compose-modal{height:100dvh;max-height:100dvh}
+  .story-viewer{border-radius:0}
+}
+@media (max-width:360px){
+  .post,.mind-card,.ad-card,.page{margin-inline:6px;max-width:calc(100% - 12px)}
+  .story-card{width:92px;height:160px}
+  .mind-actions button{font-size:13px}
+  .social-tab{font-size:12.5px}
+}
+@media (max-height:500px){
+  .sidebar,.rail{height:100dvh}
+  .story-viewer{height:100dvh}
+  .modal{max-height:96dvh}
+}
