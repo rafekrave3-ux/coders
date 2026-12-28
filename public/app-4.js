@@ -59,6 +59,24 @@ async function renderChat(convId) {
   if (input) input.addEventListener("keydown", function (ev) { if (ev.key === "Enter") sendChat(); });
 }
 
+/* ---------- video (Facebook Watch style) ---------- */
+async function renderVideo() {
+  layout('<div class="topbar"><h1>' + esc(t("socialVideo")) + '</h1></div><div id="video-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  var wrap = $("#video-wrap");
+  try {
+    var results = await Promise.all([
+      api("/api/feed?tab=foryou&limit=50").catch(function () { return { posts: [] }; }),
+      api("/api/explore").catch(function () { return { popularPosts: [] }; })
+    ]);
+    var seen = {}, vids = [];
+    (results[0].posts || []).concat(results[1].popularPosts || []).forEach(function (p) {
+      if (p && p.videos && p.videos.length && !seen[p.id]) { seen[p.id] = 1; vids.push(p); }
+    });
+    wrap.innerHTML = vids.length ? vids.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>";
+    bindPostCards(wrap);
+  } catch (e) { wrap.innerHTML = '<div class="page err-msg">' + esc(e.message) + "</div>"; }
+}
+
 /* ---------- explore ---------- */
 async function renderExplore() {
   layout('<div class="topbar"><h1>' + esc(t("explore")) + '</h1></div><div id="explore-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
@@ -142,11 +160,30 @@ async function renderCommunity(handle) {
       '<div class="group-actions"><button class="btn-accent group-join" id="comm-join-btn">' + (c.isMember ? "✓ " : "") + esc(c.isMember ? t("leaveCommunity") : t("joinCommunity")) + "</button>" +
       '<button class="btn group-invite" id="comm-invite-btn">' + esc(t("inviteBtn")) + ' 👤+</button>' +
       '<button class="btn group-dots" id="comm-dots-btn" aria-label="…">•••</button></div></div>' +
-      '<nav class="group-tabs"><button class="active">' + esc(t("socialDiscussion")) + "</button><button>" + esc(t("members")) + "</button><button>" + esc(t("socialMedia")) + "</button><button>" + esc(t("socialFiles")) + "</button></nav></section>" +
+      '<nav class="group-tabs"><button class="active" data-gtab="discussion">' + esc(t("socialDiscussion")) + '</button><button data-gtab="members">' + esc(t("members")) + '</button><button data-gtab="media">' + esc(t("socialMedia")) + '</button><button data-gtab="files">' + esc(t("socialFiles")) + "</button></nav></section>" +
       (c.isMember ? '<div class="mind-card group-mind"><div class="mind-top">' + avatarHtml(state.user) + '<button class="mind-input" id="comm-mind">' + esc(t("socialWriteGroup")) + "</button></div>" +
         '<div class="mind-actions"><button id="comm-mind-photo">' + ICONS.image + esc(t("storyPhoto")) + '</button><button id="comm-mind-poll">' + ICONS.poll + esc(t("typePoll")) + '</button><button id="comm-mind-q">' + ICONS.clock + esc(t("socialQuestion")) + '</button></div></div>' : "") +
-      '<div id="comm-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
+      '<div id="comm-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>" +
+      '<div id="comm-members" class="page hidden">' + ((d.members || []).length ? d.members.map(function (u) {
+        return '<div class="sugg-row">' + avatarHtml(u) + '<div class="who"><div class="nm"><a href="#/profile/' + escAttr(u.handle) + '" style="color:var(--text)">' + esc(u.name) + '</a> ' + verifiedBadge(u) + '</div><div class="hd">@' + esc(u.handle) + "</div></div></div>";
+      }).join("") : '<p class="muted">—</p>') + "</div>" +
+      '<div id="comm-media" class="hidden"><div class="pf-photos-card"><div class="pf-photos-grid">' +
+      posts.reduce(function (acc, p) { return acc.concat((p.images || []).map(function (src) { return '<img src="' + escAttr(postImageSrc(src)) + '" alt="" loading="lazy">'; })); }, []).join("") +
+      "</div></div>" + posts.filter(function (p) { return p.videos && p.videos.length; }).map(postCardHtml).join("") + "</div>" +
+      '<div id="comm-files" class="hidden">' + (posts.filter(function (p) { return p.type === "code" && p.code; }).length
+        ? posts.filter(function (p) { return p.type === "code" && p.code; }).map(postCardHtml).join("")
+        : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
     bindPostCards(wrap);
+    $$("[data-gtab]", wrap).forEach(function (b) {
+      b.onclick = function () {
+        $$("[data-gtab]", wrap).forEach(function (x) { x.classList.toggle("active", x === b); });
+        var tab = b.getAttribute("data-gtab");
+        [["discussion", "comm-posts"], ["members", "comm-members"], ["media", "comm-media"], ["files", "comm-files"]].forEach(function (pair) {
+          var el = document.getElementById(pair[1]); if (el) el.classList.toggle("hidden", pair[0] !== tab);
+        });
+        var mind = wrap.querySelector(".group-mind"); if (mind) mind.classList.toggle("hidden", tab !== "discussion");
+      };
+    });
     $$("[data-nav]", wrap).forEach(function (b) { b.onclick = function () { go(b.getAttribute("data-nav"), ""); }; });
     var jb = $("#comm-join-btn");
     if (jb) jb.onclick = function () {
@@ -1195,6 +1232,7 @@ function render() {
   else if (state.view === "notifications") renderNotifications();
   else if (state.view === "messages") renderMessages();
   else if (state.view === "chat") renderChat(state.viewParam);
+  else if (state.view === "video") renderVideo();
   else if (state.view === "explore") renderExplore();
   else if (state.view === "communities") renderCommunities();
   else if (state.view === "community") renderCommunity(state.viewParam);
