@@ -2449,12 +2449,15 @@ app.post('/api/communities', requireAuth, requireOnboarded, async (req, res) => 
 app.get('/api/communities/:handle', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const community = await db.getCommunityByHandle(String(req.params.handle).toLowerCase());
   if (!community) return bad(res, 404, 'community not found');
-  const [posts, memberCount, isMember] = await Promise.all([
+  const [posts, memberCount, isMember, memberIds] = await Promise.all([
     db.listCommunityPosts(community.id, { limit: 50 }),
     db.countCommunityMembers(community.id),
     req.user ? db.isCommunityMember(community.id, req.user.id) : Promise.resolve(false),
+    db.listCommunityMemberIds ? db.listCommunityMemberIds(community.id, 100) : Promise.resolve([]),
   ]);
-  res.json({ community: { ...community, member_count: memberCount, isMember }, posts: await enrichPosts(posts, req.user || null) });
+  const memberUsers = memberIds.length ? await db.getUsersByIds(memberIds) : [];
+  const members = memberUsers.filter((u) => u && !u.suspended).map((u) => publicUser(u, req.user?.id || null));
+  res.json({ community: { ...community, member_count: memberCount, isMember }, members, posts: await enrichPosts(posts, req.user || null) });
 });
 app.post('/api/communities/:handle/join', requireAuth, requireOnboarded, async (req, res) => {
   const community = await db.getCommunityByHandle(String(req.params.handle).toLowerCase());
