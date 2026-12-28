@@ -1446,7 +1446,8 @@ app.get('/api/posts/:id/stats', requireAuth, requireOnboarded, async (req, res) 
 
 app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], video = null, scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null, quote_id = null } = req.body || {};
+    let { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], video = null, scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null, quote_id = null } = req.body || {};
+    if (!content && req.body && req.body.text) content = req.body.text;
     if (!['text', 'code', 'poll'].includes(type)) return bad(res, 400, 'type must be text, code or poll');
     if (String(content).length > 500) return bad(res, 400, 'post text is limited to 500 characters');
     if (type === 'code') {

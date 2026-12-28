@@ -159,7 +159,7 @@ async function main() {
     check('manifest is valid JSON', !!manifest);
     check('manifest: name + short_name are كودرز', manifest && manifest.name === 'كودرز — Coders' && manifest.short_name === 'كودرز');
     check('manifest: display standalone, start_url /, scope /', manifest && manifest.display === 'standalone' && manifest.start_url === '/' && manifest.scope === '/');
-    check('manifest: theme_color is the site accent, background white', manifest && manifest.theme_color === '#1d9bf0' && manifest.background_color === '#ffffff');
+    check('manifest: theme_color is the site accent, background white', manifest && manifest.theme_color === '#4b2a85' && manifest.background_color === '#eee9f5');
     check('manifest: lang ar', manifest && manifest.lang === 'ar');
     const icons = (manifest && manifest.icons) || [];
     const bySize = (size, purpose) => icons.find((i) => i.sizes === size && (!purpose || i.purpose === purpose));
@@ -197,7 +197,7 @@ async function main() {
     // --- service worker ---
     const sw = await api('GET', '/sw.js');
     check('sw.js serves', sw.status === 200 && (sw.headers.get('content-type') || '').includes('javascript'));
-    check('sw: versioned cache name', sw.text.includes("coders-pwa-v19"));
+    check('sw: versioned cache name', sw.text.includes("coders-pwa-v22"));
     check('sw: skipWaiting + clients.claim (prompt updates)', sw.text.includes('skipWaiting') && sw.text.includes('clients.claim'));
     check('sw: /api/* data is network-only (early return before caching)', sw.text.includes('if (isApi(url))'));
     check('sw: cache.put only happens for static assets', /if \(isStaticAsset\(url\)\) \{[\s\S]*cache\.put/.test(sw.text));
@@ -211,7 +211,7 @@ async function main() {
     const home = await api('GET', '/');
     check('index links the manifest + theme-color + Apple tags',
       home.text.includes('<link rel="manifest" href="/manifest.json">') &&
-      home.text.includes('name="theme-color" content="#1d9bf0"') &&
+      home.text.includes('name="theme-color" content="#4b2a85"') &&
       home.text.includes('apple-mobile-web-app-capable') &&
       home.text.includes('/api/apple-touch-icon.png'));
 
