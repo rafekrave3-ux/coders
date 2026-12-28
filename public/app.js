@@ -1864,10 +1864,21 @@ function layout(mainHtml, opts) {
     var ic = (it.v === "tools" || it.v === "ai") ? '<img class="nav-koby" src="' + escAttr(A.mascot || "") + '" alt="Koby">' : ICONS[it.icon];
     return '<button class="nav-item' + (active ? " active" : "") + '" data-nav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ic + '<span class="nav-label">' + esc(it.label) + "</span>" + badge + "</button>";
   }).join("");
+  var socialTabs = [
+    { v: "home", label: t("home") }, { v: "communities", label: t("socialGroups") },
+    { v: "explore", label: t("socialVideo") }, { v: "jobs", label: t("socialMarket") },
+    { v: "companies", label: t("socialPages") }
+  ].map(function (tb) {
+    var on = state.view === tb.v || (tb.v === "communities" && state.view === "community") || (tb.v === "companies" && state.view === "company");
+    return '<button class="social-tab' + (on ? " active" : "") + '" data-nav="' + tb.v + '">' + esc(tb.label) + "</button>";
+  }).join("");
   root.innerHTML =
-    '<header class="mobile-topbar"><button class="mt-logo" data-nav="home"><img src="' + escAttr(A.mascot || "") + '" alt=""><span>كودرز<b>&lt;/&gt;</b></span></button>' +
+    '<header class="mobile-topbar"><button class="mt-logo" data-nav="home"><span>كودرز<b>.</b></span></button>' +
     '<div class="mt-actions"><button data-nav="search" aria-label="' + escAttr(t("search")) + '">' + ICONS.search + '</button>' +
-    '<button data-nav="notifications" aria-label="' + escAttr(t("notifications")) + '">' + ICONS.bell + '<span class="badge hidden" data-badge="notif"></span></button></div></header>' +
+    '<button data-nav="messages" aria-label="' + escAttr(t("messages")) + '">' + ICONS.comment + '<span class="badge hidden" data-badge="msg"></span></button>' +
+    '<button data-nav="notifications" aria-label="' + escAttr(t("notifications")) + '">' + ICONS.bell + '<span class="badge hidden" data-badge="notif"></span></button>' +
+    '<button class="mt-avatar" id="mt-avatar" aria-label="' + escAttr(t("profile")) + '">' + avatarHtml(state.user) + "</button></div></header>" +
+    '<nav class="social-tabs">' + socialTabs + "</nav>" +
     '<div class="app">' +
     '<aside class="sidebar">' +
     '<div class="logo-row"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>' +
@@ -1899,6 +1910,7 @@ function layout(mainHtml, opts) {
   });
   var sc = $("#side-compose"); if (sc) sc.onclick = function () { openCompose(); };
   var fc = $("#fab-compose"); if (fc) fc.onclick = function () { openCompose(); };
+  var mta = $("#mt-avatar"); if (mta) mta.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
   var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
   var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
   if (state.drawer) bindDrawer();
@@ -2991,11 +3003,15 @@ async function pickVideoFile(file) {
   return readFileDataUri(file);
 }
 function storiesStripHtml() {
-  var mine = state.user ? '<button class="story-item" id="story-add"><span class="story-ring add">' + avatarHtml(state.user) + '<span class="story-plus">+</span></span><span class="story-name">' + esc(t("addStory")) + "</span></button>" : "";
-  return '<div class="stories-card"><div class="stories-row" id="stories-row">' + mine + "</div></div>" +
-    '<div class="mind-card">' + avatarHtml(state.user) +
-    '<button class="mind-input" id="mind-open">' + esc(t("whatsHappening")) + "</button>" +
-    '<button class="mind-live" id="mind-live" title="' + escAttr(t("liveSoon")) + '">🔴</button></div>';
+  var mine = '<button class="story-card story-own" id="story-add"><span class="story-own-photo">' + avatarHtml(state.user) + '</span><span class="story-plus">+</span><span class="story-card-name">' + esc(t("yourStory")) + "</span></button>";
+  return '<div class="mind-card"><div class="mind-top">' + avatarHtml(state.user) +
+    '<button class="mind-input" id="mind-open">' + esc(t("whatsHappening")) + "</button></div>" +
+    '<div class="mind-actions">' +
+    '<button id="mind-live"><span class="mind-ic live">🎥</span>' + esc(t("socialLive")) + "</button>" +
+    '<button id="mind-photo"><span class="mind-ic photo">🖼️</span>' + esc(t("storyPhoto")) + "</button>" +
+    '<button id="mind-feeling"><span class="mind-ic feeling">😊</span>' + esc(t("socialFeeling")) + "</button>" +
+    "</div></div>" +
+    '<div class="stories-row" id="stories-row">' + mine + "</div>";
 }
 async function loadStories() {
   var row = $("#stories-row"); if (!row) return;
@@ -3003,6 +3019,8 @@ async function loadStories() {
   if (add) add.onclick = function () { openStoryComposer(); };
   var mind = $("#mind-open"); if (mind) mind.onclick = function () { openCompose(); };
   var live = $("#mind-live"); if (live) live.onclick = function () { toast(t("liveSoon")); };
+  var mph = $("#mind-photo"); if (mph) mph.onclick = function () { openCompose(); };
+  var mfe = $("#mind-feeling"); if (mfe) mfe.onclick = function () { openCompose(); };
   try {
     var d = await api("/api/stories");
     state.stories = d.stories || [];
@@ -3010,8 +3028,13 @@ async function loadStories() {
     var items = state.stories.filter(function (st) {
       var uid = st.author && st.author.id; if (!uid || seen[uid]) return false; seen[uid] = 1; return true;
     }).map(function (st) {
-      return '<button class="story-item" data-story-user="' + st.author.id + '"><span class="story-ring">' + avatarHtml(st.author) +
-        '</span><span class="story-name">' + esc(st.author.name || "") + "</span></button>";
+      var bg = "";
+      if (st.mediaId && st.mediaKind !== "video") bg = '<img class="story-card-bg" src="/api/images/' + st.mediaId + '" alt="">';
+      else if (st.mediaId) bg = '<video class="story-card-bg protected-video" src="/api/images/' + st.mediaId + '" muted playsinline preload="metadata"></video>';
+      else bg = '<span class="story-card-bg bg-' + escAttr(st.bg || "purple") + '"></span>';
+      return '<button class="story-card" data-story-user="' + st.author.id + '">' + bg +
+        '<span class="story-card-avatar">' + avatarHtml(st.author) + "</span>" +
+        '<span class="story-card-name">' + esc(st.author.name || "") + "</span></button>";
     }).join("");
     row.insertAdjacentHTML("beforeend", items);
     $$("[data-story-user]", row).forEach(function (b) {
@@ -4287,23 +4310,38 @@ async function renderCommunities() {
   } catch (e) { el.innerHTML = '<div class="err-msg">' + esc(e.message) + "</div>"; }
 }
 async function renderCommunity(handle) {
-  layout('<div class="topbar"><h1>' + esc(t("communities")) + '</h1></div><div id="comm-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  layout('<div id="comm-wrap"><div class="page muted">' + esc(t("loading")) + "</div></div>");
   var wrap = $("#comm-wrap");
   try {
     var d = await api("/api/communities/" + encodeURIComponent(handle));
     var c = d.community, posts = d.posts || [];
-    wrap.innerHTML = '<div class="page"><h2 style="margin:0">' + esc(c.name) + '</h2><div class="muted">@' + esc(c.handle) + " • " + (c.member_count || 0) + " " + esc(t("members")) + "</div>" +
-      (c.description ? '<p style="white-space:pre-wrap">' + esc(c.description) + "</p>" : "") +
-      '<div style="display:flex;gap:8px;margin-top:12px"><button class="btn-accent" id="comm-join-btn">' + esc(c.isMember ? t("leaveCommunity") : t("joinCommunity")) + "</button>" +
-      (c.isMember ? '<button class="btn btn-outline" id="comm-post-btn">' + esc(t("postInCommunity")) + "</button>" : "") + "</div></div>" +
+    var initial = esc((c.name || "م").trim().charAt(0) || "م");
+    wrap.innerHTML =
+      '<section class="group-hero"><div class="group-cover"><button class="group-round" onclick="history.back()" aria-label="' + escAttr(t("back")) + '">‹</button>' +
+      '<span class="group-cover-title">' + esc(t("socialGroups")) + "</span>" +
+      '<button class="group-round" data-nav="search" aria-label="' + escAttr(t("search")) + '">' + ICONS.search + "</button></div>" +
+      '<div class="group-head"><div class="group-icon">' + initial + "</div>" +
+      '<h2>' + esc(c.name) + "</h2>" +
+      '<div class="group-meta"><span>' + esc(t("socialPublicGroup")) + "</span><span>•</span><span>" + (c.member_count || 0) + " " + esc(t("members")) + "</span><span>•</span><span>@" + esc(c.handle) + "</span></div>" +
+      (c.description ? '<p class="group-desc">' + esc(c.description) + "</p>" : "") +
+      '<div class="group-actions"><button class="btn-accent group-join" id="comm-join-btn">' + (c.isMember ? "✓ " : "") + esc(c.isMember ? t("leaveCommunity") : t("joinCommunity")) + "</button>" +
+      (c.isMember ? '<button class="btn group-invite" id="comm-post-btn">' + esc(t("postInCommunity")) + "</button>" : "") + "</div></div>" +
+      '<nav class="group-tabs"><button class="active">' + esc(t("socialDiscussion")) + "</button><button>" + esc(t("members")) + "</button><button>" + esc(t("socialMedia")) + "</button><button>" + esc(t("socialFiles")) + "</button></nav></section>" +
+      (c.isMember ? '<div class="mind-card group-mind"><div class="mind-top">' + avatarHtml(state.user) + '<button class="mind-input" id="comm-mind">' + esc(t("socialWriteGroup")) + "</button></div>" +
+        '<div class="mind-actions"><button id="comm-mind-photo"><span class="mind-ic photo">🖼️</span>' + esc(t("storyPhoto")) + "</button><button id=\"comm-mind-poll\"><span class=\"mind-ic poll\">📊</span>" + esc(t("typePoll")) + "</button><button id=\"comm-mind-q\"><span class=\"mind-ic feeling\">🕐</span>" + esc(t("socialQuestion")) + "</button></div></div>" : "") +
       '<div id="comm-posts">' + (posts.length ? posts.map(postCardHtml).join("") : '<div class="page muted">' + esc(t("noPosts")) + "</div>") + "</div>";
     bindPostCards(wrap);
+    $$("[data-nav]", wrap).forEach(function (b) { b.onclick = function () { go(b.getAttribute("data-nav"), ""); }; });
     var jb = $("#comm-join-btn");
     if (jb) jb.onclick = function () {
+      if (!requireLogin()) return;
       api("/api/communities/" + encodeURIComponent(c.handle) + (c.isMember ? "/leave" : "/join"), { method: "POST" }).then(function () { render(); }).catch(function (e) { toast(e.message); });
     };
     var pb = $("#comm-post-btn");
     if (pb) pb.onclick = function () { openCompose(c.id); };
+    ["comm-mind", "comm-mind-photo", "comm-mind-poll", "comm-mind-q"].forEach(function (id) {
+      var el = document.getElementById(id); if (el) el.onclick = function () { openCompose(c.id); };
+    });
   } catch (e) {
     wrap.innerHTML = '<div class="page"><p class="err-msg">' + esc(e.message) + '</p><button class="btn-accent" onclick="history.back()">' + esc(t("back")) + "</button></div>";
   }
