@@ -1286,11 +1286,11 @@ document.addEventListener("click", function (ev) {
    scope by design. */
 document.addEventListener("contextmenu", function (ev) {
   var tg = ev.target;
-  if (tg && tg.closest && tg.closest(".avatar-protected, .cover-protected")) ev.preventDefault();
+  if (tg && tg.closest && tg.closest(".avatar-protected, .cover-protected, .protected-video")) ev.preventDefault();
 });
 document.addEventListener("dragstart", function (ev) {
   var tg = ev.target;
-  if (tg && tg.closest && tg.closest(".avatar-protected, .cover-protected")) ev.preventDefault();
+  if (tg && tg.closest && tg.closest(".avatar-protected, .cover-protected, .protected-video")) ev.preventDefault();
 });
 /* Verified badge tooltip (Facebook/Twitter style): tap — or hover on
    desktop — shows a small popup near the badge explaining the
@@ -1865,6 +1865,9 @@ function layout(mainHtml, opts) {
     return '<button class="nav-item' + (active ? " active" : "") + '" data-nav="' + it.v + '" data-param="' + escAttr(it.param || "") + '">' + ic + '<span class="nav-label">' + esc(it.label) + "</span>" + badge + "</button>";
   }).join("");
   root.innerHTML =
+    '<header class="mobile-topbar"><button class="mt-logo" data-nav="home"><img src="' + escAttr(A.mascot || "") + '" alt=""><span>كودرز<b>&lt;/&gt;</b></span></button>' +
+    '<div class="mt-actions"><button data-nav="search" aria-label="' + escAttr(t("search")) + '">' + ICONS.search + '</button>' +
+    '<button data-nav="notifications" aria-label="' + escAttr(t("notifications")) + '">' + ICONS.bell + '<span class="badge hidden" data-badge="notif"></span></button></div></header>' +
     '<div class="app">' +
     '<aside class="sidebar">' +
     '<div class="logo-row"><img src="' + escAttr(A.mascot || "") + '" alt="Koby"><span class="mark">كودرز<b>&lt;/&gt;</b></span></div>' +
@@ -2372,6 +2375,12 @@ function postCardHtml(p) {
     var cls = p.images.length === 1 ? "cols-1" : "cols-2";
     imgs = '<div class="post-images ' + cls + '">' + p.images.map(function (src) { return '<img src="' + escAttr(postImageSrc(src)) + '" alt="" loading="lazy">'; }).join("") + "</div>";
   }
+  var vids = "";
+  if (p.videos && p.videos.length) {
+    vids = '<div class="post-videos">' + p.videos.map(function (id) {
+      return '<video class="protected-video" src="/api/images/' + id + '" controls controlsList="nodownload noremoteplayback" disablepictureinpicture playsinline preload="metadata"></video>';
+    }).join("") + "</div>";
+  }
   var code = "";
   if (p.type === "code" && p.code) {
     var lines = esc(p.code).split("\n");
@@ -2408,7 +2417,7 @@ function postCardHtml(p) {
     '<div class="post-head"><a href="#/profile/' + escAttr(a.handle || "") + '" style="color:var(--text)"><span class="nm">' + esc(a.name || "") + '</span>' + verifiedBadge(a) + '</a>' +
     '<span class="hd">@' + esc(a.handle || "") + '</span><a class="tm" href="' + escAttr(location.origin + "/post/" + p.id) + '" data-tmlink="' + p.id + '">' + fmtTime(p.created_at) + "</a></div>" +
     (p.content ? '<div class="post-text">' + linkify(p.content) + "</div>" : "") +
-    badges + code + explain + poll + imgs + quote +
+    badges + code + explain + poll + imgs + vids + quote +
     '<div class="actions">' +
     '<button class="act" data-comments="' + p.id + '" data-can-reply="' + (p.canReply ? "1" : "0") + '" data-can-pin="' + (p.canPinComment ? "1" : "0") + '" data-pinned-id="' + (p.pinned_comment_id || "") + '">' + ICONS.comment + "<span>" + (p.commentsCount || 0) + "</span></button>" +
     '<span class="act views" title="' + escAttr(t("views")) + '">' + ICONS.eye + "<span>" + (p.views || 0) + "</span></span>" +
@@ -2971,11 +2980,166 @@ function writeFeedCache(tab, posts) {
   }
   try { localStorage.removeItem(feedCacheKey(tab)); } catch (e) {}
 }
+/* ---------- stories (24h) + flying reactions ---------- */
+var STORY_EMOJIS = { like: "👍", love: "❤️", laugh: "😂", wow: "😮", care: "🥰", sad: "😢", angry: "😠" };
+function readFileDataUri(file) {
+  return new Promise(function (res, rej) { var r = new FileReader(); r.onload = function () { res(r.result); }; r.onerror = rej; r.readAsDataURL(file); });
+}
+async function pickVideoFile(file) {
+  if (!file) return null;
+  if (file.size > 8 * 1024 * 1024) { toast(t("videoTooBig")); return null; }
+  return readFileDataUri(file);
+}
+function storiesStripHtml() {
+  var mine = state.user ? '<button class="story-item" id="story-add"><span class="story-ring add">' + avatarHtml(state.user) + '<span class="story-plus">+</span></span><span class="story-name">' + esc(t("addStory")) + "</span></button>" : "";
+  return '<div class="stories-card"><div class="stories-row" id="stories-row">' + mine + "</div></div>" +
+    '<div class="mind-card">' + avatarHtml(state.user) +
+    '<button class="mind-input" id="mind-open">' + esc(t("whatsHappening")) + "</button>" +
+    '<button class="mind-live" id="mind-live" title="' + escAttr(t("liveSoon")) + '">🔴</button></div>';
+}
+async function loadStories() {
+  var row = $("#stories-row"); if (!row) return;
+  var add = $("#story-add");
+  if (add) add.onclick = function () { openStoryComposer(); };
+  var mind = $("#mind-open"); if (mind) mind.onclick = function () { openCompose(); };
+  var live = $("#mind-live"); if (live) live.onclick = function () { toast(t("liveSoon")); };
+  try {
+    var d = await api("/api/stories");
+    state.stories = d.stories || [];
+    var seen = {};
+    var items = state.stories.filter(function (st) {
+      var uid = st.author && st.author.id; if (!uid || seen[uid]) return false; seen[uid] = 1; return true;
+    }).map(function (st) {
+      return '<button class="story-item" data-story-user="' + st.author.id + '"><span class="story-ring">' + avatarHtml(st.author) +
+        '</span><span class="story-name">' + esc(st.author.name || "") + "</span></button>";
+    }).join("");
+    row.insertAdjacentHTML("beforeend", items);
+    $$("[data-story-user]", row).forEach(function (b) {
+      b.onclick = function () { openStoryViewer(Number(b.getAttribute("data-story-user"))); };
+    });
+  } catch (e) { /* stories are optional — feed still works */ }
+}
+function openStoryComposer() {
+  if (!requireLogin()) return;
+  var old = $("#story-modal-root"); if (old) old.remove();
+  var root = document.createElement("div"); root.id = "story-modal-root";
+  root.innerHTML = '<div class="compose-modal-back" id="story-back"><div class="compose-modal story-compose">' +
+    '<div class="compose-modal-head"><b>' + esc(t("addStory")) + '</b><button class="modal-x" id="story-close">✕</button></div>' +
+    '<div class="story-preview bg-green" id="story-preview"><textarea id="story-text" maxlength="280" placeholder="' + escAttr(t("storyPh")) + '"></textarea><div id="story-media-preview"></div></div>' +
+    '<div class="story-tools">' +
+    ["green", "dark", "purple", "orange"].map(function (bg) { return '<button class="story-bg bg-' + bg + '" data-story-bg="' + bg + '"></button>'; }).join("") +
+    '<label class="btn-ghost story-file">🖼️ ' + esc(t("storyPhoto")) + '<input type="file" id="story-image" accept="image/*" class="hidden"></label>' +
+    '<label class="btn-ghost story-file">🎬 ' + esc(t("storyVideo")) + '<input type="file" id="story-video" accept="video/mp4,video/webm,video/quicktime" class="hidden"></label>' +
+    "</div>" +
+    '<div id="story-err" class="err-msg"></div>' +
+    '<button class="btn-post story-publish" id="story-publish">' + esc(t("storyPublish")) + "</button>" +
+    "</div></div>";
+  document.body.appendChild(root);
+  var draft = { bg: "green", image: null, video: null };
+  function close() { root.remove(); }
+  $("#story-close").onclick = close;
+  $("#story-back").onclick = function (ev) { if (ev.target.id === "story-back") close(); };
+  $$("[data-story-bg]", root).forEach(function (b) {
+    b.onclick = function () { draft.bg = b.getAttribute("data-story-bg"); $("#story-preview").className = "story-preview bg-" + draft.bg; };
+  });
+  $("#story-image").addEventListener("change", async function (ev) {
+    var f = ev.target.files[0]; if (!f) return;
+    try { draft.image = await compressImage(f); draft.video = null;
+      $("#story-media-preview").innerHTML = '<img src="' + escAttr(draft.image) + '">';
+    } catch (e) { toast(t("errorGeneric")); }
+  });
+  $("#story-video").addEventListener("change", async function (ev) {
+    var uri = await pickVideoFile(ev.target.files[0]); if (!uri) return;
+    draft.video = uri; draft.image = null;
+    $("#story-media-preview").innerHTML = '<video class="protected-video" src="' + escAttr(uri) + '" controls controlsList="nodownload noremoteplayback" disablepictureinpicture playsinline></video>';
+  });
+  $("#story-publish").onclick = async function () {
+    var text = $("#story-text").value.trim();
+    if (!text && !draft.image && !draft.video) { $("#story-err").textContent = t("contentEmpty"); return; }
+    this.disabled = true;
+    try {
+      await api("/api/stories", { method: "POST", body: { text: text, image: draft.image, video: draft.video, bg: draft.bg } });
+      close(); toast(t("storyDone")); if (state.view === "home") render();
+    } catch (e) { this.disabled = false; $("#story-err").textContent = e.message; }
+  };
+}
+function openStoryViewer(userId) {
+  var list = (state.stories || []).filter(function (st) { return st.author && st.author.id === userId; })
+    .sort(function (a, b) { return a.created_at < b.created_at ? -1 : 1; });
+  if (!list.length) return;
+  var idx = 0, timer = null;
+  var old = $("#story-viewer-root"); if (old) old.remove();
+  var root = document.createElement("div"); root.id = "story-viewer-root";
+  document.body.appendChild(root);
+  function close() { if (timer) clearTimeout(timer); root.remove(); }
+  function fly(emoji, fromEl) {
+    var layer = $(".story-fly-layer", root); if (!layer) return;
+    for (var i = 0; i < 6; i++) {
+      var s = document.createElement("span"); s.className = "story-fly"; s.textContent = emoji;
+      s.style.insetInlineStart = (38 + Math.random() * 24) + "%";
+      s.style.animationDelay = (i * 0.09) + "s";
+      s.style.fontSize = (26 + Math.random() * 22) + "px";
+      layer.appendChild(s);
+      (function (el) { setTimeout(function () { el.remove(); }, 2400); })(s);
+    }
+    if (fromEl) { fromEl.classList.remove("pop"); void fromEl.offsetWidth; fromEl.classList.add("pop"); }
+  }
+  function show() {
+    var st = list[idx]; if (!st) return close();
+    var media = "";
+    if (st.mediaId && st.mediaKind === "video") media = '<video class="story-media protected-video" src="/api/images/' + st.mediaId + '" autoplay controls controlsList="nodownload noremoteplayback" disablepictureinpicture playsinline></video>';
+    else if (st.mediaId) media = '<img class="story-media" src="/api/images/' + st.mediaId + '" alt="">';
+    var counts = Object.keys(st.reactions || {}).filter(function (k) { return st.reactions[k]; })
+      .map(function (k) { return STORY_EMOJIS[k] + " " + st.reactions[k]; }).join("  ");
+    root.innerHTML = '<div class="story-viewer-back"><div class="story-viewer bg-' + escAttr(st.bg || "green") + '">' +
+      '<div class="story-progress">' + list.map(function (_, i) {
+        return '<span class="seg' + (i < idx ? " done" : i === idx ? " current" : "") + '"><i></i></span>';
+      }).join("") + "</div>" +
+      '<div class="story-head">' + avatarHtml(st.author) + '<div><b>' + esc(st.author.name || "") + '</b><div class="small">' + fmtTime(st.created_at) + "</div></div>" +
+      (state.user && st.author.id === state.user.id ? '<button class="story-del" id="story-del" title="' + escAttr(t("storyDelete")) + '">🗑️</button>' : "") +
+      '<button class="story-x" id="story-x">✕</button></div>' +
+      media +
+      (st.text ? '<div class="story-text">' + esc(st.text) + "</div>" : "") +
+      (counts ? '<div class="story-counts">' + counts + "</div>" : "") +
+      '<div class="story-fly-layer"></div>' +
+      '<div class="story-reacts">' + Object.keys(STORY_EMOJIS).map(function (k) {
+        return '<button data-story-react="' + k + '" class="' + (st.myReaction === k ? "on" : "") + '">' + STORY_EMOJIS[k] + "</button>";
+      }).join("") + "</div>" +
+      '<button class="story-nav prev" id="story-prev"></button><button class="story-nav next" id="story-next"></button>' +
+      "</div></div>";
+    $("#story-x").onclick = close;
+    $(".story-viewer-back", root).onclick = function (ev) { if (ev.target.classList.contains("story-viewer-back")) close(); };
+    $("#story-next").onclick = function () { idx++; show(); };
+    $("#story-prev").onclick = function () { if (idx > 0) { idx--; show(); } };
+    var del = $("#story-del");
+    if (del) del.onclick = async function () {
+      try { await api("/api/stories/" + st.id, { method: "DELETE" }); close(); if (state.view === "home") render(); }
+      catch (e) { toast(e.message); }
+    };
+    $$("[data-story-react]", root).forEach(function (b) {
+      b.onclick = async function () {
+        if (!requireLogin()) return;
+        var kind = b.getAttribute("data-story-react");
+        fly(STORY_EMOJIS[kind], b);
+        try {
+          var d = await api("/api/stories/" + st.id + "/react", { method: "POST", body: { kind: kind } });
+          st.reactions = d.reactions; st.myReaction = kind;
+          $$("[data-story-react]", root).forEach(function (x) { x.classList.toggle("on", x === b); });
+        } catch (e) { toast(e.message); }
+      };
+    });
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(function () { idx++; show(); }, st.mediaKind === "video" ? 30000 : 6000);
+  }
+  show();
+}
+
 async function renderHome() {
   layout('<div class="topbar"><h1>' + esc(t("home")) + '</h1><div class="tabs">' +
     '<button class="tab' + (state.feedTab === "foryou" ? " active" : "") + '" id="tab-foryou">' + esc(t("forYou")) + "</button>" +
     '<button class="tab' + (state.feedTab === "following" ? " active" : "") + '" id="tab-following">' + esc(t("followingTab")) + "</button></div></div>" +
-    '<div id="feed"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+    storiesStripHtml() + '<div id="feed"><div class="page muted">' + esc(t("loading")) + "</div></div>");
+  loadStories();
   var tabForyou = $("#tab-foryou"); if (tabForyou) tabForyou.onclick = function () { state.feedTab = "foryou"; render(); };
   var tabFollowing = $("#tab-following"); if (tabFollowing) tabFollowing.onclick = function () { state.feedTab = "following"; render(); };
   var feed = $("#feed");
@@ -3109,7 +3273,7 @@ async function pollFeed(tab) {
 
 /* ---------- compose (X-style floating modal) ---------- */
 function freshCompose() {
-  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "", gifOpen: false, communityId: null, quote: null };
+  return { type: "text", content: "", code: "", codeLang: "javascript", pollOptions: ["", ""], images: [], video: null, scheduledDate: "", scheduledTime: "", disclosePaid: false, discloseAi: false, replyPolicy: "everyone", replyMenu: false, emojiOpen: false, emojiCat: "koby", emojiQuery: "", gifOpen: false, communityId: null, quote: null };
 }
 /* The composer is a centered floating modal over the current view (like X
    on the web) — it never navigates away from the feed. state.composeOpen
@@ -3132,7 +3296,7 @@ function openQuote(postId) {
 }
 function composeDirty(c) {
   if (!c) return false;
-  return !!(c.content.trim() || c.code.trim() || c.images.length ||
+  return !!(c.content.trim() || c.code.trim() || c.images.length || c.video ||
     c.pollOptions.some(function (o) { return o.trim(); }) ||
     c.scheduledDate || c.scheduledTime || c.disclosePaid || c.discloseAi || c.quote);
 }
@@ -3148,7 +3312,7 @@ function composeCanPost(c) {
   if (!c) return false;
   if (c.type === "poll") return c.pollOptions.map(function (s) { return s.trim(); }).filter(Boolean).length >= 2;
   if (c.type === "code") return !!c.code.trim();
-  return !!c.content.trim();
+  return !!(c.content.trim() || c.images.length || c.video || c.quote);
 }
 function updatePostBtn() {
   var b = $("#cp-post"); if (!b) return;
@@ -3208,6 +3372,7 @@ function renderComposeModal() {
       return '<div class="th"><img src="' + escAttr(src) + '"><button data-rmimg="' + i + '">✕</button></div>';
     }).join("") + "</div>";
   }
+  if (c.video) html += '<div class="video-preview"><video class="protected-video" src="' + escAttr(c.video) + '" controls controlsList="nodownload noremoteplayback" disablepictureinpicture playsinline preload="metadata"></video><button data-rmvideo="1" aria-label="✕">✕</button></div>';
   html += '<div class="reply-menu"><button class="reply-line" id="cp-rp-btn">' + ICONS.globe + " " + esc(rpLabels[c.replyPolicy]) + " ▾</button>" +
     (c.replyMenu ? '<div class="menu">' + Object.keys(rpLabels).map(function (k) { return '<button data-rp="' + k + '" class="' + (c.replyPolicy === k ? "on" : "") + '">' + esc(rpLabels[k]) + "</button>"; }).join("") + "</div>" : "") + "</div>" +
     (c.emojiOpen ? '<div class="emoji-picker" id="cp-emoji-picker">' +
@@ -3231,6 +3396,8 @@ function renderComposeModal() {
     "</div></div></div>" +
     '<div class="compose-modal-foot"><div class="compose-tools">' +
     '<input type="file" id="cp-file" accept="image/*" multiple class="hidden">' +
+    '<input type="file" id="cp-vfile" accept="video/mp4,video/webm,video/quicktime" class="hidden">' +
+    '<button class="tool-btn" id="cp-video" title="' + escAttr(t("addVideo")) + '">🎬</button>' +
     '<button class="tool-btn" id="cp-img" title="' + escAttr(t("addImages")) + '">' + ICONS.image + "</button>" +
     '<button class="tool-btn' + (c.gifOpen ? " on" : "") + '" id="cp-gif" title="' + escAttr(t("gif")) + '">' + ICONS.gif + "</button>" +
     '<button class="tool-btn' + (c.type === "poll" ? " on" : "") + '" id="cp-poll" title="' + escAttr(t("typePoll")) + '">' + ICONS.poll + "</button>" +
@@ -3277,6 +3444,11 @@ function renderComposeModal() {
     handleImageFiles(ev.target.files, c.images, 4).then(function (list) { c.images = list; rerenderModal(); });
   });
   $$("[data-rmimg]").forEach(function (b) { b.onclick = function () { c.images.splice(Number(b.getAttribute("data-rmimg")), 1); rerenderModal(); }; });
+  var vbtn = $("#cp-video"); if (vbtn) vbtn.onclick = function () { $("#cp-vfile").click(); };
+  var vfile = $("#cp-vfile"); if (vfile) vfile.addEventListener("change", async function (ev) {
+    var uri = await pickVideoFile(ev.target.files[0]); if (uri) { c.video = uri; rerenderModal(); }
+  });
+  var rmv = $("[data-rmvideo]"); if (rmv) rmv.onclick = function () { c.video = null; rerenderModal(); };
   var schedOn = $("#cp-sched-on");
   schedOn.addEventListener("change", function () { $("#cp-sched").classList.toggle("hidden", !schedOn.checked); if (!schedOn.checked) { c.scheduledDate = ""; c.scheduledTime = ""; } });
   $("#cp-sched-btn").onclick = function () { schedOn.checked = !schedOn.checked; schedOn.dispatchEvent(new Event("change")); };
@@ -3306,11 +3478,11 @@ function renderComposeModal() {
     c.content = $("#cp-content").value.trim();
     if (c.type === "code") c.code = ($("#cp-code") ? $("#cp-code").value : "").trim();
     var err = $("#cp-err");
-    if (!c.content && c.type !== "poll" && !c.code) { err.textContent = t("contentEmpty"); return; }
+    if (!c.content && c.type === "text" && !c.images.length && !c.video && !c.quote) { err.textContent = t("contentEmpty"); return; }
     if (c.type === "code" && !c.code) { err.textContent = t("codeEmpty"); return; }
     var opts = c.pollOptions.map(function (s) { return s.trim(); }).filter(Boolean);
     if (c.type === "poll" && opts.length < 2) { err.textContent = t("pollNeed2"); return; }
-    var bodyReq = { type: c.type, content: c.content, images: c.images, replyPolicy: c.replyPolicy, disclosePaid: c.disclosePaid, discloseAi: c.discloseAi };
+    var bodyReq = { type: c.type, content: c.content, images: c.images, video: c.video, replyPolicy: c.replyPolicy, disclosePaid: c.disclosePaid, discloseAi: c.discloseAi };
     if (c.communityId) bodyReq.community_id = c.communityId;
     if (c.quote) bodyReq.quote_id = c.quote.id;
     if (c.type === "code") { bodyReq.code = c.code; bodyReq.codeLang = c.codeLang; }

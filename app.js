@@ -12,7 +12,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createDb, publicUser as basePublicUser, privateUser as basePrivateUser, publicCompany, userRole, ROLES, INVITE_CODE_RE, normalizePhotoVisibility, photoVisibilityMap } from './lib/db.js';
+import { createDb, STORY_LANG, isStoryPost, publicUser as basePublicUser, privateUser as basePrivateUser, publicCompany, userRole, ROLES, INVITE_CODE_RE, normalizePhotoVisibility, photoVisibilityMap } from './lib/db.js';
 import { hashPassword, checkPassword, isLegacyHash, issueToken, verifyToken, getSecret, issue2faChallenge, verify2faChallenge, encryptTotpSecret, decryptTotpSecret } from './lib/auth.js';
 import { generateTotpSecret, verifyTotpStep, generateBackupCodes, normalizeBackupCode, hashBackupCode } from './lib/totp.js';
 import { seedIfEmpty } from './lib/seed.js';
@@ -170,7 +170,7 @@ app.use((req, res, next) => {
   // Framing + CSP (audit medium): the app has inline scripts/styles, so
   // 'unsafe-inline' stays for now — documented, not ideal.
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; media-src 'self' data: blob:");
   next();
 });
 
@@ -205,6 +205,12 @@ function validImageDataUri(uri, maxBytes = MAX_IMAGE_BYTES) {
   if (!m) return false;
   if (!ALLOWED_IMAGE_MIMES.includes(m[1].toLowerCase())) return false;
   return dataUriSizeBytes(uri) <= maxBytes && dataUriSizeBytes(uri) > 0;
+}
+const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+function validVideoDataUri(uri) {
+  if (typeof uri !== 'string') return false;
+  const m = /^data:(video\/(mp4|webm|quicktime));base64,([A-Za-z0-9+/=]+)$/.exec(uri);
+  return !!m && dataUriSizeBytes(uri) > 0 && dataUriSizeBytes(uri) <= MAX_VIDEO_BYTES;
 }
 // Security (audit H6): the session token lives in an HttpOnly cookie for
 // the web client (Bearer stays for API clients such as the admin panel).
@@ -503,7 +509,8 @@ async function enrichPosts(posts, viewer) {
     return {
       ...p,
       author: authorMap.get(p.user_id) || null,
-      images: (images[p.id] || []).map((im) => im.id),
+      images: (images[p.id] || []).filter((im)=>!String(im.image||'').startsWith('data:video/')).map((im) => im.id),
+      videos: (images[p.id] || []).filter((im)=>String(im.image||'').startsWith('data:video/')).map((im) => im.id),
       pollOptions: opts.map((o) => ({ ...o, percent: totalVotes ? Math.round((o.votes / totalVotes) * 100) : 0 })),
       myVote: myVotes[p.id] ?? null,
       totalVotes,
@@ -1117,7 +1124,13 @@ app.get('/api/auth/google/callback', async (req, res) => {
       return res.redirect(`/#2fa=${encodeURIComponent(challenge)}`);
     }
     const token = issueToken(user.id, SECRET, sessionVersionOf(user));
-    // Security (audit H6): the session goes in an HttpOnly cookie, not
+    const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+function validVideoDataUri(uri) {
+  if (typeof uri !== 'string') return false;
+  const m = /^data:(video\/(mp4|webm|quicktime));base64,([A-Za-z0-9+/=]+)$/.exec(uri);
+  return !!m && dataUriSizeBytes(uri) > 0 && dataUriSizeBytes(uri) <= MAX_VIDEO_BYTES;
+}
+// Security (audit H6): the session goes in an HttpOnly cookie, not
     // in the URL fragment. The redirect only carries a success marker;
     // the client clears the hash and fetches /api/session.
     setSessionCookie(res, token);
@@ -1241,7 +1254,7 @@ app.get('/api/feed', optionalAuth, requireOnboardedOrGuest, async (req, res) => 
 
 app.get('/api/posts/:id', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
   const post = await db.getPostById(req.params.id);
-  if (!post) return bad(res, 404, 'post not found');
+  if (!post || isStoryPost(post)) return bad(res, 404, 'post not found');
   if (post.created_at > new Date().toISOString() && (!req.user || req.user.id !== post.user_id)) {
     return bad(res, 404, 'post not found');
   }
@@ -1361,6 +1374,68 @@ app.get('/sitemap-posts.xml', async (req, res) => {
   } catch (e) { console.error(e); bad(res, 500, 'sitemap failed'); }
 });
 
+
+// ---- stories: 24h, text/image/video, flying reactions ----
+const STORY_TTL_MS = 24 * 3600 * 1000;
+async function storyPayload(story, viewer) {
+  const [authors, images, reactionCounts, myReactions] = await Promise.all([
+    db.getUsersByIds([story.user_id]), db.listPostImagesBulk([story.id]),
+    db.countReactionsBulk([story.id]), viewer ? db.getReactionsBulk([story.id], viewer.id) : Promise.resolve({}),
+  ]);
+  const visMap = await photoVisibilityMap(db, viewer ? viewer.id : null, authors);
+  let meta = {}; try { meta = JSON.parse(story.code || '{}'); } catch {}
+  const mediaRow = (images[story.id] || [])[0] || null;
+  return { id: story.id, text: story.content || '', bg: meta.bg || 'green',
+    mediaId: mediaRow ? mediaRow.id : null,
+    mediaKind: mediaRow ? (String(mediaRow.image||'').startsWith('data:video/') ? 'video' : 'image') : null,
+    created_at: story.created_at, expires_at: new Date(Date.parse(story.created_at) + STORY_TTL_MS).toISOString(),
+    author: authors[0] ? publicUser(authors[0], viewer ? viewer.id : null, visMap) : null,
+    reactions: reactionCounts[story.id] || {}, myReaction: myReactions[story.id] ?? null };
+}
+app.get('/api/stories', optionalAuth, requireOnboardedOrGuest, async (req, res) => {
+  try {
+    const since = new Date(Date.now() - STORY_TTL_MS).toISOString();
+    const rows = await db.listStories(since);
+    const stories = [];
+    for (const r of rows) stories.push(await storyPayload(r, req.user || null));
+    res.json({ stories });
+  } catch (e) { console.error(e); bad(res, 500, 'could not load stories'); }
+});
+app.post('/api/stories', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const { text = '', image = null, video = null, bg = 'green' } = req.body || {};
+    if (String(text).length > 280) return bad(res, 400, 'story text is limited to 280 characters');
+    if (!String(text).trim() && !image && !video) return bad(res, 400, 'story needs text, image or video');
+    if (image && !validImageDataUri(image)) return bad(res, 400, 'image must be valid and under 2MB');
+    if (video && !validVideoDataUri(video)) return bad(res, 400, 'video must be MP4/WebM under 8MB');
+    if (type === 'text' && !String(content).trim() && !images.length && !video && quote_id == null) return bad(res, 400, 'post is empty');
+    const post = await db.createPost({ user_id: req.user.id, type: 'code', content: String(text).trim(),
+      code: JSON.stringify({ v: 1, bg: ['green','dark','purple','orange'].includes(bg) ? bg : 'green' }),
+      code_lang: STORY_LANG, reply_policy: 'everyone', disclose_paid: false, disclose_ai: false,
+      community_id: null, quote_id: null, created_at: new Date().toISOString() });
+    if (image || video) await db.addPostImages(post.id, [video || image]);
+    res.status(201).json({ story: await storyPayload(post, req.user) });
+  } catch (e) { console.error(e); bad(res, 500, 'could not create story'); }
+});
+app.post('/api/stories/:id/react', requireAuth, requireOnboarded, async (req, res) => {
+  try {
+    const post = await db.getPostById(req.params.id);
+    if (!post || !isStoryPost(post) || Date.parse(post.created_at) < Date.now() - STORY_TTL_MS) return bad(res, 404, 'story not found');
+    const kind = req.body?.kind;
+    if (!['like','love','laugh','wow','sad','care','angry'].includes(kind)) return bad(res, 400, 'invalid reaction');
+    await db.setReaction(post.id, req.user.id, kind);
+    const counts = await db.countReactionsBulk([post.id]);
+    res.json({ ok: true, reactions: counts[post.id] || {}, myReaction: kind });
+  } catch (e) { console.error(e); bad(res, 500, 'could not react'); }
+});
+app.delete('/api/stories/:id', requireAuth, requireOnboarded, async (req, res) => {
+  const post = await db.getPostById(req.params.id);
+  if (!post || !isStoryPost(post)) return bad(res, 404, 'story not found');
+  if (post.user_id !== req.user.id && userRole(req.user) === 'user') return bad(res, 403, 'not allowed');
+  await db.deletePost(post.id);
+  res.json({ ok: true });
+});
+
 // ---- per-post analytics: owner-only totals + a 14-day daily chart ----
 app.get('/api/posts/:id/stats', requireAuth, requireOnboarded, async (req, res) => {
   const post = await db.getPostById(req.params.id);
@@ -1371,7 +1446,7 @@ app.get('/api/posts/:id/stats', requireAuth, requireOnboarded, async (req, res) 
 
 app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
   try {
-    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null, quote_id = null } = req.body || {};
+    const { type, content = '', code = null, codeLang = null, pollOptions = [], images = [], video = null, scheduledFor = null, replyPolicy = 'everyone', disclosePaid = false, discloseAi = false, community_id = null, quote_id = null } = req.body || {};
     if (!['text', 'code', 'poll'].includes(type)) return bad(res, 400, 'type must be text, code or poll');
     if (String(content).length > 500) return bad(res, 400, 'post text is limited to 500 characters');
     if (type === 'code') {
@@ -1384,6 +1459,8 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
     }
     if (!Array.isArray(images) || images.length > 4) return bad(res, 400, 'at most 4 images per post');
     if (images.some((im) => !validImageDataUri(im))) return bad(res, 400, 'images must be valid images under 2MB each');
+    if (video && !validVideoDataUri(video)) return bad(res, 400, 'video must be MP4/WebM under 8MB');
+    if (type === 'text' && !String(content).trim() && !images.length && !video && quote_id == null) return bad(res, 400, 'post is empty');
     if (!REPLY_POLICIES.includes(replyPolicy)) return bad(res, 400, 'invalid reply policy');
     let communityId = null;
     if (community_id != null && community_id !== '') {
@@ -1419,6 +1496,7 @@ app.post('/api/posts', requireAuth, requireOnboarded, async (req, res) => {
     });
     if (type === 'poll') await db.addPollOptions(post.id, pollOptions.map(String));
     if (images.length) await db.addPostImages(post.id, images);
+    if (video) await db.addPostImages(post.id, [video]);
     // Quoting notifies the quoted author (once); if the comment also
     // @mentions them, the quote notification stands alone — no double.
     const skipMentions = new Set([req.user.id]);
@@ -3600,16 +3678,28 @@ app.get('/api/pets/:handle/feed-log', petsGate, requireAuth, requireOnboarded, a
 // the page dies almost immediately. A bare URL with no (or an expired)
 // token gets 403.
 // 404 when the user/image is missing or has no image stored.
-function serveDataUriImage(dataUri, res) {
-  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUri || ''));
+function serveDataUriImage(dataUri, res, req) {
+  const m = /^data:((?:image|video)\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUri || ''));
   if (!m) return false;
+  const buf = Buffer.from(m[2], 'base64');
   res.setHeader('Content-Type', m[1]);
+  res.setHeader('Accept-Ranges', 'bytes');
   // Security (audit H1): even a previously stored SVG can never
   // execute as a page — sandboxed, no scriptable context.
   res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-  res.send(Buffer.from(m[2], 'base64'));
+  const range = req && req.headers && req.headers.range;
+  const rm = range && /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (rm && (rm[1] || rm[2])) {
+    let start = rm[1] ? Number(rm[1]) : Math.max(0, buf.length - Number(rm[2]));
+    let end = rm[1] && rm[2] ? Math.min(Number(rm[2]), buf.length - 1) : buf.length - 1;
+    if (start > end || start >= buf.length) { res.status(416).setHeader('Content-Range', `bytes */${buf.length}`); res.end(); return true; }
+    res.status(206); res.setHeader('Content-Range', `bytes ${start}-${end}/${buf.length}`);
+    res.setHeader('Content-Length', end - start + 1); res.send(buf.subarray(start, end + 1)); return true;
+  }
+  res.setHeader('Content-Length', buf.length);
+  res.send(buf);
   return true;
 }
 app.get('/api/avatar/:userId', optionalAuth, async (req, res) => {
@@ -3630,7 +3720,7 @@ app.get('/api/cover/:userId', optionalAuth, async (req, res) => {
 });
 app.get('/api/images/:imageId', async (req, res) => {
   const row = await db.getPostImageById(req.params.imageId).catch(() => null);
-  if (!row || !row.image || !serveDataUriImage(row.image, res)) return res.status(404).json({ error: 'image not found' });
+  if (!row || !row.image || !serveDataUriImage(row.image, res, req)) return res.status(404).json({ error: 'image not found' });
 });
 
 // ---- static site + SPA fallback ----
