@@ -1167,7 +1167,7 @@ function readInviteFromHash() {
    bookmarks, advertise, ask-Koby, settings…) asks for sign-in /
    sign-up instead. The server already enforces this on every write
    (requireAuth); this is the matching client gate. */
-var GUEST_VIEWS = { home: 1, post: 1, profile: 1, explore: 1, communities: 1, community: 1, companies: 1, company: 1, jobs: 1, job: 1, articles: 1, article: 1, search: 1, tools: 1 };
+var GUEST_VIEWS = { home: 1, video: 1, post: 1, profile: 1, explore: 1, communities: 1, community: 1, companies: 1, company: 1, jobs: 1, job: 1, articles: 1, article: 1, search: 1, tools: 1 };
 var AUTH_SCREENS = { login: 1, signup: 1, forgot: 1, reset: 1, "2fa": 1 };
 function guestCanView(view, param) {
   if (AUTH_SCREENS[view]) return true;
@@ -1186,7 +1186,7 @@ function requireLogin() {
    controls (open comments, copy code, trends, search, profiles,
    timestamps, ad links) are deliberately not listed. */
 var GUEST_INTERACT_SELECTOR = [
-  "[data-react-btn]", "[data-react]", "[data-creact-btn]", "[data-creact]",
+  "[data-react-btn]", "[data-react]", "[data-media-like]", "[data-creact-btn]", "[data-creact]",
   "[data-repost-btn]", "[data-repost]", "[data-quote]", "[data-bookmark]",
   "[data-report]", "[data-vote]", "[data-follow]", "[data-creply]",
   "[data-comm-join]", "[data-comp-follow]",

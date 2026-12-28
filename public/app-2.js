@@ -341,13 +341,27 @@ function layout(mainHtml, opts) {
   }).join("");
   var socialTabs = [
     { v: "home", label: t("home") }, { v: "communities", label: t("socialGroups") },
-    { v: "explore", label: t("socialVideo") }, { v: "jobs", label: t("socialMarket") },
+    { v: "video", label: t("socialVideo") }, { v: "jobs", label: t("socialMarket") },
     { v: "companies", label: t("socialPages") }
   ].map(function (tb) {
     var on = state.view === tb.v || (tb.v === "communities" && state.view === "community") || (tb.v === "companies" && state.view === "company");
     return '<button class="social-tab' + (on ? " active" : "") + '" data-nav="' + tb.v + '">' + esc(tb.label) + "</button>";
   }).join("");
+  var fbTabs = [
+    { v: "home", icon: "home", label: t("home") }, { v: "communities", icon: "users", label: t("socialGroups") },
+    { v: "video", icon: "video", label: t("socialVideo") }, { v: "jobs", icon: "briefcase", label: t("socialMarket") },
+    { v: "companies", icon: "building", label: t("socialPages") }
+  ].map(function (tb) {
+    var on = state.view === tb.v || (tb.v === "communities" && state.view === "community") || (tb.v === "companies" && state.view === "company");
+    return '<button class="fb-tab' + (on ? " active" : "") + '" data-nav="' + tb.v + '" title="' + escAttr(tb.label) + '" aria-label="' + escAttr(tb.label) + '">' + ICONS[tb.icon] + "</button>";
+  }).join("");
   root.innerHTML =
+    '<header class="fb-header"><div class="fb-head-start"><button class="fb-logo" data-nav="home" aria-label="كودرز">ك</button>' +
+    '<label class="fb-search">' + ICONS.search + '<input id="fb-search-input" placeholder="' + escAttr(t("search")) + '"></label></div>' +
+    '<nav class="fb-tabs">' + fbTabs + "</nav>" +
+    '<div class="fb-head-end"><button data-nav="messages" aria-label="' + escAttr(t("messages")) + '">' + ICONS.comment + '<span class="badge hidden" data-badge="msg"></span></button>' +
+    '<button data-nav="notifications" aria-label="' + escAttr(t("notifications")) + '">' + ICONS.bell + '<span class="badge hidden" data-badge="notif"></span></button>' +
+    '<button class="fb-avatar" id="fb-avatar" aria-label="' + escAttr(t("profile")) + '">' + avatarHtml(state.user) + "</button></div></header>" +
     '<header class="mobile-topbar"><button class="mt-logo" data-nav="home"><span>كودرز<b>.</b></span></button>' +
     '<div class="mt-actions"><button data-nav="search" aria-label="' + escAttr(t("search")) + '">' + ICONS.search + '</button>' +
     '<button data-nav="messages" aria-label="' + escAttr(t("messages")) + '">' + ICONS.comment + '<span class="badge hidden" data-badge="msg"></span></button>' +
@@ -386,6 +400,8 @@ function layout(mainHtml, opts) {
   var sc = $("#side-compose"); if (sc) sc.onclick = function () { openCompose(); };
   var fc = $("#fab-compose"); if (fc) fc.onclick = function () { openCompose(); };
   var mta = $("#mt-avatar"); if (mta) mta.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
+  var fba = $("#fb-avatar"); if (fba) fba.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
+  var fbs = $("#fb-search-input"); if (fbs) fbs.addEventListener("keydown", function (ev) { if (ev.key === "Enter") go("search", fbs.value.trim()); });
   var bna = $("#bn-avatar"); if (bna) bna.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
   var sub = $("#side-user-btn"); if (sub) sub.onclick = function () { if (!state.user) { go("login"); return; } state.drawer = true; render(); };
   if (state.drawer) bindDrawer();
@@ -860,12 +876,12 @@ function postCardHtml(p) {
   var imgs = "";
   if (p.images && p.images.length) {
     var cls = p.images.length === 1 ? "cols-1" : "cols-2";
-    imgs = '<div class="post-images ' + cls + '">' + p.images.map(function (src) { return '<img src="' + escAttr(postImageSrc(src)) + '" alt="" loading="lazy">'; }).join("") + "</div>";
+    imgs = '<div class="post-images ' + cls + '">' + p.images.map(function (src) { return '<span class="media-like-wrap" data-media-like="' + p.id + '"><img src="' + escAttr(postImageSrc(src)) + '" alt="" loading="lazy"><span class="media-like-pop">' + ICONS.thumb + '</span></span>'; }).join("") + "</div>";
   }
   var vids = "";
   if (p.videos && p.videos.length) {
     vids = '<div class="post-videos">' + p.videos.map(function (id) {
-      return '<video class="protected-video" src="/api/images/' + id + '" controls controlsList="nodownload noremoteplayback" disablepictureinpicture playsinline preload="metadata"></video>';
+      return '<span class="media-like-wrap media-like-video" data-media-like="' + p.id + '"><video class="protected-video" src="/api/images/' + id + '" controls controlsList="nodownload noremoteplayback" disablepictureinpicture playsinline preload="metadata"></video><span class="media-like-pop">' + ICONS.thumb + '</span></span>';
     }).join("") + "</div>";
   }
   var code = "";
@@ -1014,6 +1030,29 @@ function bindReactLongPress(b, picker) {
   b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 }
 function bindPostCards(root) {
+  $$("[data-media-like]", root).forEach(function (wrap) {
+    if (wrap._mediaLikeBound) return; wrap._mediaLikeBound = true;
+    wrap.addEventListener("click", function (ev) {
+      var card = wrap.closest ? wrap.closest(".post") : null;
+      var btn = card ? card.querySelector("[data-react-btn]") : null;
+      if (!btn) return;
+      /* Video: taps on the control bar (bottom strip) stay controls. */
+      if (wrap.classList.contains("media-like-video")) {
+        var r = wrap.getBoundingClientRect();
+        if (ev.clientY > r.bottom - 52) return;
+      }
+      var picker = card.querySelector("[data-picker]");
+      if (picker) picker.classList.add("hidden");
+      var wasOn = !!(btn.getAttribute("data-my-reaction") || "");
+      btn.click();
+      var pop = wrap.querySelector(".media-like-pop");
+      if (pop) {
+        pop.classList.remove("show", "off"); void pop.offsetWidth;
+        pop.classList.add("show"); if (wasOn) pop.classList.add("off");
+        clearTimeout(pop._t); pop._t = setTimeout(function () { pop.classList.remove("show", "off"); }, 950);
+      }
+    });
+  });
   $$("[data-copy]", root).forEach(function (b) {
     b.onclick = function () {
       var postEl = b.closest(".post"); var pre = postEl ? postEl.querySelector("pre") : null;
